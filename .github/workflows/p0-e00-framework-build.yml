@@ -1,0 +1,79 @@
+name: P0-E00 framework build
+
+on:
+  push:
+    branches:
+      - experiments/p0-e00-framework-build
+    paths:
+      - 'experiments/E00-framework-build/**'
+      - '.github/workflows/p0-e00-framework-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p0-e00-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/E00-framework-build
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out this experiment
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain and record environment
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustc +1.99.1 -Vv
+          cargo +1.99.1 -V
+          uname -a
+          printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+
+      - name: Resolve dependencies only if the initial lockfile is absent
+        run: |
+          if [[ ! -f Cargo.lock ]]; then
+            cargo +1.99.1 generate-lockfile
+            echo "INITIAL RESOLUTION: capture and review Cargo.lock before repeating."
+          else
+            echo "USING COMMITTED LOCKFILE"
+          fi
+          sha256sum Cargo.lock
+          python3 - <<'PY'
+          import re
+          import tomllib
+          with open("Cargo.lock", "rb") as f:
+              lock = tomllib.load(f)
+          matches = [p for p in lock["package"] if p["name"] == "laravel-rust"]
+          assert len(matches) == 1, matches
+          package = matches[0]
+          assert package["version"] == "0.4.0", package
+          assert package["source"] == "registry+https://github.com/rust-lang/crates.io-index", package
+          assert re.fullmatch(r"[0-9a-f]{64}", package.get("checksum", "")), package
+          print("Pinned framework record:", package["name"], package["version"], package["source"], package["checksum"])
+          PY
+          cargo +1.99.1 tree --locked --depth 1
+
+      - name: Compile and execute the public-facade smoke test
+        run: cargo +1.99.1 test --locked
+
+      - name: Preserve the resolved lockfile for owner review
+        if: ${{ always() && hashFiles('experiments/E00-framework-build/Cargo.lock') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e00-lockfile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: experiments/E00-framework-build/Cargo.lock
+          retention-days: 14
+          if-no-files-found: error

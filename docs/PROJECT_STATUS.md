@@ -10,7 +10,8 @@
 - Initial primary-source desk research completed: [baseline report](research/Rust_Tenancy_Technical_Research_Report.md).
 - Report tracks 130 grouped parity requirements, 103 inspected source/test/config files and five community crate releases. It establishes a planning inventory, not runtime parity.
 - Private GitHub repository created, connector access confirmed and initial README committed.
-- Baseline documents and P0 plan prepared for owner review in a separate branch.
+- Baseline documents and P0 plan reviewed and merged in [PR #1](https://github.com/educonectgh/rust-tenancy-lab/pull/1).
+- P0-E00 build fixture and bounded CI workflow proposed on an experiment branch; see [E00 record](../experiments/records/E00.md). No execution outcome or lockfile is established yet.
 - A previous workspace probe found no Rust, Cargo or PostgreSQL; network probes for toolchain/registry downloads timed out. The GitHub Actions runner route is planned, not yet demonstrated.
 
 ## Pinned research baseline
@@ -25,7 +26,7 @@ Framework manifest declares Rust 1.99 and edition 2024; actual runner availabili
 
 ## Next action
 
-Run P0-E01, the package extension-point feasibility spike, after the documentation review. First establish a reproducible Rust compilation environment (E00), then prove minimal public provider registration and boot with a controlled integration test. Record commands, toolchain, complete outcome and CI evidence. Begin E02 only when E01 has a reviewed result or explicit blocker.
+Execute P0-E00 on the proposed CI workflow. Preserve the generated lockfile and actual build evidence, commit the observed lockfile, and repeat the locked build. Once E00 has a reviewed result, proceed to P0-E01 to validate public provider registration and boot. Begin E02 only when E01 has a reviewed result or explicit blocker.
 
 See [experiment plan](P0_EXPERIMENT_PLAN.md).
 
