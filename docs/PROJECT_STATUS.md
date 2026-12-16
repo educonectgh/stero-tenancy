@@ -1,44 +1,43 @@
 # Project status
 
-**Last updated:** 2026-12-16  
-**Phase:** P0 — feasibility  
-**Production implementation:** not started  
+**Current phase:** package architecture and incremental development  
+**Implementation:** documentation-only skeleton; no package code  
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
 ## Completed or observed
 
-- Initial primary-source desk research completed: [baseline report](research/Rust_Tenancy_Technical_Research_Report.md).
-- Report tracks 130 grouped parity requirements, 103 inspected source/test/config files and five community crate releases. It establishes a planning inventory, not runtime parity.
-- Private GitHub repository created, connector access confirmed and initial README committed.
-- Baseline documents and P0 plan prepared for owner review in a separate branch.
-- A previous workspace probe found no Rust, Cargo or PostgreSQL; network probes for toolchain/registry downloads timed out. The GitHub Actions runner route is planned, not yet demonstrated.
+- Primary-source [research baseline](research/Rust_Tenancy_Technical_Research_Report.md) completed and merged in [PR #1](https://github.com/educonectgh/rust-tenancy-lab/pull/1). Tracks 130 grouped parity requirements, 103 source/test/config files and five community crates; it is not evidence of implemented parity.
+- The first Laravel Rust 0.4.0 build and public-facade smoke test passed on [GitHub Actions](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/49876715550), using Rust 1.99.1. The experiment is retained in [PR #2](https://github.com/educonectgh/rust-tenancy-lab/pull/2); the committed-lockfile repeat was not completed. No tenancy functionality was tested by that build.
+- The project owner chose to simplify: keep research and package implementation in the same private repository, develop incrementally, and use stand-alone experiments only for material uncertainties.
+- Documentation skeleton prepared; no Rust package source, Cargo manifest or executable tests added by this change.
 
 ## Pinned research baseline
 
-| Subject | Version | Revision |
-|---|---|---|
-| Laravel Rust | 0.4.0 | [4271251a0a4839c8698088f9e2f2137289a86450](https://github.com/laravel/rust-framework/tree/4271251a0a4839c8698088f9e2f2137289a86450) |
-| Stancl stable | 3.10.1 | [c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526](https://github.com/archtechx/tenancy/tree/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526) |
-| Stancl development | v4 development snapshot | [0b3ab816a0d32783e4a59768b637ceb4a19863fd](https://github.com/archtechx/tenancy/tree/0b3ab816a0d32783e4a59768b637ceb4a19863fd) |
+| Reference | Version / revision |
+|---|---|
+| Laravel Rust | [0.4.0](https://github.com/laravel/rust-framework/tree/4271251a0a4839c8698088f9e2f2137289a86450) |
+| Stancl stable | [v3.10.1](https://github.com/archtechx/tenancy/tree/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526) |
+| Stancl development | [v4 snapshot](https://github.com/archtechx/tenancy/tree/0b3ab816a0d32783e4a59768b637ceb4a19863fd) |
 
-Framework manifest declares Rust 1.99 and edition 2024; actual runner availability and exact toolchain need verification. No compiler, formal test suite, database test or benchmark has been executed for this laboratory.
+## Incremental roadmap
 
-## Next action
+| Stage | Focus |
+|---|---|
+| 1. Foundation | Tenant identity and contracts, central registry, execution scope and lifecycle. |
+| 2. Identification and integration | Tenant resolution, framework provider, lifecycle extensions and bootstrapping. |
+| 3. Database tenancy | Structural isolation, provisioning and migrations, shared database and schema strategies, security tests. |
+| 4. Cross-cutting resources | Cache, storage, sessions, authentication, queues, background jobs and events. |
+| 5. Remaining parity | Advanced life cycle, synchronization, console and other documented v3/v4 behavior; engine-specific integrations. |
+| 6. Stabilization | Complete parity evidence, security review, documentation, benchmarks where valuable, pilot and release decision. |
 
-Run P0-E01, the package extension-point feasibility spike, after the documentation review. First establish a reproducible Rust compilation environment (E00), then prove minimal public provider registration and boot with a controlled integration test. Record commands, toolchain, complete outcome and CI evidence. Begin E02 only when E01 has a reviewed result or explicit blocker.
+The [source directory](../src/README.md) describes the first responsibilities. Each stage is developed with relevant normal and adversarial tests. The original [P0 experiment plan](P0_EXPERIMENT_PLAN.md) remains a reference, not a mandatory separate gate.
 
-See [experiment plan](P0_EXPERIMENT_PLAN.md).
+## Next step
+
+Review the documentation skeleton; then design the tenant identity, central/tenant scope and lifecycle APIs before creating the actual Rust package files. Implement and test a small vertical slice before extending to resource isolation.
 
 ## Open decisions
 
-- Final package name, license, publication and contribution policy.
-- Scope and crate topology after E01–E05.
-- Database enforcement and supported engine strategy, including SQL Server.
-- Queue adapter/extension strategy, framework compatibility and upstream integration choices.
-- Staged release and migration criteria.
+Final crate name, license and publication; concrete public API and crate topology; database enforcement and supported engines (including SQL Server); queue restoration strategy; migration and release policy. None is finalized by the skeleton.
 
-None of these are final architecture approvals. No release or production migration is scheduled.
-
-## Updating this document
-
-Record phase, experiment IDs, actual status (planned / running / pass / fail / blocked / inconclusive), reviewer decision, next action, commit/PR/CI evidence and any material change in baseline. A previous static assertion does not become a runtime guarantee without an executed verification.
+Update this document following meaningful design changes or tested capabilities. Do not mark unimplemented or untested functionality as feature parity.

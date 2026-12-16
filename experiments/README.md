@@ -1,13 +1,9 @@
-# Disposable experiments
+# Experiments
 
-Every experiment starts with a hypothesis and acceptance criteria from the [P0 plan](../docs/P0_EXPERIMENT_PLAN.md). Keep experimental code and fixtures scoped to the individual ID, and do not treat lab code as a reusable production crate.
+Experiments are optional, small investigations used when a real technical uncertainty cannot be resolved through source inspection or tests of the actual package. They are separate from production source in src/.
 
-Suggested structure when work begins:
+The initial [E00 build experiment in PR #2](https://github.com/educonectgh/rust-tenancy-lab/pull/2) demonstrated a successful first build and public-facade smoke test with the pinned Laravel Rust release on GitHub Actions. See the [CI run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/49876715550). A committed-lockfile repeat was not completed, and the experiment does not prove tenant security or feature parity. Its branch remains separate; no experimental Rust code is introduced by the documentation skeleton.
 
-- `E00-framework-build/` — pinned build/CI preparation.
-- `E01-package-provider/` — first public provider integration spike.
-- `records/E00.md`, `records/E01.md` — outcomes and evidence.
+Only add a spike when it materially informs package development. Capture a concrete question, minimal synthetic fixture, actual observed outcome, limitations and relevant source references. If it is useful, record the result in [records/](records/README.md). Do not build a parallel package or duplicate the framework's existing tests.
 
-Do not create binaries, Cargo workspaces or workflows just to make the repository look complete. They should arise from an explicit experiment. Use [record template](records/TEMPLATE.md) and update [project status](../docs/PROJECT_STATUS.md) on each verified outcome.
-
-Use synthetic data only. Record reproducible commands and actual run evidence. Keep failing, blocked and inconclusive cases visible. No experiments have run yet.
+The preferred path is to implement real package functionality in src/ and test it in tests/.
