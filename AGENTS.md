@@ -2,28 +2,29 @@
 
 ## Scope and ownership
 
-This private repository is an experimental laboratory, not the eventual production package. The project owner retains authority over major architectural, dependency, licensing, product and release decisions. The immediate task is Phase P0, with disposable experiments only. Do not turn spikes into production components by default.
+This single private repository contains the preserved research and will evolve into the actual original Rust-native tenancy package for Laravel Rust. The human project owner retains authority over major architecture, dependency policy, licensing, publication and production migration decisions.
 
-Build original, idiomatic Rust tenancy functionality targeting Stancl Tenancy v3 and v4 behavior; do not mechanically translate PHP or adopt an existing Rust tenancy crate as the architecture. Evaluate appropriate dependencies and upstream contributions on technical merit. No PHP or Go runtime is part of the target.
+Achieve functional parity with identified Stancl Tenancy v3 and v4 behavior while using idiomatic Rust. Do not perform a PHP-to-Rust port or adopt another tenancy package as our architecture by default. Prefer native Laravel Rust capabilities and justified dependencies.
 
-## Before substantial work
+## Practical workflow
 
-1. Read this file, [project status](docs/PROJECT_STATUS.md), relevant sections of the [research baseline](docs/research/Rust_Tenancy_Technical_Research_Report.md), accepted ADRs and the relevant experiment specification.
-2. Inspect actual repository and CI state; avoid redoing completed work or relying on conversational memory.
-3. Verify framework claims against primary sources, using pinned source versions. Distinguish source inspection, runtime observations, hypotheses, blocked tests and design proposals.
-4. Define the hypothesis, alternatives, fixtures and acceptance criteria before writing an experiment. Limit changes to that investigation.
+1. Read the [current status](docs/PROJECT_STATUS.md), [source responsibilities](src/README.md) and relevant [research](docs/research/README.md). Review actual repository and CI state.
+2. Design the next small feature and define meaningful acceptance criteria; verify uncertain framework behavior against primary sources.
+3. Implement and test the actual feature incrementally when requested. Use a focused optional experiment only if a material uncertainty or security risk requires it.
+4. Keep changes reviewable on branches and pull requests. Document significant verified findings or architecture decisions; avoid unnecessary separate plans or reports.
+5. Update status and parity evidence when meaningful progress is made.
 
-## Development and verification
+Do not duplicate tests of upstream framework features when our own integrated tests provide the needed evidence. Distinguish documentation, source inspection, proposed design and executed tests. Never invent a successful build, test or security claim.
 
-- Target the exact pinned Laravel Rust 0.4.0 release and capture actual Rust compiler, dependency lockfile and CI run IDs when executable.
-- Keep experiment code minimal, test normal and adversarial behavior, and make results independently reproducible. Never claim a compilation, test, benchmark or security property that was not executed and observed.
-- Prefer public APIs and the native framework database stack. Do not use separate ORM stacks or undocumented internals to hide an integration gap.
-- Tenant identity is not authorization. Require clear central and tenant capabilities, fail closed when scope is missing, and test concurrency, cancellation, transactions, stale handles, resource cleanup and queue restoration.
-- Use synthetic fixtures only. Never commit private application data, credentials, tokens or secrets. Do not expose the private repo or alter its access policies.
-- Keep changes small, focused and reviewed. Use a branch and a pull request. Record negative and inconclusive outcomes as carefully as successful ones.
-- Update project status, experiment records, relevant parity IDs and ADR proposals with verified evidence; keep dated research intact rather than silently replacing past observations.
-- Request owner approval for major architecture choices, dependency policy changes, release/publication, licensing and any production migrations. Routine research and bounded experiments can proceed independently.
+## Security and maintainability
 
-## Completion gate
+- Tenant identity does not imply authorization. Require explicit central and tenant execution boundaries, fail securely on missing or conflicting scope, and prevent cross-tenant leakage.
+- Test our actual async tenant scope, nesting, cancellation, stale connections, transaction and resource lifetimes, queued job restoration and relevant failure cases.
+- Prefer public APIs and the framework's native database stack. Do not use a second ORM or hidden fallback to mask integration gaps.
+- Use synthetic fixtures only; no production records, private application data, credentials or secrets.
+- Maintain exact baseline versions as appropriate and review compatibility before upgrades. Keep research dated and do not silently overwrite historical conclusions.
+- Do not publish, make the repository public, change licensing or migrate production applications without explicit owner authorization.
 
-No production package implementation, full-parity claim or production migration until the P0 feasibility report and decision proposals are reviewed. No arbitrary deadlines. The quality of evidence is the gate.
+## Current task
+
+The repository skeleton is documentation only; do not add Rust source, executable tests, Cargo manifests or workflows as part of the skeleton change. Once the owner requests implementation, begin with the foundational tenant contracts and safe execution model, then grow features with actual tests.
