@@ -1,6 +1,6 @@
 # Project status
 
-**Current phase:** package architecture and incremental development  
+**Current phase:** P0 review / Phase 1 design (implementation not authorized or started)  
 **Implementation:** documentation-only skeleton; no package code  
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -9,7 +9,9 @@
 - Primary-source [research baseline](research/Rust_Tenancy_Technical_Research_Report.md) completed and merged in [PR #1](https://github.com/educonectgh/rust-tenancy-lab/pull/1). Tracks 130 grouped parity requirements, 103 source/test/config files and five community crates; it is not evidence of implemented parity.
 - The first Laravel Rust 0.4.0 build and public-facade smoke test passed on [GitHub Actions](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/49876715550), using Rust 1.99.1. The experiment is retained in [PR #2](https://github.com/educonectgh/rust-tenancy-lab/pull/2); the committed-lockfile repeat was not completed. No tenancy functionality was tested by that build.
 - The project owner chose to simplify: keep research and package implementation in the same private repository, develop incrementally, and use stand-alone experiments only for material uncertainties.
-- Documentation skeleton prepared; no Rust package source, Cargo manifest or executable tests added by this change.
+- Documentation skeleton merged in PR #3; no Rust package source, Cargo manifest or executable package tests exist on main at review.
+- [Engineering specification](../SPEC.md) merged in [PR #4](https://github.com/educonectgh/rust-tenancy-lab/pull/4) on 2026-12-18. All 130 requirements remain unimplemented/unverified. Specification merge does not establish runtime feasibility or complete the P0 gate.
+- [ADR-001](adr/0001-tenant-identity-and-model-contracts.md) proposes typed tenant identity and app-model contracts; awaiting owner review.
 
 ## Pinned research baseline
 
@@ -34,7 +36,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the documentation skeleton; then design the tenant identity, central/tenant scope and lifecycle APIs before creating the actual Rust package files. Implement and test a small vertical slice before extending to resource isolation.
+Review ADR-001 and settle the execution/authority/freshness contract and reproducible test route. Obtain owner approval for the P0 review gate and first Phase 1 implementation. Start with typed identity and model mapping plus focused acceptance tests, then develop the authorized registry and execution slice incrementally. No need for a separate comprehensive plan or experiment for each feature.
 
 ## Open decisions
 
