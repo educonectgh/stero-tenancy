@@ -12,6 +12,7 @@
 - Documentation skeleton merged in PR #3; no Rust package source, Cargo manifest or executable package tests exist on main at review.
 - [Engineering specification](../SPEC.md) merged in [PR #4](https://github.com/educonectgh/rust-tenancy-lab/pull/4) on 2026-12-18. All 130 requirements remain unimplemented/unverified. Specification merge does not establish runtime feasibility or complete the P0 gate.
 - [ADR-001](adr/0001-tenant-identity-and-model-contracts.md) proposes typed tenant identity and app-model contracts; awaiting owner review.
+- [ADR-002](adr/0002-authorized-tenant-execution.md) proposes future-local authorized execution, explicit central/tenant boundaries, lexical restoration, limited propagation and freshness/admission semantics; awaiting joint owner review with ADR-001 in PR #5. No execution tests have run.
 
 ## Pinned research baseline
 
@@ -36,7 +37,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review ADR-001 and settle the execution/authority/freshness contract and reproducible test route. Obtain owner approval for the P0 review gate and first Phase 1 implementation. Start with typed identity and model mapping plus focused acceptance tests, then develop the authorized registry and execution slice incrementally. No need for a separate comprehensive plan or experiment for each feature.
+Review ADR-001 and ADR-002 together, the narrow E00 evidence, proposed E03 package tests and reproducible test route. Obtain owner approval of the P0 review gate and first Phase 1 implementation (including private crate/dependency configuration). Start with typed identity/canonical validation and a minimal synthetic registry, then authorized asynchronous scope with deterministic isolation and cleanup tests. No further up-front planning document is required by default.
 
 ## Open decisions
 
