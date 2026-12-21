@@ -1,0 +1,12 @@
+[package]
+name = "rust-tenancy-lab"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+tokio = { version = "1.54.1", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros"] }

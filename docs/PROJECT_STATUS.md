@@ -1,7 +1,8 @@
 # Project status
 
 **Current phase:** package architecture and incremental development  
-**Implementation:** documentation-only skeleton; no package code  
+**Implementation:** tenant identity, central lookup and async scope foundation
+
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
 ## Completed or observed
@@ -9,7 +10,9 @@
 - Primary-source [research baseline](research/Rust_Tenancy_Technical_Research_Report.md) completed and merged in [PR #1](https://github.com/educonectgh/rust-tenancy-lab/pull/1). Tracks 130 grouped parity requirements, 103 source/test/config files and five community crates; it is not evidence of implemented parity.
 - The first Laravel Rust 0.4.0 build and public-facade smoke test passed on [GitHub Actions](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/49876715550), using Rust 1.99.1. The experiment is retained in [PR #2](https://github.com/educonectgh/rust-tenancy-lab/pull/2); the committed-lockfile repeat was not completed. No tenancy functionality was tested by that build.
 - The project owner chose to simplify: keep research and package implementation in the same private repository, develop incrementally, and use stand-alone experiments only for material uncertainties.
-- Documentation skeleton prepared; no Rust package source, Cargo manifest or executable tests added by this change.
+- The foundation implements validated tenant identifiers, central registry lookup and explicit central and tenant scopes. The application authorizes operations before scope entry. Storage and framework adapters remain pending.
+- Foundation tests exercise missing and conflicting scope, registry results, concurrent siblings, nested return and error paths, cancellation, pending futures resumed under a different scope and spawned tasks. This is partial evidence for CTX-02, CTX-03, CTX-04 and CTX-13 in the research baseline. Framework and resource parity remain unverified.
+- Local verification on Rust 1.100.1 passed with `cargo test --locked --offline` (9 tests) and `cargo clippy --locked --offline --all-targets -- -D warnings`.
 
 ## Pinned research baseline
 
@@ -34,7 +37,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the documentation skeleton; then design the tenant identity, central/tenant scope and lifecycle APIs before creating the actual Rust package files. Implement and test a small vertical slice before extending to resource isolation.
+Integrate tenant resolution with Laravel Rust 0.4.0's request lifecycle. Test the route boundary and ordering before extending to tenant-owned resources.
 
 ## Open decisions
 

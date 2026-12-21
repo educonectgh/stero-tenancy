@@ -1,8 +1,17 @@
 # Package source
 
-This directory will contain the implementation of the tenancy library. It is intentionally documentation-only at present.
+The foundation exposes `TenantId`, the `TenantRegistry` adapter contract and explicit async execution scopes.
 
-## First design focus
+## Using the foundation
+
+- Parse an opaque, case-sensitive `TenantId` from a string. Identifiers preserve their original form and reject empty strings, control characters and surrounding whitespace.
+- Implement `TenantRegistry` against the application's central store and call `lookup_tenant` inside `run_central`. A successful lookup establishes existence. The application separately authorizes the operation before scope entry.
+- Use `run_central` or `run_tenant` to bind a scope to a future. Central scope can enter a tenant scope. Tenant scope can re-enter the same tenant and rejects a switch to central or another tenant. Use `require_central` and `require_tenant` at code boundaries that require a particular scope.
+- Each poll sees the scope of its own operation. A pending operation checks its enclosing scope again when polled. Cancellation drops the started operation inside its scope, then restores the enclosing scope. Spawned tasks begin unscoped and can enter an explicit scope after application authorization.
+
+Executor scoping uses Tokio, which is the only runtime dependency of the foundation. Storage adapters and Laravel Rust integration are separate stages.
+
+## Responsibilities
 
 | Responsibility | Intended behavior |
 |---|---|
@@ -13,7 +22,7 @@ This directory will contain the implementation of the tenancy library. It is int
 | Identification | Resolve a tenant from supported request or explicit inputs; reject ambiguous or invalid identity and keep authorization distinct from lookup. |
 | Framework integration and bootstrapping | Integrate via documented Laravel Rust extension points, with composable resource setup and cleanup where required. |
 
-These are responsibilities, not final Rust types or committed module names. We will add files or submodules incrementally as real implementations demand them.
+Persistence, request identification, lifecycle extensions and framework bootstrapping remain planned responsibilities.
 
 ## Later functionality
 
@@ -27,4 +36,4 @@ Database strategies, migrations and provisioning; cache/Redis, sessions, storage
 - Do not substitute default connection selection for authorization or tenant isolation.
 - Prefer small, explicit public APIs. Internal module boundaries should follow the evolving design, not speculative abstractions.
 
-When implementation starts, add Rust files, public API documentation and tests together. The first feature must demonstrate safe central/tenant execution before extending resource behavior.
+Add public API documentation and tests as resource behavior is introduced.
