@@ -8,6 +8,8 @@ mod identity;
 mod registry;
 mod scope;
 
+pub mod http;
+
 pub use identity::{InvalidTenantId, TenantId};
 pub use registry::{LookupError, TenantRegistry, lookup_tenant};
 pub use scope::{

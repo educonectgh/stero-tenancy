@@ -6,6 +6,7 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false }
 tokio = { version = "1.54.1", features = ["rt"] }
 
 [dev-dependencies]

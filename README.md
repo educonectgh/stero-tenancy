@@ -2,7 +2,7 @@
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
-**Current status:** the package has tenant identifiers, central registry lookup and explicit async execution scopes. Laravel Rust integration and resource isolation are future stages.
+**Current status:** the package has tenant identifiers, central registry lookup, explicit async scopes and Laravel Rust middleware for tenant routes. Resource isolation is a future stage.
 
 ## Goals
 
@@ -25,7 +25,7 @@ Laravel Rust 0.4.0 is the initial pinned baseline. The project owner retains con
 | [docs/adr/](docs/adr/README.md) | Records of meaningful architectural decisions. |
 | [experiments/](experiments/README.md) | Optional, narrowly scoped investigations and historical results. |
 
-Run the foundation tests with `cargo test --locked`. They use synthetic fixtures and require no external services.
+Run the foundation and HTTP integration tests with `cargo test --locked`. They use synthetic fixtures and require no external services.
 
 ## Development approach
 

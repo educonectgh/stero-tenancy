@@ -9,7 +9,26 @@ The foundation exposes `TenantId`, the `TenantRegistry` adapter contract and exp
 - Use `run_central` or `run_tenant` to bind a scope to a future. Central scope can enter a tenant scope. Tenant scope can re-enter the same tenant and rejects a switch to central or another tenant. Use `require_central` and `require_tenant` at code boundaries that require a particular scope.
 - Each poll sees the scope of its own operation. A pending operation checks its enclosing scope again when polled. Cancellation drops the started operation inside its scope, then restores the enclosing scope. Spawned tasks begin unscoped and can enter an explicit scope after application authorization.
 
-Executor scoping uses Tokio, which is the only runtime dependency of the foundation. Storage adapters and Laravel Rust integration are separate stages.
+Executor scoping uses Tokio. The HTTP adapter uses Laravel Rust 0.4.0's public middleware and routing APIs.
+
+## Laravel Rust routes
+
+Implement `http::TenantAuthorizer` with the application's central authentication and tenant access policy. It runs in central scope and receives the request and the candidate identifier from the matched route. The candidate comes from exactly one `{tenant}` route parameter. `ResolveTenant` checks the policy before querying the registry and enters tenant scope for downstream middleware, handler dependencies and the handler after both checks succeed.
+
+```rust
+routing.routes(move |routes| {
+    routes
+        .prefix("/schools/{tenant}")
+        .middleware(ResolveTenant::new(registry, authorizer))
+        .group(|routes| {
+            routes.get("/records", records);
+        });
+});
+```
+
+Attach the resolver before middleware that needs tenant scope. Laravel Rust runs global middleware and the built-in `web` and `api` stacks before route-specific middleware. Register tenant stacks with `routing.routes` when middleware such as tenant-local sessions must run after the resolver. Public routes can be registered outside the tenant group.
+
+Missing or invalid identifiers, unknown tenants and denied requests receive a `404`. A registry outage receives a `503`. The resolver marks tenant route responses `Cache-Control: no-store` because their contents depend on the caller. Policy errors use Laravel's error handling. The scope lasts through creation of the response. Tenancy for streamed response bodies and detached work requires a separate execution boundary.
 
 ## Responsibilities
 
@@ -22,7 +41,7 @@ Executor scoping uses Tokio, which is the only runtime dependency of the foundat
 | Identification | Resolve a tenant from supported request or explicit inputs; reject ambiguous or invalid identity and keep authorization distinct from lookup. |
 | Framework integration and bootstrapping | Integrate via documented Laravel Rust extension points, with composable resource setup and cleanup where required. |
 
-Persistence, request identification, lifecycle extensions and framework bootstrapping remain planned responsibilities.
+Persistence, additional identification strategies, lifecycle extensions and framework bootstrapping remain planned responsibilities.
 
 ## Later functionality
 

@@ -1,6 +1,6 @@
 # Package tests
 
-`cargo test --locked` runs the foundation tests in `foundation.rs`. They exercise the package's public API with synthetic tenant identifiers and an in-process registry adapter.
+`cargo test --locked` runs `foundation.rs` and `http_tenancy.rs`. The HTTP suite sends requests through a Laravel Rust 0.4.0 application and uses synthetic policy and registry adapters. It checks execution order through handler dependency resolution, plus the responses to unknown, unauthorized and malformed requests and registry outages.
 
 ## What we test
 
