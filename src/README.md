@@ -30,13 +30,15 @@ Attach the resolver before middleware that needs tenant scope. Laravel Rust runs
 
 Missing or invalid identifiers, unknown tenants and denied requests receive a `404`. A registry outage receives a `503`. The resolver marks tenant route responses `Cache-Control: no-store` because their contents depend on the caller. Policy errors use Laravel's error handling. The scope lasts through creation of the response. Tenancy for streamed response bodies and detached work requires a separate execution boundary.
 
-## Tenant database reads
+## Tenant database access
 
 Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each tenant. The catalog rejects two entries that refer to the same physical file, including through hard links. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
 
 `current()` selects the active tenant's connection. `connection(name)` checks the explicit name against the active tenant. Both return a `TenantConnection` that rechecks its owner at execution, including when retained between requests. Use `find::<Record>("records", id)` with a Laravel `db::FromRow` type to read by integer ID. `transaction` runs a callback with the same checked read handle in a native transaction. Nested calls use native savepoints.
 
-The catalog uses a private Laravel database manager and read-only SQLite connections. It exposes materialized reads and callback transactions. Raw SQL, native handles, streaming cursors, and manual transaction control are outside this API.
+Use `TenantDatabases::sqlite` for read-only access and `TenantDatabases::sqlite_writable` to allow writes. With a writable catalog, `update_text(table, id, column, value)` sets one text column by integer ID and returns the affected row count. Pass trusted table and column names and use a unique `id` column. The update runs in a guarded transaction and uses a savepoint when called inside a transaction callback. That outer callback controls when the update commits.
+
+The catalog uses a private Laravel database manager. Raw SQL, native handles, streaming cursors, and manual transaction control are outside this API.
 
 ## Responsibilities
 

@@ -27,7 +27,7 @@ async fn read(connection: &TenantConnection) -> laravel::Result<String> {
 
 struct Fixture {
     databases: Arc<TenantDatabases>,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -56,8 +56,8 @@ impl Fixture {
             databases.push((tenant.parse()?, name.to_owned(), path));
         }
         Ok(Self {
-            databases: Arc::new(TenantDatabases::sqlite(databases)?),
-            _directory: directory,
+            databases: Arc::new(TenantDatabases::sqlite_writable(databases)?),
+            directory,
         })
     }
 }
@@ -174,6 +174,112 @@ fn assert_scope<T>(result: laravel::Result<T>, expected: ScopeError) {
 }
 
 #[tokio::test]
+async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    let retained = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    let updated = "school A's updated record";
+
+    run_tenant(a.clone(), async {
+        assert_eq!(
+            retained
+                .update_text("records", 1, "marker", updated)
+                .await?,
+            1
+        );
+        assert_eq!(
+            retained
+                .update_text("records", 2, "marker", updated)
+                .await?,
+            0
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+
+    assert_scope(
+        retained
+            .update_text("records", 1, "marker", "unscoped")
+            .await,
+        ScopeError::Missing,
+    );
+    run_tenant(b, async {
+        assert_scope(
+            retained
+                .update_text("records", 1, "marker", "wrong tenant")
+                .await,
+            ScopeError::Conflict,
+        );
+        assert_eq!(
+            read(&fixture.databases.current()?).await?,
+            "record for school B"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+
+    let read_only = TenantDatabases::sqlite([(
+        a.clone(),
+        "database-a".into(),
+        fixture.directory.path().join("database-a.sqlite"),
+    )])?;
+    run_tenant(a, async {
+        let connection = read_only.current()?;
+        assert_eq!(read(&connection).await?, updated);
+        assert!(
+            connection
+                .update_text("records", 1, "marker", "read-only")
+                .await
+                .is_err()
+        );
+        assert_eq!(read(&connection).await?, updated);
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let a: TenantId = "school-a".parse()?;
+    let connection = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    let (entered, mut started) = tokio::sync::oneshot::channel();
+    let mut transaction = Box::pin(connection.transaction(async |connection| {
+        assert_eq!(
+            connection
+                .update_text("records", 1, "marker", "pending")
+                .await?,
+            1
+        );
+        assert_eq!(read(connection).await?, "pending");
+        entered.send(()).unwrap();
+        std::future::pending::<laravel::Result<()>>().await
+    }));
+
+    run_tenant(
+        a.clone(),
+        poll_fn(|cx| {
+            assert!(transaction.as_mut().poll(cx).is_pending());
+            pin!(&mut started).poll(cx).map(|result| result.unwrap())
+        }),
+    )
+    .await?;
+    drop(transaction);
+
+    run_tenant(a, async {
+        let restored = connection
+            .transaction(async |connection| read(connection).await)
+            .await?;
+        assert_eq!(restored, "record for school A");
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn selection_and_retained_reads_require_connection_ownership() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
     let databases = &fixture.databases;
@@ -240,7 +346,12 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
 
     let (entered, mut started) = tokio::sync::oneshot::channel();
     let mut suspended = pin!(retained.transaction(async |connection| {
-        assert_eq!(read(connection).await?, "record for school A");
+        assert_eq!(
+            connection
+                .update_text("records", 1, "marker", "suspended")
+                .await?,
+            1
+        );
         let observer = db::observe_transaction().expect("callback must run in a transaction");
         entered.send(observer).unwrap();
         std::future::pending::<laravel::Result<()>>().await
@@ -256,8 +367,8 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
     assert_scope(run_tenant(b, suspended).await?, ScopeError::Conflict);
     assert_eq!(canceled.outcome(), Some(TransactionOutcome::RolledBack));
 
-    // A canceled transaction releases its connection, and nested reads share
-    // the same owner and use Laravel's savepoint path.
+    // A canceled transaction releases its connection, and a failed savepoint
+    // rolls back its update while leaving the outer transaction active.
     run_tenant(a, async {
         let committed = retained
             .transaction(async |connection| {
@@ -267,6 +378,10 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
                     .transaction(async |nested| -> laravel::Result<()> {
                         savepoint = db::observe_transaction();
                         assert_eq!(read(nested).await?, "record for school A");
+                        assert_eq!(
+                            nested.update_text("records", 1, "marker", "failed").await?,
+                            1
+                        );
                         Err(std::io::Error::other("fixture callback failed").into())
                     })
                     .await

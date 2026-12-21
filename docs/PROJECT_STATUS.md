@@ -1,7 +1,7 @@
 # Project status
 
 **Current phase:** package architecture and incremental development  
-**Implementation:** tenant identity, central lookup, async scopes, Laravel Rust route middleware and isolated SQLite reads
+**Implementation:** tenant identity, central lookup, async scopes, Laravel Rust route middleware, isolated SQLite reads and a scoped text-column update
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -23,6 +23,12 @@
 - The native hook test verified that a retained transaction rejected a query and a savepoint under the wrong tenant, yet allowed that tenant to commit the original insert. The owning tenant read the committed row afterward. [Native hook test](../tests/native_database_hooks.rs)
 - The guarded integration tests verified that authorized HTTP requests for A and B read different records with the same ID through ordinary and transactional reads. The tests exercised explicit connection selection, retained handles, missing and conflicting scope, and rejection of hard links to another tenant's file. Laravel transaction observers confirmed savepoint rollback after callback failure, outer commit, and root rollback when a pending transaction was polled under a different tenant. This is partial evidence for DB-01, DB-07, DB-21 and SEC-02. [SQLite integration tests](../tests/database_isolation.rs)
 - Local Rust 1.100.1 verification passed with `cargo test --locked --offline --test database_isolation --test native_database_hooks` (5 tests), `cargo test --locked --offline` (19 tests), and `cargo clippy --locked --offline --all-targets -- -D warnings`.
+
+## SQLite write milestone
+
+- `TenantDatabases::sqlite_writable` opens existing tenant files for writes. `TenantConnection::update_text` binds a text value and updates by integer ID through the existing guarded transaction callback. A nested update uses a savepoint and commits with the outer transaction. The original `TenantDatabases::sqlite` constructor keeps SQLite read-only. [Database API](../src/database.rs)
+- Integration tests verify that the owning tenant's change persists, a retained handle rejects unscoped and cross-tenant updates, and the other tenant's row stays intact. Dropping a pending callback or resuming it in a different tenant scope rolls back the update. A failed nested callback rolls back its update while the outer transaction can still commit. This extends partial evidence for DB-21 and SEC-02. [SQLite integration tests](../tests/database_isolation.rs)
+- Local verification on Rust 1.100.1 passed with `cargo test --locked --offline` (21 tests) and `cargo clippy --locked --offline --all-targets -- -D warnings`.
 
 ## Pinned research baseline
 
@@ -47,10 +53,10 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Extend the database boundary incrementally. Writes, provisioning, migrations, and additional database engines remain future work.
+Extend the database boundary incrementally. Additional write operations, provisioning, migrations, and additional database engines remain future work.
 
 ## Open decisions
 
-Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the SQLite read slice and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
+Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the current SQLite operations and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
 
 Update this document following meaningful design changes or tested capabilities. Do not mark unimplemented or untested functionality as feature parity.
