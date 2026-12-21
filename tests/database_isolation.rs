@@ -1,0 +1,289 @@
+use std::{future::poll_fn, pin::pin, sync::Arc};
+
+use laravel::Application;
+use laravel::config::Env;
+use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
+use laravel::db::{self, DatabaseManager, TransactionOutcome};
+use laravel::http::Request;
+use laravel::testing::MakesHttpRequests;
+use rust_tenancy_lab::database::{TenantConnection, TenantDatabases};
+use rust_tenancy_lab::http::{ResolveTenant, TenantAuthorizer};
+use rust_tenancy_lab::{
+    ScopeError, TenantId, TenantRegistry, require_central, run_central, run_tenant,
+};
+
+#[derive(db::FromRow)]
+struct Record {
+    marker: String,
+}
+
+async fn read(connection: &TenantConnection) -> laravel::Result<String> {
+    Ok(connection
+        .find::<Record>("records", 1)
+        .await?
+        .unwrap()
+        .marker)
+}
+
+struct Fixture {
+    databases: Arc<TenantDatabases>,
+    _directory: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> laravel::Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let seed = DatabaseManager::new(&Database::default(), directory.path());
+        let mut databases = Vec::new();
+        for (tenant, name, marker) in [
+            ("school-a", "database-a", "record for school A"),
+            ("school-b", "database-b", "record for school B"),
+        ] {
+            let path = directory.path().join(format!("{name}.sqlite"));
+            let options = SqliteOptions::new().filename(&path).create_if_missing(true);
+            seed.add_connection(name, ConnectionConfig::sqlite(options));
+            let connection = seed.connection(name)?;
+            connection
+                .query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+                .statement()
+                .await?;
+            connection
+                .query("INSERT INTO records VALUES (1, ?)")
+                .bind(marker)
+                .statement()
+                .await?;
+            connection.close().await;
+            databases.push((tenant.parse()?, name.to_owned(), path));
+        }
+        Ok(Self {
+            databases: Arc::new(TenantDatabases::sqlite(databases)?),
+            _directory: directory,
+        })
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn catalog_rejects_two_names_for_the_same_sqlite_file() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("school-a.sqlite");
+    let alias = directory.path().join("school-b.sqlite");
+    std::fs::File::create(&path)?;
+    std::fs::hard_link(&path, &alias)?;
+
+    let result = TenantDatabases::sqlite([
+        ("school-a".parse()?, "database-a".into(), path),
+        ("school-b".parse()?, "database-b".into(), alias),
+    ]);
+    let error = result
+        .err()
+        .expect("duplicate SQLite file should be rejected");
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
+    Ok(())
+}
+
+struct Registry;
+
+impl TenantRegistry for Registry {
+    type Error = std::convert::Infallible;
+
+    async fn find(&self, id: &TenantId) -> Result<Option<TenantId>, Self::Error> {
+        require_central().unwrap();
+        Ok(matches!(id.as_str(), "school-a" | "school-b").then(|| id.clone()))
+    }
+}
+
+struct Policy;
+
+impl TenantAuthorizer for Policy {
+    async fn allows(&self, request: &Request, id: &TenantId) -> laravel::Result<bool> {
+        require_central()?;
+        Ok(request.header("x-fixture-tenant") == Some(id.as_str()))
+    }
+}
+
+#[tokio::test]
+async fn authorized_http_requests_read_their_own_record_at_the_same_id() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let databases = fixture.databases.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(ResolveTenant::new(Registry, Policy))
+                    .group(|router| {
+                        let transactional = databases.clone();
+                        router.get("/records/in-transaction", move || {
+                            let databases = transactional.clone();
+                            async move {
+                                databases
+                                    .current()?
+                                    .transaction(async |connection| read(connection).await)
+                                    .await
+                            }
+                        });
+                        router.get("/records", move || {
+                            let databases = databases.clone();
+                            async move {
+                                assert!(db::connection("database-a").is_err());
+                                assert!(db::connection("database-b").is_err());
+                                db::using_connection("database-a", async {
+                                    assert!(db::default_connection().is_err());
+                                })
+                                .await;
+                                read(&databases.current()?).await
+                            }
+                        });
+                    });
+            });
+        })
+        .create();
+
+    for (tenant, marker) in [
+        ("school-a", "record for school A"),
+        ("school-b", "record for school B"),
+    ] {
+        for path in ["records", "records/in-transaction"] {
+            let response = app
+                .get(format!("/schools/{tenant}/{path}"))
+                .header("x-fixture-tenant", tenant)
+                .await;
+            response
+                .assert_ok()
+                .assert_header("cache-control", "no-store");
+            assert_eq!(response.text(), marker);
+        }
+    }
+    app.get("/schools/school-b/records")
+        .header("x-fixture-tenant", "school-a")
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+fn assert_scope<T>(result: laravel::Result<T>, expected: ScopeError) {
+    let error = result.err().expect("expected database access to be denied");
+    assert_eq!(error.downcast_ref::<ScopeError>(), Some(&expected));
+}
+
+#[tokio::test]
+async fn selection_and_retained_reads_require_connection_ownership() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let databases = &fixture.databases;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    assert_scope(databases.current(), ScopeError::Missing);
+    assert_scope(databases.connection("database-a"), ScopeError::Missing);
+    run_central(async {
+        assert_scope(databases.current(), ScopeError::Conflict);
+        assert_scope(databases.connection("database-a"), ScopeError::Conflict);
+    })
+    .await?;
+
+    let retained = run_tenant(a, async {
+        let connection = databases.connection("database-a")?;
+        assert_eq!(read(&connection).await?, "record for school A");
+        Ok::<_, laravel::Error>(connection)
+    })
+    .await??;
+    assert_scope(read(&retained).await, ScopeError::Missing);
+    run_tenant(b, async {
+        assert_scope(databases.connection("database-a"), ScopeError::Conflict);
+        assert_scope(databases.connection("unknown"), ScopeError::Conflict);
+        assert_scope(read(&retained).await, ScopeError::Conflict);
+        assert_eq!(
+            read(&databases.connection("database-b")?).await?,
+            "record for school B"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    assert_scope(
+        run_tenant("unmapped".parse()?, async { databases.current() }).await?,
+        ScopeError::Conflict,
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn transactions_require_ownership_at_start_and_after_suspension() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    let retained = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    assert_scope(
+        retained
+            .transaction(async |_| -> laravel::Result<()> {
+                panic!("unscoped transaction callback ran")
+            })
+            .await,
+        ScopeError::Missing,
+    );
+    run_tenant(b.clone(), async {
+        assert_scope(
+            retained
+                .transaction(async |_| -> laravel::Result<()> {
+                    panic!("conflicting transaction callback ran")
+                })
+                .await,
+            ScopeError::Conflict,
+        );
+    })
+    .await?;
+
+    let (entered, mut started) = tokio::sync::oneshot::channel();
+    let mut suspended = pin!(retained.transaction(async |connection| {
+        assert_eq!(read(connection).await?, "record for school A");
+        let observer = db::observe_transaction().expect("callback must run in a transaction");
+        entered.send(observer).unwrap();
+        std::future::pending::<laravel::Result<()>>().await
+    }));
+    let canceled = run_tenant(
+        a.clone(),
+        poll_fn(|cx| {
+            assert!(suspended.as_mut().poll(cx).is_pending());
+            pin!(&mut started).poll(cx).map(|result| result.unwrap())
+        }),
+    )
+    .await?;
+    assert_scope(run_tenant(b, suspended).await?, ScopeError::Conflict);
+    assert_eq!(canceled.outcome(), Some(TransactionOutcome::RolledBack));
+
+    // A canceled transaction releases its connection, and nested reads share
+    // the same owner and use Laravel's savepoint path.
+    run_tenant(a, async {
+        let committed = retained
+            .transaction(async |connection| {
+                let root = db::observe_transaction().expect("root transaction must be active");
+                let mut savepoint = None;
+                let error = connection
+                    .transaction(async |nested| -> laravel::Result<()> {
+                        savepoint = db::observe_transaction();
+                        assert_eq!(read(nested).await?, "record for school A");
+                        Err(std::io::Error::other("fixture callback failed").into())
+                    })
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "fixture callback failed");
+                assert_eq!(
+                    savepoint.expect("savepoint must be active").outcome(),
+                    Some(TransactionOutcome::RolledBack)
+                );
+                assert_eq!(root.outcome(), None);
+                assert_eq!(read(connection).await?, "record for school A");
+                Ok(root)
+            })
+            .await?;
+        assert_eq!(committed.outcome(), Some(TransactionOutcome::Committed));
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
