@@ -1,4 +1,4 @@
-//! Read access to explicitly owned SQLite databases through Laravel Rust.
+//! Scoped access to explicitly owned SQLite databases through Laravel Rust.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -7,7 +7,7 @@ use std::{
 };
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
-use laravel::db::{Connection, DatabaseManager, FromRow, col};
+use laravel::db::{Connection, DatabaseManager, FromRow, Values, col};
 use same_file::Handle;
 
 use crate::{ScopeError, TenantId, current_tenant, scope::within_tenant};
@@ -21,13 +21,30 @@ pub struct TenantDatabases {
 }
 
 impl TenantDatabases {
-    /// Configure one named connection per tenant against existing SQLite files.
+    /// Configure one read-only connection per tenant against existing SQLite files.
     ///
     /// Register distinct files from trusted application configuration. Keep
     /// their paths stable and out of the ordinary Laravel database configuration
     /// for the lifetime of this catalog.
     pub fn sqlite(
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_sqlite(databases, true)
+    }
+
+    /// Configure one writable connection per tenant against existing SQLite files.
+    ///
+    /// The trusted configuration and stable path requirements of [`Self::sqlite`]
+    /// also apply here. SQLite needs permission to write its journal files.
+    pub fn sqlite_writable(
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_sqlite(databases, false)
+    }
+
+    fn open_sqlite(
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+        read_only: bool,
     ) -> laravel::Result<Self> {
         let mut config = Database::default();
         let mut names = HashMap::new();
@@ -49,7 +66,7 @@ impl TenantDatabases {
                 )
                 .into());
             }
-            let options = SqliteOptions::new().filename(path).read_only(true);
+            let options = SqliteOptions::new().filename(path).read_only(read_only);
             config.add_connection(&name, ConnectionConfig::sqlite(options));
             names.insert(tenant.clone(), name.clone());
             owners.insert(name, tenant);
@@ -85,7 +102,7 @@ impl TenantDatabases {
     }
 }
 
-/// A read-only connection handle whose operations require its owner's scope.
+/// A connection handle whose operations require its owner's scope.
 #[derive(Clone)]
 pub struct TenantConnection {
     owner: TenantId,
@@ -106,7 +123,31 @@ impl TenantConnection {
         .await?
     }
 
-    /// Run guarded reads in a native transaction on this connection.
+    /// Set one text column on rows matching an integer `id` and return the row count.
+    ///
+    /// Use trusted table and column names and a table with a unique `id`. The
+    /// value is bound as data. Requires a catalog opened with
+    /// [`TenantDatabases::sqlite_writable`]. Inside a transaction, the update
+    /// runs in a savepoint and commits with the outer transaction.
+    pub async fn update_text(
+        &self,
+        table: &str,
+        id: i64,
+        column: &str,
+        value: &str,
+    ) -> laravel::Result<u64> {
+        self.transaction(async |connection| {
+            connection
+                .connection
+                .table(table)
+                .filter(col("id").eq(id))
+                .update(Values::new().set(column, value))
+                .await
+        })
+        .await
+    }
+
+    /// Run guarded operations in a native transaction on this connection.
     ///
     /// The callback receives the same checked handle and may nest a transaction
     /// as a savepoint. Laravel commits on success and rolls back on error.
