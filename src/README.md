@@ -30,6 +30,14 @@ Attach the resolver before middleware that needs tenant scope. Laravel Rust runs
 
 Missing or invalid identifiers, unknown tenants and denied requests receive a `404`. A registry outage receives a `503`. The resolver marks tenant route responses `Cache-Control: no-store` because their contents depend on the caller. Policy errors use Laravel's error handling. The scope lasts through creation of the response. Tenancy for streamed response bodies and detached work requires a separate execution boundary.
 
+## Tenant database reads
+
+Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each tenant. The catalog rejects two entries that refer to the same physical file, including through hard links. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
+
+`current()` selects the active tenant's connection. `connection(name)` checks the explicit name against the active tenant. Both return a `TenantConnection` that rechecks its owner at execution, including when retained between requests. Use `find::<Record>("records", id)` with a Laravel `db::FromRow` type to read by integer ID. `transaction` runs a callback with the same checked read handle in a native transaction. Nested calls use native savepoints.
+
+The catalog uses a private Laravel database manager and read-only SQLite connections. It exposes materialized reads and callback transactions. Raw SQL, native handles, streaming cursors, and manual transaction control are outside this API.
+
 ## Responsibilities
 
 | Responsibility | Intended behavior |
@@ -45,7 +53,7 @@ Persistence, additional identification strategies, lifecycle extensions and fram
 
 ## Later functionality
 
-Database strategies, migrations and provisioning; cache/Redis, sessions, storage, queues and background tasks; route and domain handling; maintenance, synchronization and remaining parity features. Use the [research report](../docs/research/Rust_Tenancy_Technical_Research_Report.md) to check scope.
+Additional database strategies and writes, migrations and provisioning; cache/Redis, sessions, storage, queues and background tasks; route and domain handling; maintenance, synchronization and remaining parity features. Use the [research report](../docs/research/Rust_Tenancy_Technical_Research_Report.md) to check scope.
 
 ## Boundaries
 

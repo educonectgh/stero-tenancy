@@ -96,6 +96,18 @@ pub(crate) async fn within_central<F: Future>(operation: F) -> Result<F::Output,
     run_scoped(Scope::Central, require_central, operation).await
 }
 
+pub(crate) async fn within_tenant<F: Future>(
+    tenant: &TenantId,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    run_scoped(
+        Scope::Tenant(tenant.clone()),
+        || require_tenant(tenant),
+        operation,
+    )
+    .await
+}
+
 async fn run_scoped<F: Future>(
     scope: Scope,
     check: impl Fn() -> Result<(), ScopeError>,

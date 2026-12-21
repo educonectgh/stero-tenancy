@@ -8,6 +8,7 @@ mod identity;
 mod registry;
 mod scope;
 
+pub mod database;
 pub mod http;
 
 pub use identity::{InvalidTenantId, TenantId};

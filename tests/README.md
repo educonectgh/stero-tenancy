@@ -1,6 +1,6 @@
 # Package tests
 
-`cargo test --locked` runs `foundation.rs` and `http_tenancy.rs`. The HTTP suite sends requests through a Laravel Rust 0.4.0 application and uses synthetic policy and registry adapters. It checks execution order through handler dependency resolution, plus the responses to unknown, unauthorized and malformed requests and registry outages.
+`cargo test --locked` runs the foundation, HTTP, and database integration suites. The HTTP suites send requests through a Laravel Rust 0.4.0 application and use synthetic policy and registry adapters. Run `cargo test --locked --test database_isolation --test native_database_hooks` for the tenant SQLite boundary and the pinned framework's native transaction hook gap.
 
 ## What we test
 

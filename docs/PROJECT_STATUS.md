@@ -1,7 +1,7 @@
 # Project status
 
 **Current phase:** package architecture and incremental development  
-**Implementation:** tenant identity, central lookup, async scopes and Laravel Rust route middleware
+**Implementation:** tenant identity, central lookup, async scopes, Laravel Rust route middleware and isolated SQLite reads
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -14,6 +14,15 @@
 - Laravel Rust 0.4.0 route middleware reads a matched `{tenant}` parameter, runs the application policy and central registry lookup, and scopes downstream route middleware and handler dependencies. This is partial evidence for ID-04 and ID-13. Framework-wide middleware, tenant-local sessions and resource isolation remain separate work.
 - Foundation tests exercise missing and conflicting scope, registry results, concurrent siblings, nested return and error paths, cancellation, pending futures resumed under a different scope and spawned tasks. This is partial evidence for CTX-02, CTX-03, CTX-04 and CTX-13 in the research baseline. Framework and resource parity remain unverified.
 - Local verification on Rust 1.100.1 passed with `cargo test --locked --offline` (9 foundation tests and 5 Laravel Rust HTTP integration tests) and `cargo clippy --locked --offline --all-targets -- -D warnings`.
+
+## SQLite query isolation milestone
+
+- The pinned Laravel Rust source resolves a default table builder through the manager's future-local default and a named builder through its explicit name. A connection-bound builder retains the native connection entry. These paths reach the native query-start hook through that entry. [Manager and default selection](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/db.rs) · [Builder connection resolution](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/db/builder.rs) · [Query execution](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/db/query.rs)
+- The pinned transaction source calls a guard on root begin and savepoint begin. SQL run through a transaction reaches the query hook. Native commit and rollback dispatch directly to transaction lifecycle commands. [Connection transactions](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/db/connection.rs) · [Transaction lifecycle](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/db/transaction.rs)
+- The slice registers explicit tenant-to-name ownership in a private Laravel manager with read-only SQLite connections. It checks ownership at lookup and on every poll of a read or transaction. The application uses its existing tenant route middleware and authorization policy. [Database API](../src/database.rs)
+- The native hook test verified that a retained transaction rejected a query and a savepoint under the wrong tenant, yet allowed that tenant to commit the original insert. The owning tenant read the committed row afterward. [Native hook test](../tests/native_database_hooks.rs)
+- The guarded integration tests verified that authorized HTTP requests for A and B read different records with the same ID through ordinary and transactional reads. The tests exercised explicit connection selection, retained handles, missing and conflicting scope, and rejection of hard links to another tenant's file. Laravel transaction observers confirmed savepoint rollback after callback failure, outer commit, and root rollback when a pending transaction was polled under a different tenant. This is partial evidence for DB-01, DB-07, DB-21 and SEC-02. [SQLite integration tests](../tests/database_isolation.rs)
+- Local Rust 1.100.1 verification passed with `cargo test --locked --offline --test database_isolation --test native_database_hooks` (5 tests), `cargo test --locked --offline` (19 tests), and `cargo clippy --locked --offline --all-targets -- -D warnings`.
 
 ## Pinned research baseline
 
@@ -38,10 +47,10 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Extend the verified route boundary to tenant-owned resources, starting with the native database connection boundary.
+Extend the database boundary incrementally. Writes, provisioning, migrations, and additional database engines remain future work.
 
 ## Open decisions
 
-Final crate name, license and publication; concrete public API and crate topology; database enforcement and supported engines (including SQL Server); queue restoration strategy; migration and release policy. None is finalized by the skeleton.
+Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the SQLite read slice and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
 
 Update this document following meaningful design changes or tested capabilities. Do not mark unimplemented or untested functionality as feature parity.

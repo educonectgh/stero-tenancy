@@ -6,8 +6,10 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false }
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-sqlite"] }
+same-file = "1.0.6"
 tokio = { version = "1.54.1", features = ["rt"] }
 
 [dev-dependencies]
+tempfile = "3.27"
 tokio = { version = "1.54.1", features = ["macros"] }
