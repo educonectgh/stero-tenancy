@@ -6,8 +6,7 @@ use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
-    TenantRegistry,
-    lookup_tenant, run_central, run_tenant,
+    TenantRegistry, lookup_tenant, run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.

@@ -1,6 +1,6 @@
 mod support;
 
-use support::grant;
+use support::{authority, grant};
 
 use std::{
     collections::HashSet,
@@ -226,7 +226,7 @@ impl TenantModelSource for ModelSource {
 
 #[tokio::test]
 async fn model_registry_rejects_wrong_type_namespace_and_invalid_records() {
-    let issuer = Authority::new();
+    let issuer = authority(&[]);
     let namespace: TenantNamespace = "schools".parse().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = |result: &str| {

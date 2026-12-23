@@ -8,6 +8,13 @@ use crate::{InvalidTenantId, TenantId, TenantKey, TenantNamespace, TenantRegistr
 ///
 /// The implementation chooses the key field, including a non-default column.
 /// Laravel Rust models and ordinary Rust structs can implement this contract.
+/// A record without an explicit mapping is not accepted.
+///
+/// ```compile_fail
+/// use rust_tenancy_lab::tenant_model_id;
+/// struct Unmapped { key: String }
+/// let _ = tenant_model_id(&Unmapped { key: "42".into() }, None);
+/// ```
 pub trait TenantModel {
     type Key: TenantKey + ?Sized;
 

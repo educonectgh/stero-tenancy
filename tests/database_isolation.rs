@@ -115,7 +115,10 @@ impl TenantRegistry for Registry {
 
     async fn find(&self, id: &TenantId) -> Result<Option<TenantId>, Self::Error> {
         require_central().unwrap();
-        Ok(matches!(id.as_str(), "school-a" | "school-b").then(|| id.clone()))
+        Ok(["school-a", "school-b"]
+            .iter()
+            .any(|value| value.parse::<TenantId>().as_ref() == Ok(id))
+            .then(|| id.clone()))
     }
 }
 
@@ -124,7 +127,10 @@ struct Policy;
 impl TenantAuthorizer for Policy {
     async fn allows(&self, request: &Request, id: &TenantId) -> laravel::Result<bool> {
         require_central()?;
-        Ok(request.header("x-fixture-tenant") == Some(id.as_str()))
+        let caller = request
+            .header("x-fixture-tenant")
+            .and_then(|value| value.parse::<TenantId>().ok());
+        Ok(caller.as_ref() == Some(id))
     }
 }
 
@@ -585,7 +591,8 @@ async fn revoked_successful_callback_cannot_commit() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn typed_tenants_with_equal_payloads_cannot_share_database_ownership() -> laravel::Result<()> {
+async fn typed_tenants_with_equal_payloads_cannot_share_database_ownership() -> laravel::Result<()>
+{
     let text = TenantId::from_key("42")?;
     let number = TenantId::from_key(&42_i64)?;
     let fixture = Fixture::with_tenants(text.clone(), number.clone()).await?;
@@ -607,7 +614,10 @@ async fn typed_tenants_with_equal_payloads_cannot_share_database_ownership() -> 
             .update_text("records", 1, "marker", "unexpected write")
             .await
             .unwrap_err();
-        assert_eq!(error.downcast_ref::<ScopeError>(), Some(&ScopeError::Conflict));
+        assert_eq!(
+            error.downcast_ref::<ScopeError>(),
+            Some(&ScopeError::Conflict)
+        );
         Ok::<_, laravel::Error>(())
     })
     .await??;

@@ -33,6 +33,6 @@ The new authority tests exercise foreign issuers, inactive/recreated IDs, stale 
 
 ## Primary sources
 
-- [Laravel Rust 0.4.0 Model/ModelKey](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/model/mod.rs) and [public model facade](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/src/model/mod.rs).
+- [Laravel Rust 0.4.0 Model/ModelKey](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/crates/database/src/model/mod.rs) and [public model facade](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/src/model/mod.rs); [model guide, including custom primary keys](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/docs/models.md) and [public UUID/ULID facade](https://github.com/laravel/rust-framework/blob/4271251a0a4839c8698088f9e2f2137289a86450/src/str.rs).
 - [Stancl v3 tenant contract](https://github.com/archtechx/tenancy/blob/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526/src/Contracts/Tenant.php), [pinned v4 tenant contract](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/Contracts/Tenant.php) and [v4 config](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/assets/config.php).
 - [Research §5.1 and §6.1](../research/Rust_Tenancy_Technical_Research_Report.md); ADR-001 historical rationale in PR #5.

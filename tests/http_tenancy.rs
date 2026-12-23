@@ -22,10 +22,15 @@ impl TenantRegistry for Registry {
     async fn find(&self, id: &TenantId) -> Result<Option<TenantId>, Self::Error> {
         require_central().unwrap();
         self.0.lock().unwrap().push("registry");
-        match id.as_str() {
-            "school-a" | "school-b" => Ok(Some(id.clone())),
-            "unavailable" => Err("synthetic registry outage"),
-            _ => Ok(None),
+        let known = ["school-a", "school-b"]
+            .iter()
+            .any(|value| value.parse::<TenantId>().as_ref() == Ok(id));
+        if known {
+            Ok(Some(id.clone()))
+        } else if "unavailable".parse::<TenantId>().as_ref() == Ok(id) {
+            Err("synthetic registry outage")
+        } else {
+            Ok(None)
         }
     }
 }
@@ -39,7 +44,7 @@ impl TenantAuthorizer for Policy {
         // Synthetic credentials and policy for this test application only.
         Ok(match request.header("x-fixture-credential") {
             Some("admin-fixture") => true,
-            Some("member-a-fixture") => id.as_str() == "school-a",
+            Some("member-a-fixture") => "school-a".parse::<TenantId>().as_ref() == Ok(id),
             _ => false,
         })
     }
