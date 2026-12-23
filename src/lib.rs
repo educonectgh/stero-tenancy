@@ -10,6 +10,7 @@ mod registry;
 mod scope;
 
 pub mod database;
+pub mod durable;
 pub mod http;
 pub mod persistent_registry;
 

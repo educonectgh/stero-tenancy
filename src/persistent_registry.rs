@@ -1,9 +1,12 @@
 //! Experimental durable central registry using Laravel Rust's native SQLite connection.
 //!
-//! Registry revisions fence registry operations, not process-local execution grants.
-//! Never treat a registry record or revision as authority to admit tenant work.
+//! Revisions and durable leases fence explicitly admitted tenant work. Registry
+//! records and revisions alone remain observations, not authorization.
 
 mod generation;
+mod leases;
+pub use leases::DrainStatus;
+pub(crate) use leases::Lease;
 
 use std::{error::Error, fmt, fs::OpenOptions, path::Path};
 
@@ -18,7 +21,7 @@ pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
 const MAX_METADATA_BYTES: usize = 65_536;
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
@@ -33,6 +36,8 @@ pub enum RegistryError {
     InvalidGenerator,
     GenerationUnavailable,
     CollisionLimit,
+    DrainPending,
+    InvalidLease,
 }
 
 impl fmt::Display for RegistryError {
@@ -49,6 +54,8 @@ impl fmt::Display for RegistryError {
             Self::InvalidGenerator => "tenant identity generator configuration is invalid",
             Self::GenerationUnavailable => "tenant identity generation is unavailable",
             Self::CollisionLimit => "tenant identity generation collision limit exceeded",
+            Self::DrainPending => "previous tenant revision has outstanding leases",
+            Self::InvalidLease => "durable tenant lease is missing or invalid",
         })
     }
 }
@@ -169,11 +176,13 @@ impl RegistryRecord {
 
 /// A dedicated, private SQLite central registry bound to one local authority.
 /// Independent processes may open the same registry with separate issuers.
-/// The database fences registry mutations; it does not synchronize those issuers.
+/// Durable lease admissions coordinate independent handles. Local-only grants
+/// remain independent and must not be used with durable resource catalogs.
 pub struct SqliteRegistry {
     authority: AuthorityVerifier,
     connection: Connection,
     registry_id: String,
+    registry_file: same_file::Handle,
 }
 
 #[derive(db::FromRow)]
@@ -233,7 +242,7 @@ impl SqliteRegistry {
                     "CREATE TABLE tenancy_registry_meta (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                         registry_id TEXT NOT NULL,
-                        schema_version INTEGER NOT NULL CHECK (schema_version = 1)
+                        schema_version INTEGER NOT NULL CHECK (schema_version = 2)
                     )",
                 )
                 .statement()
@@ -251,6 +260,24 @@ impl SqliteRegistry {
                 )
                 .statement()
                 .await?;
+                tx.query(
+                    "CREATE TABLE tenancy_registry_leases (
+                        lease_id TEXT PRIMARY KEY NOT NULL,
+                        identity BLOB NOT NULL,
+                        revision INTEGER NOT NULL CHECK (revision > 0),
+                        kind INTEGER NOT NULL CHECK (kind IN (0, 1)),
+                        parent TEXT NOT NULL,
+                        CHECK ((kind = 0 AND parent = '') OR (kind = 1 AND parent <> ''))
+                    )",
+                )
+                .statement()
+                .await?;
+                tx.query(
+                    "CREATE INDEX tenancy_registry_lease_owner
+                     ON tenancy_registry_leases(identity, revision, kind)",
+                )
+                .statement()
+                .await?;
                 tx.query("INSERT INTO tenancy_registry_meta VALUES (1, ?, ?)")
                     .bind(registry_id.as_str())
                     .bind(SCHEMA_VERSION)
@@ -264,6 +291,7 @@ impl SqliteRegistry {
                 authority: authority.clone(),
                 connection,
                 registry_id,
+                registry_file: same_file::Handle::from_path(path.as_ref())?,
             })
         })
         .await?
@@ -286,9 +314,18 @@ impl SqliteRegistry {
                 authority: authority.clone(),
                 connection,
                 registry_id,
+                registry_file: same_file::Handle::from_path(path.as_ref())?,
             })
         })
         .await?
+    }
+
+    pub(crate) fn verifier(&self) -> &AuthorityVerifier {
+        &self.authority
+    }
+
+    pub(crate) fn is_registry_file(&self, path: &Path) -> laravel::Result<bool> {
+        Ok(self.registry_file == same_file::Handle::from_path(path)?)
     }
 
     /// Allocate a supplied canonical identity without replacing an existing
@@ -516,9 +553,8 @@ impl SqliteRegistry {
     }
 }
 
-// A storage lookup is not a durable grant/admission implementation. Existing
-// ResolveTenant still issues process-local grants; do not claim multi-node
-// freshness by swapping its registry alone.
+// Identity-only lookup is not durable execution admission. Use the distinct
+// DurableAuthority and ResolveDurableTenant with durable resource catalogs.
 impl TenantRegistry for SqliteRegistry {
     type Error = laravel::Error;
 

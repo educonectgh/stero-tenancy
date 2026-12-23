@@ -1,0 +1,146 @@
+//! Durable admission for the optional central SQLite registry.
+//!
+//! Trusted policy authorizes an observation before creating a single-use
+//! grant. Admission occurs on consumption; protected resource operations
+//! independently acquire a durable lease.
+
+use std::{future::Future, sync::Arc};
+
+use crate::{
+    Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
+    persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},
+    run_tenant,
+    scope::{current_durable, with_durable_scope},
+};
+
+/// Privileged issuer for a durable registry and its matching local authority.
+/// Keep this in trusted policy/control-plane code, not ordinary handlers.
+pub struct DurableAuthority {
+    authority: Authority,
+    registry: Arc<SqliteRegistry>,
+}
+
+impl DurableAuthority {
+    pub fn new(authority: Authority, registry: Arc<SqliteRegistry>) -> Result<Self, ScopeError> {
+        if !authority.verifier().same(registry.verifier()) {
+            return Err(ScopeError::Conflict);
+        }
+        Ok(Self { authority, registry })
+    }
+
+    /// Observe both revisions before making an authorization decision.
+    /// The observation is neither a credential nor an admitted lease.
+    pub async fn observe(&self, id: &TenantId) -> laravel::Result<DurableCandidate> {
+        self.registry.verifier().require_central()?;
+        let owner = self.authority.verifier().snapshot_tenant(id)?;
+        let record = self.registry.get(id).await?.ok_or(RegistryError::StaleRevision)?;
+        if !record.is_active() {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        if record.revision().number() == i64::MAX {
+            return Err(RegistryError::RevisionExhausted.into());
+        }
+        Ok(DurableCandidate {
+            registry: self.registry.clone(),
+            owner,
+            revision: record.revision().clone(),
+        })
+    }
+
+    /// Trusted policy has authorized the observed identity and revision in
+    /// central scope. Never authorize an observation on the basis of ID alone.
+    /// Consumption independently validates the durable revision atomically.
+    pub fn authorize(&self, candidate: DurableCandidate) -> Result<DurableTenantGrant, ScopeError> {
+        self.registry.verifier().require_central()?;
+        if !Arc::ptr_eq(&self.registry, &candidate.registry) {
+            return Err(ScopeError::Conflict);
+        }
+        let grant = self.authority.grant_tenant(candidate.owner.clone())?;
+        Ok(DurableTenantGrant { candidate, grant })
+    }
+
+    pub(crate) fn grant_central(&self) -> Result<CentralGrant, ScopeError> {
+        self.authority.grant_central()
+    }
+}
+
+/// An opaque observation captured before trusted application policy.
+pub struct DurableCandidate {
+    registry: Arc<SqliteRegistry>,
+    owner: TenantSnapshot,
+    revision: RegistryRevision,
+}
+
+impl DurableCandidate {
+    pub fn revision(&self) -> &RegistryRevision {
+        &self.revision
+    }
+}
+
+/// A single-use durable admission candidate with local authorization.
+/// There is no public constructor or clone, and consuming it can still deny.
+///
+/// ```compile_fail
+/// use rust_tenancy_lab::{TenantId, durable::run_durable_tenant};
+/// let id: TenantId = "tenant-a".parse().unwrap();
+/// let _ = run_durable_tenant(id, async { Ok(()) });
+/// ```
+pub struct DurableTenantGrant {
+    candidate: DurableCandidate,
+    grant: TenantGrant,
+}
+
+/// Consume a trusted grant. A registry transaction validates the observed
+/// revision and records an execution lease before polling the handler.
+/// Normal return finishes the execution lease, even when the handler returns
+/// an error. Operation leases track native effects independently; cancellation
+/// or uncertain completion retains leases. No automatic timeout release.
+pub async fn run_durable_tenant<T, F>(
+    grant: DurableTenantGrant,
+    operation: F,
+) -> laravel::Result<T>
+where
+    F: Future<Output = laravel::Result<T>>,
+{
+    let DurableTenantGrant { candidate, grant } = grant;
+    let DurableCandidate { registry, owner, revision } = candidate;
+
+    run_tenant(grant, async move {
+        if current_durable()?.is_some() {
+            return Err(ScopeError::Conflict.into());
+        }
+        let lease = registry.acquire_execution(&owner, &revision).await?;
+        let context = Arc::new(DurableExecution { registry: registry.clone(), lease });
+        let output = with_durable_scope(context.clone(), operation).await?;
+        // Scope is closed before releasing the execution lease. Descendants
+        // retaining an Arc cannot resurrect the closed scope.
+        registry.finish_lease(&owner, &context.lease).await?;
+        output
+    })
+    .await?
+}
+
+/// Internal authorization context; ordinary business code cannot construct it
+/// or extract its lease token, even if it has a registry handle.
+pub(crate) struct DurableExecution {
+    registry: Arc<SqliteRegistry>,
+    lease: Lease,
+}
+
+impl DurableExecution {
+    pub(crate) fn matches(&self, registry: &Arc<SqliteRegistry>, revision: &RegistryRevision) -> bool {
+        Arc::ptr_eq(&self.registry, registry) && self.lease.revision() == revision
+    }
+
+    pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {
+        self.registry.acquire_operation(owner, &self.lease).await
+    }
+
+    pub(crate) async fn finish_operation(
+        &self,
+        owner: &TenantSnapshot,
+        lease: Lease,
+    ) -> laravel::Result<()> {
+        self.registry.finish_lease(owner, &lease).await
+    }
+}
