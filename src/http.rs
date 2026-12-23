@@ -6,9 +6,11 @@ use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
-    TenantRegistry, lookup_tenant, run_central, run_tenant,
+    TenantRegistry,
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
+    lookup_tenant,
     persistent_registry::RegistryError,
+    run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
@@ -142,7 +144,11 @@ pub struct ResolveDurableTenant<A> {
 
 impl<A> ResolveDurableTenant<A> {
     pub fn new(authority: DurableAuthority, authorizer: A) -> Self {
-        Self { authority, authorizer, key_parser: Box::new(str::parse) }
+        Self {
+            authority,
+            authorizer,
+            key_parser: Box::new(str::parse),
+        }
     }
 
     pub fn with_key_parser(
@@ -157,7 +163,7 @@ impl<A> ResolveDurableTenant<A> {
 enum DurableResolution {
     Denied,
     Failed(laravel::Error),
-    Authorized(DurableTenantGrant),
+    Authorized(Box<DurableTenantGrant>),
 }
 
 impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
@@ -174,16 +180,19 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
             if !self.authorizer.allows(&request, &id).await? {
                 return Ok(DurableResolution::Denied);
             }
-            Ok::<_, laravel::Error>(match observation.and_then(|candidate| {
-                self.authority.authorize(candidate).map_err(Into::into)
-            }) {
-                Ok(grant) => DurableResolution::Authorized(grant),
-                Err(error) => DurableResolution::Failed(error),
-            })
-        }).await;
+            Ok::<_, laravel::Error>(
+                match observation
+                    .and_then(|candidate| self.authority.authorize(candidate).map_err(Into::into))
+                {
+                    Ok(grant) => DurableResolution::Authorized(Box::new(grant)),
+                    Err(error) => DurableResolution::Failed(error),
+                },
+            )
+        })
+        .await;
 
         let grant = match resolution {
-            Ok(Ok(DurableResolution::Authorized(grant))) => grant,
+            Ok(Ok(DurableResolution::Authorized(grant))) => *grant,
             Ok(Ok(DurableResolution::Denied)) => return Ok(rejection(StatusCode::NOT_FOUND)),
             Ok(Ok(DurableResolution::Failed(error))) => return Ok(durable_rejection(&error)),
             Ok(Err(error)) => return Err(error),

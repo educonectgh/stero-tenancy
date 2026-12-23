@@ -2,9 +2,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     io::{Error, ErrorKind},
     path::PathBuf,
-    future::Future,
     sync::Arc,
 };
 
@@ -102,11 +102,20 @@ impl TenantDatabases {
             if registry.is_registry_file(path)? {
                 return Err(ScopeError::Conflict.into());
             }
-            let record = registry.get(tenant).await?.ok_or(RegistryError::StaleRevision)?;
+            let record = registry
+                .get(tenant)
+                .await?
+                .ok_or(RegistryError::StaleRevision)?;
             if !record.is_active() {
                 return Err(RegistryError::StaleRevision.into());
             }
-            fences.insert(name.clone(), ResourceFence { registry: registry.clone(), revision: record.revision().clone() });
+            fences.insert(
+                name.clone(),
+                ResourceFence {
+                    registry: registry.clone(),
+                    revision: record.revision().clone(),
+                },
+            );
         }
         registry.verifier().require_central()?;
         let mut catalog = Self::open_sqlite(registry.verifier(), databases, read_only)?;
@@ -200,7 +209,8 @@ impl TenantConnection {
             } else {
                 operation.await
             }
-        }).await?
+        })
+        .await?
     }
 
     /// Read and decode a row by its integer `id` using Laravel's query builder.

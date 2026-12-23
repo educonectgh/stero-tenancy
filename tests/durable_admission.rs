@@ -1,15 +1,28 @@
-use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
-use laravel::{Application, config::{Env, database::{ConnectionConfig, Database, SqliteOptions}}};
 use laravel::db::{self, DatabaseManager};
 use laravel::http::Request;
 use laravel::testing::MakesHttpRequests;
+use laravel::{
+    Application,
+    config::{
+        Env,
+        database::{ConnectionConfig, Database, SqliteOptions},
+    },
+};
 use rust_tenancy_lab::{
-    Authority, ScopeError, TenantId, current_tenant, run_central, run_tenant,
+    Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
     http::{ResolveDurableTenant, TenantAuthorizer},
     persistent_registry::{DrainStatus, RegistryError, SqliteRegistry, TenantMetadata},
+    run_central, run_tenant,
 };
 use tokio::sync::oneshot;
 
@@ -32,8 +45,14 @@ impl Node {
             } else {
                 SqliteRegistry::open_sqlite(&issuer.verifier(), path).await
             }
-        }).await.unwrap().unwrap();
-        Self { issuer, registry: Arc::new(registry) }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        Self {
+            issuer,
+            registry: Arc::new(registry),
+        }
     }
 
     fn authority(&self) -> DurableAuthority {
@@ -45,25 +64,40 @@ impl Node {
             let authority = self.authority();
             let candidate = authority.observe(id).await.unwrap();
             authority.authorize(candidate).unwrap()
-        }).await.unwrap()
+        })
+        .await
+        .unwrap()
     }
 
     async fn rotate(&self, id: &TenantId) {
         run_central(self.issuer.grant_central().unwrap(), async {
             let record = self.registry.get(id).await.unwrap().unwrap();
             self.registry.rotate(record.revision()).await.unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     async fn drain(&self, id: &TenantId) -> DrainStatus {
-        run_central(self.issuer.grant_central().unwrap(), self.registry.drain_status(id))
-            .await.unwrap().unwrap()
+        run_central(
+            self.issuer.grant_central().unwrap(),
+            self.registry.drain_status(id),
+        )
+        .await
+        .unwrap()
+        .unwrap()
     }
 
     async fn catalog(&self, mappings: &Mapping) -> Arc<TenantDatabases> {
-        Arc::new(run_central(self.issuer.grant_central().unwrap(),
-            TenantDatabases::sqlite_durable_writable(self.registry.clone(), mappings.clone()))
-            .await.unwrap().unwrap())
+        Arc::new(
+            run_central(
+                self.issuer.grant_central().unwrap(),
+                TenantDatabases::sqlite_durable_writable(self.registry.clone(), mappings.clone()),
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        )
     }
 }
 
@@ -83,38 +117,80 @@ impl Fixture {
         let first = Node::open(&central, &ids, true).await;
         run_central(first.issuer.grant_central().unwrap(), async {
             for id in &ids {
-                first.registry.create(id, &TenantMetadata::default()).await.unwrap();
+                first
+                    .registry
+                    .create(id, &TenantMetadata::default())
+                    .await
+                    .unwrap();
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let second = Node::open(&central, &ids, false).await;
         let seed = DatabaseManager::new(&Database::default(), directory.path());
         let mut mappings = Vec::new();
         for (id, name, marker) in [(&ids[0], "db-a", "A"), (&ids[1], "db-b", "B")] {
             let path = directory.path().join(format!("{name}.sqlite"));
-            seed.add_connection(name, ConnectionConfig::sqlite(SqliteOptions::new().filename(&path).create_if_missing(true)));
+            seed.add_connection(
+                name,
+                ConnectionConfig::sqlite(
+                    SqliteOptions::new().filename(&path).create_if_missing(true),
+                ),
+            );
             let conn = seed.connection(name).unwrap();
-            conn.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)").statement().await.unwrap();
-            conn.query("INSERT INTO records VALUES (1, ?)").bind(marker).statement().await.unwrap();
+            conn.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+                .statement()
+                .await
+                .unwrap();
+            conn.query("INSERT INTO records VALUES (1, ?)")
+                .bind(marker)
+                .statement()
+                .await
+                .unwrap();
             conn.close().await;
             mappings.push((id.clone(), name.to_owned(), path));
         }
-        Self { first, second, ids, mappings, directory }
+        Self {
+            first,
+            second,
+            ids,
+            mappings,
+            directory,
+        }
     }
 }
 
 #[derive(db::FromRow)]
-struct Record { marker: String }
+struct Record {
+    marker: String,
+}
 
 async fn read(connection: &TenantConnection) -> laravel::Result<String> {
-    Ok(connection.find::<Record>("records", 1).await?.unwrap().marker)
+    Ok(connection
+        .find::<Record>("records", 1)
+        .await?
+        .unwrap()
+        .marker)
 }
 
 fn denied<T>(result: laravel::Result<T>, error: RegistryError) {
-    assert_eq!(result.err().expect("expected durable denial").downcast_ref::<RegistryError>(), Some(&error));
+    assert_eq!(
+        result
+            .err()
+            .expect("expected durable denial")
+            .downcast_ref::<RegistryError>(),
+        Some(&error)
+    );
 }
 
 fn conflict<T>(result: laravel::Result<T>) {
-    assert_eq!(result.err().expect("expected scope denial").downcast_ref::<ScopeError>(), Some(&ScopeError::Conflict));
+    assert_eq!(
+        result
+            .err()
+            .expect("expected scope denial")
+            .downcast_ref::<ScopeError>(),
+        Some(&ScopeError::Conflict)
+    );
 }
 
 #[tokio::test]
@@ -123,21 +199,32 @@ async fn stale_grant_is_denied_before_handler_and_catalogs_cannot_bypass_fencing
     let a = &f.ids[0];
     let grant = f.first.grant(a).await;
     let old = f.first.catalog(&f.mappings).await;
-    let local = TenantDatabases::sqlite_writable(&f.first.issuer.verifier(), f.mappings.clone()).unwrap();
+    let local =
+        TenantDatabases::sqlite_writable(&f.first.issuer.verifier(), f.mappings.clone()).unwrap();
     let effects = AtomicUsize::new(0);
     f.second.rotate(a).await;
-    denied(run_durable_tenant(grant, async {
-        effects.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }).await, RegistryError::StaleRevision);
+    denied(
+        run_durable_tenant(grant, async {
+            effects.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .await,
+        RegistryError::StaleRevision,
+    );
     assert_eq!(effects.load(Ordering::Relaxed), 0);
     assert!(f.second.drain(a).await.is_drained());
 
     let fresh = f.first.catalog(&f.mappings).await;
-    let local_grant = f.first.issuer.grant_tenant(f.first.issuer.verifier().snapshot_tenant(a).unwrap()).unwrap();
+    let local_grant = f
+        .first
+        .issuer
+        .grant_tenant(f.first.issuer.verifier().snapshot_tenant(a).unwrap())
+        .unwrap();
     run_tenant(local_grant, async {
         conflict(fresh.current());
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let retained = run_durable_tenant(f.first.grant(a).await, async {
         conflict(old.current());
         conflict(local.current());
@@ -145,17 +232,23 @@ async fn stale_grant_is_denied_before_handler_and_catalogs_cannot_bypass_fencing
         let conn = fresh.current()?;
         assert_eq!(read(&conn).await?, "A");
         Ok(conn)
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let second = f.second.catalog(&f.mappings).await;
     run_durable_tenant(f.second.grant(a).await, async {
         conflict(read(&retained).await);
         assert_eq!(read(&second.current()?).await?, "A");
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     run_durable_tenant(f.second.grant(&f.ids[1]).await, async {
         assert_eq!(read(&second.current()?).await?, "B");
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(f.second.drain(a).await.is_drained());
 }
 
@@ -168,23 +261,42 @@ async fn revision_rotation_drains_an_admitted_native_transaction_before_replacem
     let (resume, paused) = oneshot::channel();
     let grant = f.first.grant(a).await;
     let task = tokio::spawn(run_durable_tenant(grant, async move {
-        catalog.current()?.transaction(async |conn| {
-            assert_eq!(conn.update_text("records", 1, "marker", "settled A").await?, 1);
-            started.send(()).unwrap();
-            paused.await.unwrap();
-            denied(read(conn).await, RegistryError::StaleRevision);
-            // An admitted root transaction can settle; no new operation can start.
-            Ok(())
-        }).await
+        catalog
+            .current()?
+            .transaction(async |conn| {
+                assert_eq!(
+                    conn.update_text("records", 1, "marker", "settled A")
+                        .await?,
+                    1
+                );
+                started.send(()).unwrap();
+                paused.await.unwrap();
+                denied(read(conn).await, RegistryError::StaleRevision);
+                // An admitted root transaction can settle; no new operation can start.
+                Ok(())
+            })
+            .await
     }));
     observed.await.unwrap();
     f.second.rotate(a).await;
-    assert_eq!(f.second.drain(a).await, DrainStatus { executions: 1, operations: 1, stale: 2 });
-    denied(run_durable_tenant(f.second.grant(a).await, async {
-        panic!("replacement must not enter while old work is admitted");
-        #[allow(unreachable_code)]
-        Ok(())
-    }).await, RegistryError::DrainPending);
+    assert_eq!(
+        f.second.drain(a).await,
+        DrainStatus {
+            executions: 1,
+            operations: 1,
+            stale: 2
+        }
+    );
+    let replacement_calls = AtomicUsize::new(0);
+    denied(
+        run_durable_tenant(f.second.grant(a).await, async {
+            replacement_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .await,
+        RegistryError::DrainPending,
+    );
+    assert_eq!(replacement_calls.load(Ordering::Relaxed), 0);
     resume.send(()).unwrap();
     task.await.unwrap().unwrap();
     assert!(f.second.drain(a).await.is_drained());
@@ -192,11 +304,15 @@ async fn revision_rotation_drains_an_admitted_native_transaction_before_replacem
     run_durable_tenant(f.second.grant(a).await, async {
         assert_eq!(read(&fresh.current()?).await?, "settled A");
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     run_durable_tenant(f.second.grant(&f.ids[1]).await, async {
         assert_eq!(read(&fresh.current()?).await?, "B");
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -207,31 +323,60 @@ async fn cancelled_and_uncertain_operations_leave_persistent_quarantine() {
     // A returned native error is not a positive acknowledgement. Even when
     // the enclosing handler completes, its operation lease remains.
     run_durable_tenant(f.first.grant(a).await, async {
-        assert!(cat.current()?.find::<Record>("missing_fixture_table", 1).await.is_err());
+        assert!(
+            cat.current()?
+                .find::<Record>("missing_fixture_table", 1)
+                .await
+                .is_err()
+        );
         Ok(())
-    }).await.unwrap();
-    assert_eq!(f.second.drain(a).await, DrainStatus { executions: 0, operations: 1, stale: 0 });
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        f.second.drain(a).await,
+        DrainStatus {
+            executions: 0,
+            operations: 1,
+            stale: 0
+        }
+    );
     let grant = f.first.grant(a).await;
     let (started, observed) = oneshot::channel();
     let task = tokio::spawn(run_durable_tenant(grant, async move {
-        cat.current()?.transaction(async |conn| {
-            conn.update_text("records", 1, "marker", "pending A").await?;
-            started.send(()).unwrap();
-            std::future::pending::<laravel::Result<()>>().await
-        }).await
+        cat.current()?
+            .transaction(async |conn| {
+                conn.update_text("records", 1, "marker", "pending A")
+                    .await?;
+                started.send(()).unwrap();
+                std::future::pending::<laravel::Result<()>>().await
+            })
+            .await
     }));
     observed.await.unwrap();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     f.second.rotate(a).await;
     let third = Node::open(&f.directory.path().join("central.sqlite"), &f.ids, false).await;
-    assert_eq!(third.drain(a).await, DrainStatus { executions: 1, operations: 2, stale: 3 });
-    denied(run_durable_tenant(third.grant(a).await, async { Ok(()) }).await, RegistryError::DrainPending);
+    assert_eq!(
+        third.drain(a).await,
+        DrainStatus {
+            executions: 1,
+            operations: 2,
+            stale: 3
+        }
+    );
+    denied(
+        run_durable_tenant(third.grant(a).await, async { Ok(()) }).await,
+        RegistryError::DrainPending,
+    );
     let fresh = third.catalog(&f.mappings).await;
     run_durable_tenant(third.grant(&f.ids[1]).await, async {
         assert_eq!(read(&fresh.current()?).await?, "B");
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -240,12 +385,23 @@ async fn durable_catalog_rejects_central_file_and_wrong_issuer() {
     let central = f.directory.path().join("central.sqlite");
     assert!(DurableAuthority::new(f.first.issuer.clone(), f.second.registry.clone()).is_err());
     run_central(f.first.issuer.grant_central().unwrap(), async {
-        conflict(TenantDatabases::sqlite_durable_writable(f.first.registry.clone(),
-            [(f.ids[0].clone(), "central-alias".to_owned(), central)]).await);
-    }).await.unwrap();
+        conflict(
+            TenantDatabases::sqlite_durable_writable(
+                f.first.registry.clone(),
+                [(f.ids[0].clone(), "central-alias".to_owned(), central)],
+            )
+            .await,
+        );
+    })
+    .await
+    .unwrap();
     run_central(f.second.issuer.grant_central().unwrap(), async {
-        conflict(TenantDatabases::sqlite_durable(f.first.registry.clone(), f.mappings.clone()).await);
-    }).await.unwrap();
+        conflict(
+            TenantDatabases::sqlite_durable(f.first.registry.clone(), f.mappings.clone()).await,
+        );
+    })
+    .await
+    .unwrap();
 }
 
 struct RotatePolicy {
@@ -258,7 +414,9 @@ impl TenantAuthorizer for RotatePolicy {
             Some("rotate") => {
                 let node = self.node.clone();
                 let id = id.clone();
-                tokio::spawn(async move { node.rotate(&id).await }).await.unwrap();
+                tokio::spawn(async move { node.rotate(&id).await })
+                    .await
+                    .unwrap();
                 Ok(true)
             }
             Some("allow") => Ok(true),
@@ -271,13 +429,17 @@ impl TenantAuthorizer for RotatePolicy {
 async fn http_policy_cannot_admit_an_incarnation_rotated_on_an_independent_node() {
     let f = Fixture::new().await;
     let authority = f.first.authority();
-    let policy = RotatePolicy { node: Arc::new(f.second) };
+    let policy = RotatePolicy {
+        node: Arc::new(f.second),
+    };
     let calls = Arc::new(AtomicUsize::new(0));
     let handler_calls = calls.clone();
-    let app = Application::configure().replace_env(Env::default())
+    let app = Application::configure()
+        .replace_env(Env::default())
         .with_routing(move |routing, _| {
             routing.routes(move |router| {
-                router.prefix("/schools/{tenant}")
+                router
+                    .prefix("/schools/{tenant}")
                     .middleware(ResolveDurableTenant::new(authority, policy))
                     .group(|router| {
                         router.get("/records", move || {
@@ -289,10 +451,88 @@ async fn http_policy_cannot_admit_an_incarnation_rotated_on_an_independent_node(
                         });
                     });
             });
-        }).create();
-    app.get("/schools/school-a/records").await.assert_not_found().assert_header("cache-control", "no-store");
-    app.get("/schools/school-a/records").header("x-fixture-policy", "rotate").await.assert_not_found().assert_header("cache-control", "no-store");
+        })
+        .create();
+    app.get("/schools/school-a/records")
+        .await
+        .assert_not_found()
+        .assert_header("cache-control", "no-store");
+    app.get("/schools/school-a/records")
+        .header("x-fixture-policy", "rotate")
+        .await
+        .assert_not_found()
+        .assert_header("cache-control", "no-store");
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    app.get("/schools/school-a/records").header("x-fixture-policy", "allow").await.assert_ok().assert_header("cache-control", "no-store");
+    app.get("/schools/school-a/records")
+        .header("x-fixture-policy", "allow")
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "no-store");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn retired_revision_denies_grants_even_when_local_authority_is_still_active() {
+    let f = Fixture::new().await;
+    let a = &f.ids[0];
+    let grant = f.first.grant(a).await;
+    run_central(f.second.issuer.grant_central().unwrap(), async {
+        let record = f.second.registry.get(a).await.unwrap().unwrap();
+        f.second.registry.retire(record.revision()).await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(f.first.issuer.verifier().snapshot_tenant(a).is_ok());
+    let calls = AtomicUsize::new(0);
+    denied(
+        run_durable_tenant(grant, async {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .await,
+        RegistryError::StaleRevision,
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    run_central(f.first.issuer.grant_central().unwrap(), async {
+        denied(
+            f.first.authority().observe(a).await,
+            RegistryError::StaleRevision,
+        );
+    })
+    .await
+    .unwrap();
+    assert!(f.second.drain(a).await.is_drained());
+}
+
+#[tokio::test]
+async fn unavailable_lease_store_never_falls_back_to_local_admission() {
+    let f = Fixture::new().await;
+    let a = &f.ids[0];
+    let grant = f.first.grant(a).await;
+    // Simulate storage failure on synthetic files; never expose a raw registry
+    // connection to handlers. This deliberately bypasses the tested adapter.
+    let path = f.directory.path().join("central.sqlite");
+    let manager = DatabaseManager::new(&Database::default(), f.directory.path());
+    manager.add_connection(
+        "fixture-failure",
+        ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+    );
+    let connection = manager.connection("fixture-failure").unwrap();
+    connection
+        .query("DROP TABLE tenancy_registry_leases")
+        .statement()
+        .await
+        .unwrap();
+    connection.close().await;
+    let calls = AtomicUsize::new(0);
+    assert!(
+        run_durable_tenant(grant, async {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert!(f.first.issuer.verifier().snapshot_tenant(a).is_ok());
 }

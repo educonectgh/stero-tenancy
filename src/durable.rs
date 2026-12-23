@@ -25,7 +25,10 @@ impl DurableAuthority {
         if !authority.verifier().same(registry.verifier()) {
             return Err(ScopeError::Conflict);
         }
-        Ok(Self { authority, registry })
+        Ok(Self {
+            authority,
+            registry,
+        })
     }
 
     /// Observe both revisions before making an authorization decision.
@@ -33,7 +36,11 @@ impl DurableAuthority {
     pub async fn observe(&self, id: &TenantId) -> laravel::Result<DurableCandidate> {
         self.registry.verifier().require_central()?;
         let owner = self.authority.verifier().snapshot_tenant(id)?;
-        let record = self.registry.get(id).await?.ok_or(RegistryError::StaleRevision)?;
+        let record = self
+            .registry
+            .get(id)
+            .await?
+            .ok_or(RegistryError::StaleRevision)?;
         if !record.is_active() {
             return Err(RegistryError::StaleRevision.into());
         }
@@ -95,22 +102,26 @@ pub struct DurableTenantGrant {
 /// Normal return finishes the execution lease, even when the handler returns
 /// an error. Operation leases track native effects independently; cancellation
 /// or uncertain completion retains leases. No automatic timeout release.
-pub async fn run_durable_tenant<T, F>(
-    grant: DurableTenantGrant,
-    operation: F,
-) -> laravel::Result<T>
+pub async fn run_durable_tenant<T, F>(grant: DurableTenantGrant, operation: F) -> laravel::Result<T>
 where
     F: Future<Output = laravel::Result<T>>,
 {
     let DurableTenantGrant { candidate, grant } = grant;
-    let DurableCandidate { registry, owner, revision } = candidate;
+    let DurableCandidate {
+        registry,
+        owner,
+        revision,
+    } = candidate;
 
     run_tenant(grant, async move {
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
         let lease = registry.acquire_execution(&owner, &revision).await?;
-        let context = Arc::new(DurableExecution { registry: registry.clone(), lease });
+        let context = Arc::new(DurableExecution {
+            registry: registry.clone(),
+            lease,
+        });
         let output = with_durable_scope(context.clone(), operation).await?;
         // Scope is closed before releasing the execution lease. Descendants
         // retaining an Arc cannot resurrect the closed scope.
@@ -128,7 +139,11 @@ pub(crate) struct DurableExecution {
 }
 
 impl DurableExecution {
-    pub(crate) fn matches(&self, registry: &Arc<SqliteRegistry>, revision: &RegistryRevision) -> bool {
+    pub(crate) fn matches(
+        &self,
+        registry: &Arc<SqliteRegistry>,
+        revision: &RegistryRevision,
+    ) -> bool {
         Arc::ptr_eq(&self.registry, registry) && self.lease.revision() == revision
     }
 

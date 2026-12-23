@@ -6,7 +6,9 @@ use laravel::db::Transaction;
 
 use crate::{ScopeError, TenantId, TenantSnapshot, scope::within_tenant};
 
-use super::{RegistryError, RegistryRevision, SqliteRegistry, StoredRecord, generation, read_store};
+use super::{
+    RegistryError, RegistryRevision, SqliteRegistry, StoredRecord, generation, read_store,
+};
 
 /// Outstanding execution and operation leases. A retired or rotated tenant
 /// may still have already-admitted work. Never infer completion from elapsed
@@ -93,7 +95,8 @@ impl SqliteRegistry {
         if execution.kind() != 0 {
             return Err(RegistryError::InvalidLease.into());
         }
-        self.acquire(owner, execution.revision(), Some(execution)).await
+        self.acquire(owner, execution.revision(), Some(execution))
+            .await
     }
 
     async fn acquire(
