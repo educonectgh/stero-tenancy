@@ -11,7 +11,9 @@ use laravel::db::{Connection, DatabaseManager, FromRow, Values, col};
 use same_file::Handle;
 
 use crate::{
-    AuthorityVerifier, ScopeError, TenantId, authority::TenantSnapshot, current_tenant,
+    AuthorityVerifier, ScopeError, TenantId,
+    authority::TenantSnapshot,
+    current_tenant,
     scope::{require_owner, within_tenant},
 };
 

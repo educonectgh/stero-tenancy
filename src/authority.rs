@@ -167,11 +167,7 @@ impl AuthorityVerifier {
 
     /// Capture an active incarnation before authorization; this is not a grant.
     pub fn snapshot_tenant(&self, tenant: &TenantId) -> Result<TenantSnapshot, ScopeError> {
-        let generation = *self
-            .lock()?
-            .active
-            .get(tenant)
-            .ok_or(ScopeError::Stale)?;
+        let generation = *self.lock()?.active.get(tenant).ok_or(ScopeError::Stale)?;
         Ok(TenantSnapshot(Credential {
             verifier: self.clone(),
             mode: Mode::Tenant(tenant.clone(), generation),

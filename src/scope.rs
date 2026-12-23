@@ -92,7 +92,9 @@ pub fn require_central() -> Result<(), ScopeError> {
 
 pub(crate) fn require_central_for(verifier: &AuthorityVerifier) -> Result<(), ScopeError> {
     let scope = current()?;
-    if scope.credential.same_authority(verifier) && matches!(&scope.credential.mode, Mode::Central(_)) {
+    if scope.credential.same_authority(verifier)
+        && matches!(&scope.credential.mode, Mode::Central(_))
+    {
         Ok(())
     } else {
         Err(ScopeError::Conflict)

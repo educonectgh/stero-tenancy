@@ -33,7 +33,7 @@
 ## Authorized execution foundation (reviewable increment)
 
 - [ADR-001](adr/0001-tenant-identity-and-model-contracts.md) and [ADR-002](adr/0002-authorized-tenant-execution.md) reconcile the historical PR #5 proposals with the authorized implementation. Both remain proposed pending owner review; no phase exit or complete parity claim.
-- `Authority` is a trusted process-local issuer; verifier-bound snapshots are not grants. Manual and HTTP scope entry consume explicitly issued grants, validate the current incarnation and the exact parent execution, and deny stale or foreign authority. HTTP captures generation before its policy/registry awaits. SQLite handles/catalog entries and central lookup require matching issuer, not just a matching ID.
+- `Authority` is a trusted process-local issuer; verifier-bound snapshots are not grants. Manual and HTTP scope entry consume explicitly issued grants, validate the current incarnation and the exact parent execution, and deny stale or foreign authority. HTTP captures generation before its policy/registry awaits. SQLite handles/catalog entries and private-adapter BoundRegistry lookups require matching issuer, not just a matching ID.
 - Retirement/rotation stops new local admissions; closed parent executions cannot be revived by resumed/dropped descendants. Rotation is coarse per tenant; real durable registry, actor/action-scoped revocation, multi-node invalidation, admitted resource leases and drain/quarantine remain outstanding. Do not reassign files or assume cancellation after native commit dispatch proves no mutation.
 - Previous local 21-test results are historical evidence for main before this change, not test results for the new branch.
 

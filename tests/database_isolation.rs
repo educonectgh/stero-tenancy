@@ -62,7 +62,10 @@ impl Fixture {
         }
         let issuer = authority(&["school-a", "school-b", "unmapped"]);
         Ok(Self {
-            databases: Arc::new(TenantDatabases::sqlite_writable(&issuer.verifier(), databases)?),
+            databases: Arc::new(TenantDatabases::sqlite_writable(
+                &issuer.verifier(),
+                databases,
+            )?),
             issuer,
             directory,
         })
@@ -79,10 +82,13 @@ fn catalog_rejects_two_names_for_the_same_sqlite_file() -> laravel::Result<()> {
     std::fs::hard_link(&path, &alias)?;
 
     let issuer = authority(&["school-a", "school-b"]);
-    let result = TenantDatabases::sqlite(&issuer.verifier(), [
-        ("school-a".parse()?, "database-a".into(), path),
-        ("school-b".parse()?, "database-b".into(), alias),
-    ]);
+    let result = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [
+            ("school-a".parse()?, "database-a".into(), path),
+            ("school-b".parse()?, "database-b".into(), alias),
+        ],
+    );
     let error = result
         .err()
         .expect("duplicate SQLite file should be rejected");
@@ -229,11 +235,14 @@ async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
     })
     .await??;
 
-    let read_only = TenantDatabases::sqlite(&issuer.verifier(), [(
-        a.clone(),
-        "database-a".into(),
-        fixture.directory.path().join("database-a.sqlite"),
-    )])?;
+    let read_only = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
     run_tenant(grant(&issuer, &a), async {
         let connection = read_only.current()?;
         assert_eq!(read(&connection).await?, updated);
@@ -255,7 +264,8 @@ async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Resu
     let fixture = Fixture::new().await?;
     let issuer = fixture.issuer.clone();
     let a: TenantId = "school-a".parse()?;
-    let connection = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
+    let connection =
+        run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
     let (entered, mut started) = tokio::sync::oneshot::channel();
     let mut transaction = Box::pin(connection.transaction(async |connection| {
         assert_eq!(
@@ -269,7 +279,8 @@ async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Resu
         std::future::pending::<laravel::Result<()>>().await
     }));
 
-    run_tenant(grant(&issuer, &a),
+    run_tenant(
+        grant(&issuer, &a),
         poll_fn(|cx| {
             assert!(transaction.as_mut().poll(cx).is_pending());
             pin!(&mut started).poll(cx).map(|result| result.unwrap())
@@ -323,7 +334,10 @@ async fn selection_and_retained_reads_require_connection_ownership() -> laravel:
     })
     .await??;
     assert_scope(
-        run_tenant(grant(&issuer, &"unmapped".parse()?), async { databases.current() }).await?,
+        run_tenant(grant(&issuer, &"unmapped".parse()?), async {
+            databases.current()
+        })
+        .await?,
         ScopeError::Conflict,
     );
     Ok(())
@@ -368,14 +382,18 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
         entered.send(observer).unwrap();
         std::future::pending::<laravel::Result<()>>().await
     }));
-    let canceled = run_tenant(grant(&issuer, &a),
+    let canceled = run_tenant(
+        grant(&issuer, &a),
         poll_fn(|cx| {
             assert!(suspended.as_mut().poll(cx).is_pending());
             pin!(&mut started).poll(cx).map(|result| result.unwrap())
         }),
     )
     .await?;
-    assert_scope(run_tenant(grant(&issuer, &b), suspended).await?, ScopeError::Conflict);
+    assert_scope(
+        run_tenant(grant(&issuer, &b), suspended).await?,
+        ScopeError::Conflict,
+    );
     assert_eq!(canceled.outcome(), Some(TransactionOutcome::RolledBack));
 
     // A canceled transaction releases its connection, and a failed savepoint
@@ -427,7 +445,9 @@ async fn stale_catalog_and_retained_connection_deny_new_incarnation_and_foreign_
         assert_scope(fixture.databases.current(), ScopeError::Conflict);
         assert_scope(read(&retained).await, ScopeError::Conflict);
         assert_scope(
-            retained.update_text("records", 1, "marker", "foreign").await,
+            retained
+                .update_text("records", 1, "marker", "foreign")
+                .await,
             ScopeError::Conflict,
         );
     })
@@ -472,17 +492,22 @@ async fn retiring_an_incarnation_prevents_suspended_transaction_from_resuming()
     let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
     let (entered, mut started) = tokio::sync::oneshot::channel();
     let mut execution = Box::pin(run_tenant(grant(&issuer, &a), async {
-        retained.transaction(async |connection| {
-            connection.update_text("records", 1, "marker", "pending").await?;
-            let observer = db::observe_transaction().expect("transaction must be active");
-            entered.send(observer).unwrap();
-            std::future::pending::<laravel::Result<()>>().await
-        }).await
+        retained
+            .transaction(async |connection| {
+                connection
+                    .update_text("records", 1, "marker", "pending")
+                    .await?;
+                let observer = db::observe_transaction().expect("transaction must be active");
+                entered.send(observer).unwrap();
+                std::future::pending::<laravel::Result<()>>().await
+            })
+            .await
     }));
     let canceled = poll_fn(|cx| {
         assert!(execution.as_mut().poll(cx).is_pending());
         pin!(&mut started).poll(cx).map(|result| result.unwrap())
-    }).await;
+    })
+    .await;
     issuer.retire(&a)?;
     let result = execution.await;
     assert!(matches!(result, Err(ScopeError::Stale)));

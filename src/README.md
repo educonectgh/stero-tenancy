@@ -9,25 +9,25 @@ Trusted application bootstrap creates a single `Authority` for the application/r
 ```rust
 use rust_tenancy_lab::{Authority, TenantId, run_central, run_tenant};
 
-# async fn example() -> Result<(), rust_tenancy_lab::ScopeError> {
-let issuer = Authority::new();
-let school: TenantId = "school-a".parse().unwrap();
-issuer.activate(&school)?;
-let verifier = issuer.verifier();
+async fn example() -> Result<(), rust_tenancy_lab::ScopeError> {
+    let issuer = Authority::new();
+    let school: TenantId = "school-a".parse().unwrap();
+    issuer.activate(&school)?;
+    let verifier = issuer.verifier();
 
-// Trusted policy authorizes central work before issuing a central grant.
-run_central(issuer.grant_central()?, async { /* central work */ }).await?;
+    // Trusted policy authorizes central work before issuing a central grant.
+    run_central(issuer.grant_central()?, async { /* central work */ }).await?;
 
-// Observe the active incarnation BEFORE independently authorizing a tenant.
-let candidate = verifier.snapshot_tenant(&school)?;
-// Trusted application policy must authorize this candidate and intended work.
-let grant = issuer.grant_tenant(candidate)?;
-run_tenant(grant, async { /* protected tenant work */ }).await?;
-# Ok(())
-# }
+    // Observe the active incarnation BEFORE independently authorizing a tenant.
+    let candidate = verifier.snapshot_tenant(&school)?;
+    // Trusted application policy must authorize this candidate and intended work.
+    let grant = issuer.grant_tenant(candidate)?;
+    run_tenant(grant, async { /* protected tenant work */ }).await?;
+    Ok(())
+}
 ```
 
-- A registry lookup inside issuer-bound central scope (`lookup_tenant(&verifier, &registry, &id)`) establishes existence only. Non-cloneable grants are consumed on entry; stale snapshots/grants, a different issuer and closed parent scopes deny.
+- At bootstrap wrap the raw registry adapter in `BoundRegistry::new(&verifier, raw_registry)` and expose only the wrapped registry to business code. A lookup inside issuer-bound central scope (`lookup_tenant(&bound_registry, &id)`) establishes existence only; it cannot substitute another verifier. Non-cloneable grants are consumed on entry; stale snapshots/grants, a different issuer and closed parent scopes deny.
 - `require_central` and `current_tenant` describe the current scope; use `verifier.require_central()` or a resource's bound snapshot (`require_current`) at protected boundaries. A local ID match alone is not authorization.
 - Each poll rechecks the exact enclosing scope and current generation. Same-tenant and central-to-tenant nesting work; other transitions deny for now. Raw spawned tasks have no grant. An independently issued grant must be explicitly consumed for new work.
 - `retire` invalidates the old incarnation; `activate` creates a new generation. `rotate_tenant` invalidates all grants and resource snapshots for that tenant, and `rotate_central` invalidates old central grants. This process-local implementation does not persist grants, implement individual actor revocation or coordinate nodes. Do not reassign or destroy live resources on the basis of rotation alone.
@@ -55,7 +55,7 @@ Missing or invalid identifiers, unknown tenants and denied requests receive a `4
 
 ## Tenant database access
 
-Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each active tenant. Both constructors take `&AuthorityVerifier` as their first argument and bind each entry to the current incarnation. The catalog rejects two entries that refer to the same physical file, including through hard links. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
+Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each active tenant. Both constructors take `&AuthorityVerifier` as their first argument and bind each entry to the current incarnation. The catalog rejects two entries within that catalog that refer to the same physical file, including through hard links. Trusted bootstrap must not register the same physical database for different owners across catalogs or authorities. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
 
 `current()` selects the active tenant's connection. `connection(name)` checks the explicit name against the active tenant. Both return a `TenantConnection` that rechecks issuer, generation and scope at execution, including when retained between requests. Reusing a handle in a fresh authorized scope of the same generation is supported; a retired or rotated entry is stale, and a foreign authority cannot access it. Use `find::<Record>("records", id)` with a Laravel `db::FromRow` type to read by integer ID. `transaction` runs a callback with the same checked read handle in a native transaction. Nested calls use native savepoints.
 

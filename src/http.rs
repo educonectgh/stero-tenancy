@@ -5,8 +5,8 @@ use std::future::Future;
 use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
-    Authority, LookupError, ScopeError, TenantGrant, TenantId, TenantRegistry, lookup_tenant,
-    run_central, run_tenant,
+    Authority, BoundRegistry, LookupError, ScopeError, TenantGrant, TenantId, TenantRegistry,
+    lookup_tenant, run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
@@ -28,16 +28,16 @@ pub trait TenantAuthorizer: Send + Sync + 'static {
 /// The tenant scope ends when the downstream middleware returns its response.
 pub struct ResolveTenant<R, A> {
     authority: Authority,
-    registry: R,
+    registry: BoundRegistry<R>,
     authorizer: A,
 }
 
-impl<R, A> ResolveTenant<R, A> {
+impl<R: TenantRegistry, A> ResolveTenant<R, A> {
     /// Trusted bootstrap supplies the issuer, central registry and policy.
     pub fn new(authority: Authority, registry: R, authorizer: A) -> Self {
         Self {
+            registry: BoundRegistry::new(&authority.verifier(), registry),
             authority,
-            registry,
             authorizer,
         }
     }
@@ -69,7 +69,7 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
                 return Ok(Resolution::Denied);
             }
 
-            match lookup_tenant(&verifier, &self.registry, &candidate).await {
+            match lookup_tenant(&self.registry, &candidate).await {
                 Ok(Some(_)) => {}
                 Ok(None) => return Ok(Resolution::Denied),
                 Err(LookupError::Backend(_)) => return Ok(Resolution::Unavailable),
@@ -97,8 +97,7 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
         let grant = match resolution {
             Ok(Ok(Resolution::Authorized(grant))) => grant,
             Ok(Ok(Resolution::Denied)) => return Ok(rejection(StatusCode::NOT_FOUND)),
-            Ok(Ok(Resolution::Unavailable))
-            | Err(ScopeError::Stale | ScopeError::Unavailable) => {
+            Ok(Ok(Resolution::Unavailable)) | Err(ScopeError::Stale | ScopeError::Unavailable) => {
                 return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE));
             }
             Ok(Ok(Resolution::Inconsistent)) | Err(_) => {

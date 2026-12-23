@@ -76,7 +76,11 @@ async fn retired_and_recreated_identity_cannot_revive_old_grant_or_snapshot() {
     assert_eq!(side_effects.get(), 0);
     run_tenant(grant(&issuer, &a), async {
         assert_eq!(stale.require_current(), Err(ScopeError::Stale));
-        verifier.snapshot_tenant(&a).unwrap().require_current().unwrap();
+        verifier
+            .snapshot_tenant(&a)
+            .unwrap()
+            .require_current()
+            .unwrap();
     })
     .await
     .unwrap();

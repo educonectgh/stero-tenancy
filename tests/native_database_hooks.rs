@@ -56,7 +56,8 @@ async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::R
     })
     .await??;
 
-    let row = run_tenant(grant(&issuer, &a),
+    let row = run_tenant(
+        grant(&issuer, &a),
         connection.query("SELECT id FROM records").scalar::<i64>(),
     )
     .await??;
