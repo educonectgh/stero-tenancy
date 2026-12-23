@@ -20,19 +20,22 @@ pub enum BuiltinIdGenerator {
     Ulid,
     /// Nonnegative signed 63-bit integer (including zero).
     RandomInteger,
-    RandomString { length: usize },
-    RandomHex { bytes: usize },
+    RandomString {
+        length: usize,
+    },
+    RandomHex {
+        bytes: usize,
+    },
 }
 
 impl TenantIdGenerator for BuiltinIdGenerator {
     fn generate(&self) -> Result<TenantId, RegistryError> {
         let id = match *self {
-            Self::Uuid => TenantId::from_key(
-                &Builder::from_random_bytes(random_bytes()?).into_uuid(),
-            ),
+            Self::Uuid => {
+                TenantId::from_key(&Builder::from_random_bytes(random_bytes()?).into_uuid())
+            }
             Self::UuidV7 => TenantId::from_key(
-                &Builder::from_unix_timestamp_millis(timestamp_ms()?, &random_bytes()?)
-                    .into_uuid(),
+                &Builder::from_unix_timestamp_millis(timestamp_ms()?, &random_bytes()?).into_uuid(),
             ),
             Self::Ulid => {
                 let entropy = u128::from_be_bytes(random_bytes()?);

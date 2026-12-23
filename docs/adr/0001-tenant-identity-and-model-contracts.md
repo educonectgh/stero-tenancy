@@ -6,7 +6,7 @@
 
 ## Context and decision
 
-Preserve the application's typed primary key and explicitly map it to canonical ownership; a public slug, display value, model copy or known ID is not a credential. The original [PR #5 proposal](https://github.com/educonectgh/rust-tenancy-lab/blob/2abdc76ae3e4ad990b7768092c71e84935382665/docs/adr/0001-tenant-identity-and-model-contracts.md) recommended native associated model keys instead of a PHP model hierarchy or a closed built-in key enum. Keep that direction; no new ORM, schema or permanent encoding is chosen.
+Preserve the application's typed primary key and explicitly map it to canonical ownership; a public slug, display value, model copy or known ID is not a credential. The original [PR #5 proposal](https://github.com/educonectgh/rust-tenancy-lab/blob/2abdc76ae3e4ad990b7768092c71e84935382665/docs/adr/0001-tenant-identity-and-model-contracts.md) recommended native associated model keys instead of a PHP model hierarchy or a closed built-in key enum. Keep that direction; no new ORM or mandatory application schema is chosen; ADR-003 proposes an optional reference registry.
 
 The typed-identity increment replaces the provisional string-only local ID with a canonical tuple of optional namespace, key kind and value. A resource identity still includes that issuer's private instance, full local ID and monotonically allocated incarnation. Distinct issuers cannot share ownership even if IDs and counter values coincide. The mutex-serialized authority store is deliberately not a persistent registry; activation/retirement/rotation are trusted control-plane operations. A new activation never reuses an earlier incarnation while that issuer lives. Overflow refuses issuance of a new generation; poisoned state fails closed.
 

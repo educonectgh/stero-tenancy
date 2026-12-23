@@ -52,7 +52,7 @@ The exact commit-specific CI evidence for this increment is tracked in [PR #8](h
 - [ADR-001](adr/0001-tenant-identity-and-model-contracts.md) specifies the proposed typed, namespace-qualified local mapping using native Laravel Rust UUID/ULID types and application-defined key tags. No new dependency or ORM. `TenantModel`, `TenantDomain`, `TenantModelSource` and `ModelRegistry` expose application-controlled contracts and map returned records under the bound central execution boundary.
 - `ResolveTenant::with_key_parser` permits an explicit typed route mapping; default text behavior survives. Full identity flows through policy, registry, generation snapshot and guarded resource access.
 - [Typed tests](../tests/typed_identity.rs) exercise TEN-02/TEN-03 (v3/v4), including custom records, typed round-trips, aliases and namespace collisions, model mismatch and a native Laravel Rust model with a non-default key column. [SQLite tests](../tests/database_isolation.rs) extend partial DB-21/SEC-02 evidence to two owners with equal key payloads. Review the stacked PR's committed CI checks for executed evidence.
-- TEN-02/TEN-03 remain partial: durable registry CRUD, database collation/uniqueness and host resolution are not implemented. TEN-04 (v4 generation strategy) remains open: supporting a native key type does not implement configurable generation or concurrent uniqueness. Phase 1 exit still blocked by lifecycle persistence and fencing/drain, among other specified acceptance criteria.
+- At the typed-identity increment TEN-02/TEN-03 were partial: durable CRUD, collation/uniqueness, host resolution and TEN-04 generation were still outstanding. The persistence increment below provides new partial evidence. Phase 1 exit still requires lifecycle admission and fencing/drain, among other acceptance criteria.
 
 ## Persistent central registry (reviewable increment)
 
@@ -84,7 +84,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the stacked execution and typed-identity proposals and their CI against the ADRs and SPEC. Next focus on binding durable lifecycle revisions to admission/resource fencing and proving stale denial across independent issuers, then domain ownership; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
+Review the stacked execution, typed-identity and durable registry proposals and their CI against the ADRs and SPEC. Next focus on binding durable lifecycle revisions to admission/resource fencing and proving stale denial across independent issuers, then domain ownership; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
 
 ## Open decisions
 

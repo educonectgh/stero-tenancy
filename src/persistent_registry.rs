@@ -5,21 +5,14 @@
 
 mod generation;
 
-use std::{
-    error::Error,
-    fmt,
-    fs::OpenOptions,
-    path::Path,
-};
+use std::{error::Error, fmt, fs::OpenOptions, path::Path};
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
 use laravel::db::{self, Connection, DatabaseManager, Transaction};
 use laravel::str::Uuid;
 use serde_json::{Map, Value};
 
-use crate::{
-    AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central,
-};
+use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
 
 pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
@@ -69,7 +62,9 @@ pub struct TenantMetadata(Map<String, Value>);
 
 impl fmt::Debug for TenantMetadata {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("TenantMetadata").finish_non_exhaustive()
+        formatter
+            .debug_struct("TenantMetadata")
+            .finish_non_exhaustive()
     }
 }
 
@@ -81,11 +76,20 @@ impl TenantMetadata {
             return Err(RegistryError::InvalidMetadata);
         };
         const RESERVED: &[&str] = &[
-            "id", "tenant_id", "identity", "registry_id", "revision", "generation",
-            "active", "status", "metadata",
+            "id",
+            "tenant_id",
+            "identity",
+            "registry_id",
+            "revision",
+            "generation",
+            "active",
+            "status",
+            "metadata",
         ];
         if properties.keys().any(|key| {
-            RESERVED.iter().any(|reserved| key.eq_ignore_ascii_case(reserved))
+            RESERVED
+                .iter()
+                .any(|reserved| key.eq_ignore_ascii_case(reserved))
                 || key.starts_with("__")
         }) {
             return Err(RegistryError::InvalidMetadata);
@@ -198,8 +202,8 @@ impl StoredRecord {
         if self.revision <= 0 {
             return Err(RegistryError::CorruptRecord.into());
         }
-        let metadata = TenantMetadata::parse(&self.metadata)
-            .map_err(|_| RegistryError::CorruptRecord)?;
+        let metadata =
+            TenantMetadata::parse(&self.metadata).map_err(|_| RegistryError::CorruptRecord)?;
         Ok(RegistryRecord {
             version: RegistryRevision {
                 registry_id: registry_id.to_owned(),
@@ -519,7 +523,10 @@ impl TenantRegistry for SqliteRegistry {
     type Error = laravel::Error;
 
     async fn find(&self, id: &TenantId) -> laravel::Result<Option<TenantId>> {
-        Ok(self.get(id).await?.filter(RegistryRecord::is_active)
+        Ok(self
+            .get(id)
+            .await?
+            .filter(RegistryRecord::is_active)
             .map(|row| row.version.id))
     }
 }
@@ -548,7 +555,10 @@ async fn read_store(tx: &mut Transaction<'_>) -> laravel::Result<String> {
         .select_one_as::<StoreRow>()
         .await?
         .ok_or(RegistryError::InvalidStore)?;
-    let uuid = store.registry_id.parse::<Uuid>().map_err(|_| RegistryError::InvalidStore)?;
+    let uuid = store
+        .registry_id
+        .parse::<Uuid>()
+        .map_err(|_| RegistryError::InvalidStore)?;
     if store.schema_version != SCHEMA_VERSION || uuid.to_string() != store.registry_id {
         return Err(RegistryError::InvalidStore.into());
     }
