@@ -10,14 +10,18 @@ use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
 use laravel::db::{Connection, DatabaseManager, FromRow, Values, col};
 use same_file::Handle;
 
-use crate::{ScopeError, TenantId, current_tenant, scope::within_tenant};
+use crate::{
+    AuthorityVerifier, ScopeError, TenantId, authority::TenantSnapshot, current_tenant,
+    scope::{require_owner, within_tenant},
+};
 
 /// An immutable catalog of tenant connections. The native manager is private so
 /// all access goes through the scope checks on the catalog and its handles.
+/// Ownership is bound to one issuer and lifecycle generation at construction.
 pub struct TenantDatabases {
     manager: DatabaseManager,
     names: HashMap<TenantId, String>,
-    owners: HashMap<String, TenantId>,
+    owners: HashMap<String, TenantSnapshot>,
 }
 
 impl TenantDatabases {
@@ -25,11 +29,13 @@ impl TenantDatabases {
     ///
     /// Register distinct files from trusted application configuration. Keep
     /// their paths stable and out of the ordinary Laravel database configuration
-    /// for the lifetime of this catalog.
+    /// for the lifetime of this catalog. IDs must be active in the supplied
+    /// verifier; a lifecycle rotation invalidates the old catalog entry.
     pub fn sqlite(
+        authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
-        Self::open_sqlite(databases, true)
+        Self::open_sqlite(authority, databases, true)
     }
 
     /// Configure one writable connection per tenant against existing SQLite files.
@@ -37,12 +43,14 @@ impl TenantDatabases {
     /// The trusted configuration and stable path requirements of [`Self::sqlite`]
     /// also apply here. SQLite needs permission to write its journal files.
     pub fn sqlite_writable(
+        authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
-        Self::open_sqlite(databases, false)
+        Self::open_sqlite(authority, databases, false)
     }
 
     fn open_sqlite(
+        authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
@@ -69,7 +77,7 @@ impl TenantDatabases {
             let options = SqliteOptions::new().filename(path).read_only(read_only);
             config.add_connection(&name, ConnectionConfig::sqlite(options));
             names.insert(tenant.clone(), name.clone());
-            owners.insert(name, tenant);
+            owners.insert(name, authority.snapshot_tenant(&tenant)?);
         }
         Ok(Self {
             manager: DatabaseManager::new(&config, "."),
@@ -89,12 +97,9 @@ impl TenantDatabases {
 
     /// Select a configured name only if it belongs to the active tenant.
     pub fn connection(&self, name: &str) -> laravel::Result<TenantConnection> {
-        let active = current_tenant()?;
-        let owner = self
-            .owners
-            .get(name)
-            .filter(|owner| **owner == active)
-            .ok_or(ScopeError::Conflict)?;
+        current_tenant()?;
+        let owner = self.owners.get(name).ok_or(ScopeError::Conflict)?;
+        require_owner(owner)?;
         Ok(TenantConnection {
             owner: owner.clone(),
             connection: self.manager.connection(name)?,
@@ -105,7 +110,7 @@ impl TenantDatabases {
 /// A connection handle whose operations require its owner's scope.
 #[derive(Clone)]
 pub struct TenantConnection {
-    owner: TenantId,
+    owner: TenantSnapshot,
     connection: Connection,
 }
 
@@ -151,6 +156,11 @@ impl TenantConnection {
     ///
     /// The callback receives the same checked handle and may nest a transaction
     /// as a savepoint. Laravel commits on success and rolls back on error.
+    ///
+    /// Revocation stops subsequent polling/admissions, but cannot undo an
+    /// already-dispatched native root commit. An error or cancellation around
+    /// finalization is not proof that no write occurred. Do not retry blindly
+    /// or reassign a live database; drain/reconciliation remain future work.
     pub async fn transaction<T, F>(&self, operation: F) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&Self) -> laravel::Result<T>,

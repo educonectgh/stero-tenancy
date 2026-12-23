@@ -1,9 +1,9 @@
-//! Tenant identity and explicit async execution scopes.
+//! Explicit, generation-aware tenant execution and guarded resource access.
 //!
-//! Application code authorizes the caller before entering a scope. Registry
-//! lookup establishes existence only. Scope checks describe the current
-//! execution context and are separate from application authorization.
+//! The trusted application authorizes work before issuing a grant. Identifiers,
+//! registry results and read-only verifiers cannot confer authority.
 
+mod authority;
 mod identity;
 mod registry;
 mod scope;
@@ -11,6 +11,7 @@ mod scope;
 pub mod database;
 pub mod http;
 
+pub use authority::{Authority, AuthorityVerifier, CentralGrant, TenantGrant, TenantSnapshot};
 pub use identity::{InvalidTenantId, TenantId};
 pub use registry::{LookupError, TenantRegistry, lookup_tenant};
 pub use scope::{

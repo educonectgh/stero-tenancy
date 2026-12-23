@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, future::Future};
 
-use crate::{ScopeError, TenantId, scope::within_central};
+use crate::{AuthorityVerifier, ScopeError, TenantId, scope::within_central};
 
 /// Storage contract for the application's central tenant registry.
 ///
@@ -47,10 +47,11 @@ impl<E: Error + 'static> Error for LookupError<E> {
 /// Looks up a tenant while explicitly executing in central scope.
 /// A successful lookup establishes identity and existence only.
 pub async fn lookup_tenant<R: TenantRegistry>(
+    authority: &AuthorityVerifier,
     registry: &R,
     id: &TenantId,
 ) -> Result<Option<TenantId>, LookupError<R::Error>> {
-    let found = within_central(async { registry.find(id).await })
+    let found = within_central(authority, async { registry.find(id).await })
         .await
         .map_err(LookupError::Scope)?
         .map_err(LookupError::Backend)?;

@@ -2,7 +2,7 @@
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
-**Current status:** the package has tenant identifiers, central registry lookup, explicit async scopes and Laravel Rust middleware for tenant routes. Resource isolation is a future stage.
+**Current status:** early foundation and guarded SQLite reads/writes; explicit authority grants and process-local incarnation checks, HTTP policy and private native database handles. This is a private laboratory, not full parity or production-ready isolation. See the project status and proposed ADRs for limitations.
 
 ## Goals
 
@@ -25,7 +25,7 @@ Laravel Rust 0.4.0 is the initial pinned baseline. The project owner retains con
 | [docs/adr/](docs/adr/README.md) | Records of meaningful architectural decisions. |
 | [experiments/](experiments/README.md) | Optional, narrowly scoped investigations and historical results. |
 
-Run the foundation and HTTP integration tests with `cargo test --locked`. They use synthetic fixtures and require no external services.
+Run the synthetic foundation, HTTP and SQLite integration tests and compile-fail examples with `cargo test --locked`. Package CI checks the committed lockfile and formatting/lints. See [source usage](src/README.md) for the grant- and verifier-bound API (a bare tenant ID is not a grant).
 
 ## Development approach
 

@@ -1,9 +1,14 @@
+mod support;
+
+use support::{authority, grant};
+
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::DatabaseManager;
 use rust_tenancy_lab::{ScopeError, TenantId, require_tenant, run_tenant};
 
 #[tokio::test]
 async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::Result<()> {
+    let issuer = authority(&["school-a", "school-b"]);
     let a: TenantId = "school-a".parse()?;
     let b: TenantId = "school-b".parse()?;
     let manager = DatabaseManager::new(&Database::default(), ".");
@@ -14,7 +19,7 @@ async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::R
     let owner = a.clone();
     manager.before_starting_transaction(move |_, _| Ok(require_tenant(&owner)?));
 
-    let mut transaction = run_tenant(a.clone(), async {
+    let mut transaction = run_tenant(grant(&issuer, &a), async {
         connection
             .query("CREATE TABLE records (id INTEGER PRIMARY KEY)")
             .statement()
@@ -28,7 +33,7 @@ async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::R
     })
     .await??;
 
-    run_tenant(b, async {
+    run_tenant(grant(&issuer, &b), async {
         let query_error = transaction
             .query("SELECT id FROM records")
             .select()
@@ -51,8 +56,7 @@ async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::R
     })
     .await??;
 
-    let row = run_tenant(
-        a,
+    let row = run_tenant(grant(&issuer, &a),
         connection.query("SELECT id FROM records").scalar::<i64>(),
     )
     .await??;

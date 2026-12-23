@@ -1,7 +1,7 @@
 # Project status
 
 **Current phase:** package architecture and incremental development  
-**Implementation:** tenant identity, central lookup, async scopes, Laravel Rust route middleware, isolated SQLite reads and a scoped text-column update
+**Implementation:** authorized, process-local generation-aware execution proposal; central lookup, HTTP resolver and guarded SQLite reads/writes with issuer/incarnation binding
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -30,6 +30,23 @@
 - Integration tests verify that the owning tenant's change persists, a retained handle rejects unscoped and cross-tenant updates, and the other tenant's row stays intact. Dropping a pending callback or resuming it in a different tenant scope rolls back the update. A failed nested callback rolls back its update while the outer transaction can still commit. This extends partial evidence for DB-21 and SEC-02. [SQLite integration tests](../tests/database_isolation.rs)
 - Local verification on Rust 1.100.1 passed with `cargo test --locked --offline` (21 tests) and `cargo clippy --locked --offline --all-targets -- -D warnings`.
 
+## Authorized execution foundation (reviewable increment)
+
+- [ADR-001](adr/0001-tenant-identity-and-model-contracts.md) and [ADR-002](adr/0002-authorized-tenant-execution.md) reconcile the historical PR #5 proposals with the authorized implementation. Both remain proposed pending owner review; no phase exit or complete parity claim.
+- `Authority` is a trusted process-local issuer; verifier-bound snapshots are not grants. Manual and HTTP scope entry consume explicitly issued grants, validate the current incarnation and the exact parent execution, and deny stale or foreign authority. HTTP captures generation before its policy/registry awaits. SQLite handles/catalog entries and central lookup require matching issuer, not just a matching ID.
+- Retirement/rotation stops new local admissions; closed parent executions cannot be revived by resumed/dropped descendants. Rotation is coarse per tenant; real durable registry, actor/action-scoped revocation, multi-node invalidation, admitted resource leases and drain/quarantine remain outstanding. Do not reassign files or assume cancellation after native commit dispatch proves no mutation.
+- Previous local 21-test results are historical evidence for main before this change, not test results for the new branch.
+
+| Partial requirement trace | New evidence to execute in package CI | Remaining coverage |
+|---|---|---|
+| CTX-02/03/04, SEC-02/05 | `tests/authority.rs`: foreign issuer, stale grant/snapshot, retirement/recreation, central rotation, suspended scope, closed parent | Persistent keys/CRUD, independent actor grants, permitted transition design, panic/timeout, distributed freshness |
+| CTX-13, SEC-01/04 | `one_thousand_concurrent_authorized_operations_are_isolated` and existing sibling/spawn tests; 1,000 synthetic scope operations | Real resource workloads, memo/log markers, child/stream/job propagation |
+| ID-04/13, CTX-01, SEC-09 | `authorization_for_retired_incarnation_cannot_admit_recreated_tenant`; existing HTTP policy/order tests | Provider, all identification strategies, stream/session ordering |
+| DB-01/02/07/21, SEC-02/05/07 | `stale_catalog_and_retained_connection_deny_new_incarnation_and_foreign_issuer`, `retiring_an_incarnation_prevents_suspended_transaction_from_resuming`; preserve native-hook tests | Checkout/pool limits, real lifecycle drain, after-commit and other native paths, other engines, SQLite memory and provisioning |
+| NFR-02/07/08 | Compile-fail grant/verifier examples; package workflow with pinned test toolchains and locked dependencies, format and Clippy | Record checks for reviewed commit; no inferred passing results |
+
+The status of these new tests is pending execution; review GitHub Actions on the PR commit for evidence. Neither source inspection nor a workflow definition is an executed test.
+
 ## Pinned research baseline
 
 | Reference | Version / revision |
@@ -53,7 +70,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Extend the database boundary incrementally. Additional write operations, provisioning, migrations, and additional database engines remain future work.
+Review the authorized execution slice and CI against the ADRs and SPEC. Resolve lifecycle persistence, grant/lease boundaries and Phase 1 acceptance before expanding database writes, provisioning, migrations or engines.
 
 ## Open decisions
 
