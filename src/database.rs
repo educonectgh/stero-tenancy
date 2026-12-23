@@ -168,7 +168,13 @@ impl TenantConnection {
         F: AsyncFnOnce(&Self) -> laravel::Result<T>,
     {
         // Keep nested native transaction futures off the caller's stack.
-        let transaction = Box::pin(self.connection.transaction(async |_| operation(self).await));
+        let transaction = Box::pin(self.connection.transaction(async |_| {
+            let value = operation(self).await?;
+            // The callback may have invalidated its own incarnation in this
+            // very poll. Check again before admitting native commit dispatch.
+            require_owner(&self.owner)?;
+            Ok(value)
+        }));
         within_tenant(&self.owner, transaction).await?
     }
 }

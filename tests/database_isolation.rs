@@ -529,3 +529,50 @@ async fn retiring_an_incarnation_prevents_suspended_transaction_from_resuming()
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn revoked_successful_callback_cannot_commit() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
+    let a: TenantId = "school-a".parse()?;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
+    let mut observer = None;
+    let result = run_tenant(grant(&issuer, &a), async {
+        retained
+            .transaction(async |connection| {
+                connection
+                    .update_text("records", 1, "marker", "must roll back")
+                    .await?;
+                observer = db::observe_transaction();
+                issuer.retire(&a)?;
+                Ok(())
+            })
+            .await
+    })
+    .await;
+    match result {
+        Err(ScopeError::Stale) => {}
+        Ok(result) => assert_scope(result, ScopeError::Stale),
+        Err(error) => panic!("unexpected scope error: {error}"),
+    }
+    assert_eq!(
+        observer.expect("transaction was entered").outcome(),
+        Some(TransactionOutcome::RolledBack)
+    );
+
+    issuer.activate(&a)?;
+    let fresh = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(read(&fresh.current()?).await?, "record for school A");
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}

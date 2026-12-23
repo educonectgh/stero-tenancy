@@ -61,7 +61,7 @@ Build one `database::TenantDatabases` catalog from trusted configuration with a 
 
 Use `TenantDatabases::sqlite` for read-only access and `TenantDatabases::sqlite_writable` to allow writes. With a writable catalog, `update_text(table, id, column, value)` sets one text column by integer ID and returns the affected row count. Pass trusted table and column names and use a unique `id` column. The update runs in a guarded transaction and uses a savepoint when called inside a transaction callback. That outer callback controls when the update commits.
 
-The catalog uses a private Laravel database manager. Raw SQL, native handles, streaming cursors, and manual transaction control are outside this API. A canceled or revoked callback before root finalization can roll back; Laravel performs root commit in a separate task, so cancellation or a stale error after dispatch does not prove that no write occurred. Reconcile uncertain outcomes and do not reassign live files, retry blindly or claim a completed drain.
+The catalog uses a private Laravel database manager. Raw SQL, native handles, streaming cursors, and manual transaction control are outside this API. A canceled or revoked callback before root finalization can roll back. On callback success the adapter rechecks ownership before permitting commit dispatch; Laravel performs root commit in a separate task, so cancellation or a stale error after dispatch does not prove that no write occurred. Reconcile uncertain outcomes and do not reassign live files, retry blindly or claim a completed drain.
 
 ## Responsibilities
 

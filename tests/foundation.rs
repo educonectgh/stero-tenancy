@@ -13,8 +13,8 @@ use std::{
 };
 
 use rust_tenancy_lab::{
-    BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry, current_tenant,
-    lookup_tenant, require_central, require_tenant, run_central, run_tenant,
+    BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry,
+    current_tenant, lookup_tenant, require_central, require_tenant, run_central, run_tenant,
 };
 
 fn tenant(value: &str) -> TenantId {

@@ -42,10 +42,10 @@
 | CTX-02/03/04, SEC-02/05 | `tests/authority.rs`: foreign issuer, stale grant/snapshot, retirement/recreation, central rotation, suspended scope, closed parent | Persistent keys/CRUD, independent actor grants, permitted transition design, panic/timeout, distributed freshness |
 | CTX-13, SEC-01/04 | `one_thousand_concurrent_authorized_operations_are_isolated` and existing sibling/spawn tests; 1,000 synthetic scope operations | Real resource workloads, memo/log markers, child/stream/job propagation |
 | ID-04/13, CTX-01, SEC-09 | `authorization_for_retired_incarnation_cannot_admit_recreated_tenant`; existing HTTP policy/order tests | Provider, all identification strategies, stream/session ordering |
-| DB-01/02/07/21, SEC-02/05/07 | `stale_catalog_and_retained_connection_deny_new_incarnation_and_foreign_issuer`, `retiring_an_incarnation_prevents_suspended_transaction_from_resuming`; preserve native-hook tests | Checkout/pool limits, real lifecycle drain, after-commit and other native paths, other engines, SQLite memory and provisioning |
+| DB-01/02/07/21, SEC-02/05/07 | `stale_catalog_and_retained_connection_deny_new_incarnation_and_foreign_issuer`, `retiring_an_incarnation_prevents_suspended_transaction_from_resuming`, `revoked_successful_callback_cannot_commit`; preserve native-hook tests | Checkout/pool limits, real lifecycle drain, after-commit and other native paths, other engines, SQLite memory and provisioning |
 | NFR-02/07/08 | Compile-fail grant/verifier examples; package workflow with pinned test toolchains and locked dependencies, format and Clippy | Record checks for reviewed commit; no inferred passing results |
 
-The status of these new tests is pending execution; review GitHub Actions on the PR commit for evidence. Neither source inspection nor a workflow definition is an executed test.
+The exact commit-specific CI evidence for this increment is tracked in [PR #8](https://github.com/educonectgh/rust-tenancy-lab/pull/8) and its checks. Review the completed checks for the current head before accepting the change. Neither source inspection nor a workflow definition is an executed test.
 
 ## Pinned research baseline
 
