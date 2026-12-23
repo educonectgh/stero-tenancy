@@ -50,6 +50,12 @@ let resolver = ResolveTenant::new(issuer, ModelRegistry::new(source, Some(namesp
 
 This strict parsing rejects ambiguous aliases. A custom application key can use a stable explicit tag via `TenantId::custom`; the application must ensure its mapping is injective. Policies must compare full `TenantId` values.
 
+## Durable central registry (experimental)
+
+`persistent_registry::SqliteRegistry::create_sqlite(&verifier, path)` creates a new dedicated file under authorized central scope; `open_sqlite` reopens it without migration. Keep paths and files trusted and separate from tenant DBs. The registry supports explicit `create`, `get`, `list`, `replace_metadata`, `rotate`, `retire` and `verify_current` operations. The last three mutations use the returned record's opaque `revision()`; stale or foreign revisions fail. Retiring keeps a tombstone and excludes the record from active `TenantRegistry` lookup. `TenantMetadata` is validated nonsecret JSON, and `create_generated` accepts a configured `BuiltinIdGenerator` or custom `TenantIdGenerator` with a bounded collision-attempt count and optional namespace.
+
+This adapter's revisions are observations, not tenant authority. Existing grants, HTTP resolver and resource guards remain process-local; do not assume persistence provides distributed authorization or in-flight revocation. No file reassignment, deletion, restoration of an old snapshot or production cutover. See [ADR-003](../docs/adr/0003-durable-central-registry.md).
+
 ## Laravel Rust routes
 
 Implement `http::TenantAuthorizer` with the application's central authentication and tenant access policy. It runs in central scope and receives the request and the candidate identifier from the matched route. The candidate comes from exactly one `{tenant}` route parameter. `ResolveTenant` pins the active generation before policy evaluation, checks policy before registry lookup, and issues a grant only if the same incarnation remains active. It enters tenant scope for downstream middleware, handler dependencies and the handler after both checks succeed.

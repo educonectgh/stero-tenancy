@@ -2532,10 +2532,14 @@ dependencies = [
 name = "rust-tenancy-lab"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.4.4",
  "laravel-rust",
  "same-file",
+ "serde_json",
  "tempfile",
  "tokio",
+ "ulid",
+ "uuid",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ mod scope;
 
 pub mod database;
 pub mod http;
+pub mod persistent_registry;
 
 pub use authority::{Authority, AuthorityVerifier, CentralGrant, TenantGrant, TenantSnapshot};
 pub use identity::{InvalidTenantId, TenantId, TenantKey, TenantKeyKind, TenantNamespace};

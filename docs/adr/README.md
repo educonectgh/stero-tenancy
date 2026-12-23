@@ -7,4 +7,6 @@ Use the [ADR template](0000-template.md) when a meaningful choice needs review. 
 - [ADR-001: Tenant identity and model contracts](0001-tenant-identity-and-model-contracts.md) — proposed, reconciled with the authorized foundation slice.
 - [ADR-002: Authorized tenant execution and asynchronous scope](0002-authorized-tenant-execution.md) — proposed, reconciled with implementation.
 
-These replace the outdated proposals on PR #5 for joint review. No ADR has been accepted yet.
+- [ADR-003: Durable central registry and revisions](0003-durable-central-registry.md) — proposed, experimental SQLite adapter.
+
+ADR-001 and ADR-002 replace the outdated proposals on PR #5 for joint review. No ADR has been accepted yet.
