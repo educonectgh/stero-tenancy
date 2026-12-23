@@ -1,6 +1,6 @@
 # Package tests
 
-`cargo test --locked` runs the foundation, authority, HTTP, and database integration suites plus compile-fail examples. The HTTP suites send requests through a Laravel Rust 0.4.0 application and use synthetic policy and registry adapters. Run `cargo test --locked --test database_isolation --test native_database_hooks` for the tenant SQLite boundary and the pinned framework's native transaction hook gap.
+`cargo test --locked` runs the foundation, authority, typed identity/model, HTTP, and database integration suites plus compile-fail examples. The HTTP suites send requests through a Laravel Rust 0.4.0 application and use synthetic policy and registry adapters. Run `cargo test --locked --test database_isolation --test native_database_hooks` for the tenant SQLite boundary and the pinned framework's native transaction hook gap.
 
 ## What we test
 
@@ -20,3 +20,5 @@ Use synthetic tenants A and B with overlapping local record IDs and distinct mar
 Record exact commands, versions and CI outcomes. A successful compile or one passing case is not a claim of complete parity or security.
 
 The authority tests use process-local synthetic issuers and generation snapshots; the multithreaded 1,000-operation test is a scope/admission fixture, not a real database load test. CI tests the exact locked package and records results.
+
+The typed identity suite uses native/custom keys and a synthetic central Laravel Rust model with a non-default key column. It checks full identity equality, strict route parsing, registry mismatch/invalid records, and authorization across equal key payloads. Run `cargo test --locked --test typed_identity --test database_isolation`. These tests do not establish durable registry or domain ownership guarantees.
