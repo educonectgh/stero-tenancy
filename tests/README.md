@@ -22,3 +22,5 @@ Record exact commands, versions and CI outcomes. A successful compile or one pas
 The authority tests use process-local synthetic issuers and generation snapshots; the multithreaded 1,000-operation test is a scope/admission fixture, not a real database load test. CI tests the exact locked package and records results.
 
 The typed identity suite uses native/custom keys and a synthetic central Laravel Rust model with a non-default key column. It checks full identity equality, strict route parsing, registry mismatch/invalid records, and authorization across equal key payloads. Run `cargo test --locked --test typed_identity --test database_isolation`. These tests do not establish durable registry or domain ownership guarantees.
+
+Run `cargo test --locked --test persistent_registry` for the durable central adapter. Tests use separate temporary SQLite files and independent registry handles/issuers, synthetic metadata, deterministic collision generators and deliberate synthetic corruption. They do not establish distributed tenant execution freshness or resource leases.

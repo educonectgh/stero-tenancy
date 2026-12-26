@@ -27,4 +27,4 @@ Do not duplicate tests of upstream framework features when our own integrated te
 
 ## Current task
 
-The owner authorized the freshness-aware execution foundation and typed tenant identity/model contracts, ADR updates, focused synthetic security tests and CI. Keep subsequent expansion reviewable; do not claim phase completion without the specification evidence or advance into new resource strategies without owner review of unresolved security gates.
+The owner authorized the freshness-aware execution foundation, typed tenant identity/model contracts and experimental persistent central registry, ADR updates, focused synthetic security tests and CI. Keep subsequent expansion reviewable; do not claim phase completion without the specification evidence or advance into new resource strategies without owner review of unresolved security gates.

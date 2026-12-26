@@ -23,6 +23,8 @@ Laravel Rust 0.4.0 root commit [spawns a native finalization task](https://githu
 
 No new runtime, ORM or dependency is introduced. Direct Tokio test features document the concurrency test requirements. Reproducible CI checks the committed lockfile using the manifest minimum and the development patch. Ownership and API changes are intentionally breaking within the private 0.0.0 laboratory. No release, license, publication or deployment change.
 
+**Follow-up — [ADR-003](0003-durable-central-registry.md):** The optional SQLite registry adds durable record revisions and point-in-time verification. The local authority remains independent; registry rotation/retirement does not invalidate previously issued local grants. Do not equate the two counters or use a successful registry lookup as a durable admission fence.
+
 ## Alternatives retained
 
 Reject mutable global or Laravel shared-context authority. Explicit authority arguments at sensitive boundaries complement future-local convenience. Keep secure denial instead of copying upstream central-callback exception behavior. Full authorized multi-tenant/central nesting, actor/action grants and joined child propagation require their own tests and decision.

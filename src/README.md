@@ -36,7 +36,7 @@ Executor scoping uses Tokio. The HTTP adapter uses Laravel Rust 0.4.0's public m
 
 ## Typed identity and model contracts
 
-Use `TenantId::from_key(&native_key)` for an integer, string, Laravel Rust UUID/ULID or application-defined `TenantKey`. Normal string parsing remains text-only. Use `with_namespace(&namespace)` where configured; never replace an existing namespace or compare `as_str()` alone. A string `"42"`, signed integer `42` and unsigned integer `42` are different tenants. `canonical_bytes()` distinguishes kind, namespace and value; it is not an approved persistence format, connection name or credential.
+Use `TenantId::from_key(&native_key)` for an integer, string, Laravel Rust UUID/ULID or application-defined `TenantKey`. Normal string parsing remains text-only. Use `with_namespace(&namespace)` where configured; never replace an existing namespace or compare `as_str()` alone. A string `"42"`, signed integer `42` and unsigned integer `42` are different tenants. `canonical_bytes()` distinguishes kind, namespace and value; ADR-003 proposes this as the experimental registry v1 BLOB key only; it is not an approved production or wire format, connection name or credential.
 
 Implement `TenantModel` with the associated key type and actual key field, and `TenantDomain` with the associated tenant key and domain value. No base-model inheritance or prescribed column/schema is required. Wrap a central `TenantModelSource` in `ModelRegistry::new(source, namespace)` and then use it as the raw adapter to `BoundRegistry` or `ResolveTenant`. It maps the returned record's own key; the bound registry checks exact canonical equality. The source must query the correct central store with the configured key kind/namespace. A domain record alone does not establish host ownership.
 
@@ -49,6 +49,12 @@ let resolver = ResolveTenant::new(issuer, ModelRegistry::new(source, Some(namesp
 ```
 
 This strict parsing rejects ambiguous aliases. A custom application key can use a stable explicit tag via `TenantId::custom`; the application must ensure its mapping is injective. Policies must compare full `TenantId` values.
+
+## Durable central registry (experimental)
+
+`persistent_registry::SqliteRegistry::create_sqlite(&verifier, path)` creates a new dedicated file under authorized central scope; `open_sqlite` reopens it without migration. Keep paths and files trusted and separate from tenant DBs. The registry supports explicit `create`, `get`, `list`, `replace_metadata`, `rotate`, `retire` and `verify_current` operations. The last three mutations use the returned record's opaque `revision()`; stale or foreign revisions fail. Retiring keeps a tombstone and excludes the record from active `TenantRegistry` lookup. `TenantMetadata` is validated nonsecret JSON, and `create_generated` accepts a configured `BuiltinIdGenerator` or custom `TenantIdGenerator` with a bounded collision-attempt count and optional namespace.
+
+This adapter's revisions are observations, not tenant authority. Existing grants, HTTP resolver and resource guards remain process-local; do not assume persistence provides distributed authorization or in-flight revocation. No file reassignment, deletion, restoration of an old snapshot or production cutover. See [ADR-003](../docs/adr/0003-durable-central-registry.md).
 
 ## Laravel Rust routes
 

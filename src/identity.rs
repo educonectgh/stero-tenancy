@@ -134,8 +134,9 @@ impl TenantId {
     }
 
     /// A versioned, length-delimited representation of this local identity.
-    /// Not a credential, an issuer/incarnation identifier or a storage format.
-    /// The durable registry encoding and collation policy remain unapproved.
+    /// Not a credential or an issuer/incarnation identifier.
+    /// The experimental SQLite registry stores these bytes as its v1 BLOB key.
+    /// A change to this format requires explicit migration.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn append(bytes: &mut Vec<u8>, value: &str) {
             bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
@@ -163,6 +164,57 @@ impl TenantId {
         }
         append(&mut bytes, &self.value);
         bytes
+    }
+    /// Strictly decode the registry's versioned key. Reject unknown versions,
+    /// noncanonical values, invalid lengths and any trailing data.
+    pub(crate) fn from_canonical_bytes(mut bytes: &[u8]) -> Result<Self, InvalidTenantId> {
+        fn byte(bytes: &mut &[u8]) -> Result<u8, InvalidTenantId> {
+            let (head, tail) = bytes.split_first().ok_or(InvalidTenantId)?;
+            *bytes = tail;
+            Ok(*head)
+        }
+
+        fn text<'a>(bytes: &mut &'a [u8], max: usize) -> Result<&'a str, InvalidTenantId> {
+            let (length, remaining) = bytes.split_at_checked(4).ok_or(InvalidTenantId)?;
+            let length =
+                u32::from_be_bytes(length.try_into().map_err(|_| InvalidTenantId)?) as usize;
+            if length == 0 || length > max {
+                return Err(InvalidTenantId);
+            }
+            let (value, tail) = remaining.split_at_checked(length).ok_or(InvalidTenantId)?;
+            *bytes = tail;
+            std::str::from_utf8(value).map_err(|_| InvalidTenantId)
+        }
+
+        if byte(&mut bytes)? != 1 {
+            return Err(InvalidTenantId);
+        }
+        let namespace = match byte(&mut bytes)? {
+            0 => None,
+            1 => Some(text(&mut bytes, MAX_TAG_BYTES)?.parse::<TenantNamespace>()?),
+            _ => return Err(InvalidTenantId),
+        };
+        let kind = byte(&mut bytes)?;
+        let tag = if kind == 6 {
+            Some(text(&mut bytes, MAX_TAG_BYTES)?)
+        } else {
+            None
+        };
+        let value = text(&mut bytes, MAX_KEY_BYTES)?;
+        if !bytes.is_empty() {
+            return Err(InvalidTenantId);
+        }
+        let mut id = match kind {
+            1 => value.parse()?,
+            2 => Self::parse_key::<i128>(value)?,
+            3 => Self::parse_key::<u128>(value)?,
+            4 => Self::parse_key::<Uuid>(value)?,
+            5 => Self::parse_key::<Ulid>(value)?,
+            6 => Self::custom(tag.ok_or(InvalidTenantId)?, value)?,
+            _ => return Err(InvalidTenantId),
+        };
+        id.namespace = namespace;
+        Ok(id)
     }
 }
 
@@ -225,3 +277,41 @@ impl fmt::Display for InvalidTenantId {
 }
 
 impl Error for InvalidTenantId {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durable_decoder_refuses_noncanonical_and_malformed_keys() {
+        let id = TenantId::from_key(&42_i64).unwrap();
+        let encoded = id.canonical_bytes();
+        assert_eq!(TenantId::from_canonical_bytes(&encoded), Ok(id));
+        for end in 0..encoded.len() {
+            let decoded = TenantId::from_canonical_bytes(&encoded[..end]);
+            assert_eq!(decoded, Err(InvalidTenantId));
+        }
+
+        let mut unknown_version = encoded.clone();
+        unknown_version[0] = 2;
+        let mut unknown_kind = encoded.clone();
+        unknown_kind[2] = 7;
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        let mut invalid_utf8 = encoded.clone();
+        *invalid_utf8.last_mut().unwrap() = 255;
+        // Exact length-delimited but noncanonical numeric spelling.
+        let numeric_alias = vec![1, 0, 2, 0, 0, 0, 3, b'0', b'4', b'2'];
+        let invalid_keys = [
+            unknown_version,
+            unknown_kind,
+            trailing,
+            invalid_utf8,
+            numeric_alias,
+        ];
+        for invalid in invalid_keys {
+            let decoded = TenantId::from_canonical_bytes(&invalid);
+            assert_eq!(decoded, Err(InvalidTenantId));
+        }
+    }
+}

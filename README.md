@@ -2,7 +2,7 @@
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
-**Current status:** early typed identity and application-owned model contracts, and guarded SQLite reads/writes; explicit authority grants and process-local incarnation checks, HTTP policy and private native database handles. This is a private laboratory, not full parity or production-ready isolation. See the project status and proposed ADRs for limitations.
+**Current status:** early typed identity, application-owned model contracts, experimental durable central SQLite registry and guarded tenant SQLite reads/writes; explicit authority grants and process-local incarnation checks, HTTP policy and private native database handles. This is a private laboratory, not full parity or production-ready isolation. See the project status and proposed ADRs for limitations.
 
 ## Goals
 
