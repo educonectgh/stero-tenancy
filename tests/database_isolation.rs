@@ -37,12 +37,20 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> laravel::Result<Self> {
+        Self::with_tenants("school-a".parse()?, "school-b".parse()?).await
+    }
+
+    async fn with_tenants(a: TenantId, b: TenantId) -> laravel::Result<Self> {
         let directory = tempfile::tempdir()?;
         let seed = DatabaseManager::new(&Database::default(), directory.path());
         let mut databases = Vec::new();
+        let issuer = Authority::new();
+        issuer.activate(&a)?;
+        issuer.activate(&b)?;
+        issuer.activate(&"unmapped".parse()?)?;
         for (tenant, name, marker) in [
-            ("school-a", "database-a", "record for school A"),
-            ("school-b", "database-b", "record for school B"),
+            (a, "database-a", "record for school A"),
+            (b, "database-b", "record for school B"),
         ] {
             let path = directory.path().join(format!("{name}.sqlite"));
             let options = SqliteOptions::new().filename(&path).create_if_missing(true);
@@ -58,9 +66,8 @@ impl Fixture {
                 .statement()
                 .await?;
             connection.close().await;
-            databases.push((tenant.parse()?, name.to_owned(), path));
+            databases.push((tenant, name.to_owned(), path));
         }
-        let issuer = authority(&["school-a", "school-b", "unmapped"]);
         Ok(Self {
             databases: Arc::new(TenantDatabases::sqlite_writable(
                 &issuer.verifier(),
@@ -108,7 +115,10 @@ impl TenantRegistry for Registry {
 
     async fn find(&self, id: &TenantId) -> Result<Option<TenantId>, Self::Error> {
         require_central().unwrap();
-        Ok(matches!(id.as_str(), "school-a" | "school-b").then(|| id.clone()))
+        Ok(["school-a", "school-b"]
+            .iter()
+            .any(|value| value.parse::<TenantId>().as_ref() == Ok(id))
+            .then(|| id.clone()))
     }
 }
 
@@ -117,7 +127,10 @@ struct Policy;
 impl TenantAuthorizer for Policy {
     async fn allows(&self, request: &Request, id: &TenantId) -> laravel::Result<bool> {
         require_central()?;
-        Ok(request.header("x-fixture-tenant") == Some(id.as_str()))
+        let caller = request
+            .header("x-fixture-tenant")
+            .and_then(|value| value.parse::<TenantId>().ok());
+        Ok(caller.as_ref() == Some(id))
     }
 }
 
@@ -571,6 +584,46 @@ async fn revoked_successful_callback_cannot_commit() -> laravel::Result<()> {
     )?;
     run_tenant(grant(&issuer, &a), async {
         assert_eq!(read(&fresh.current()?).await?, "record for school A");
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn typed_tenants_with_equal_payloads_cannot_share_database_ownership() -> laravel::Result<()>
+{
+    let text = TenantId::from_key("42")?;
+    let number = TenantId::from_key(&42_i64)?;
+    let fixture = Fixture::with_tenants(text.clone(), number.clone()).await?;
+
+    let retained = run_tenant(grant(&fixture.issuer, &text), async {
+        let connection = fixture.databases.current()?;
+        assert_eq!(read(&connection).await?, "record for school A");
+        Ok::<_, laravel::Error>(connection)
+    })
+    .await??;
+
+    run_tenant(grant(&fixture.issuer, &number), async {
+        assert_eq!(
+            read(&fixture.databases.current()?).await?,
+            "record for school B"
+        );
+        assert!(fixture.databases.connection("database-a").is_err());
+        let error = retained
+            .update_text("records", 1, "marker", "unexpected write")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ScopeError>(),
+            Some(&ScopeError::Conflict)
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+
+    run_tenant(grant(&fixture.issuer, &text), async {
+        assert_eq!(read(&retained).await?, "record for school A");
         Ok::<_, laravel::Error>(())
     })
     .await??;

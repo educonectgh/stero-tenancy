@@ -1,32 +1,220 @@
 use std::{error::Error, fmt, str::FromStr};
 
-/// An opaque, case-sensitive tenant identifier.
-///
-/// Empty identifiers, control characters, and leading or trailing whitespace
-/// are rejected. Valid identifiers are preserved verbatim.
+use laravel::str::{Ulid, Uuid};
+
+const MAX_KEY_BYTES: usize = 256;
+const MAX_TAG_BYTES: usize = 64;
+
+/// A stable application-defined namespace for tenant keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TenantId(String);
+pub struct TenantNamespace(String);
 
-/// The supplied string cannot be used as a tenant identifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidTenantId;
-
-impl FromStr for TenantId {
+impl FromStr for TenantNamespace {
     type Err = InvalidTenantId;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.is_empty() || value.trim() != value || value.chars().any(char::is_control) {
-            return Err(InvalidTenantId);
-        }
-
+        validate_tag(value)?;
         Ok(Self(value.to_owned()))
     }
 }
 
-impl TenantId {
-    /// Returns the original identifier string.
+impl TenantNamespace {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Canonical key semantics, independent of Rust integer widths and model names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TenantKeyKind {
+    Text,
+    SignedInteger,
+    UnsignedInteger,
+    Uuid,
+    Ulid,
+    Custom(String),
+}
+
+/// Canonical identity, not authorization. Equality includes the namespace,
+/// key kind and canonical value. A display value alone is not an identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TenantId {
+    namespace: Option<TenantNamespace>,
+    kind: TenantKeyKind,
+    value: String,
+}
+
+/// The supplied key, namespace or mapping is invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidTenantId;
+
+/// Explicit mapping from a native model key to canonical tenant identity.
+///
+/// Application-defined implementations must be deterministic and injective
+/// within their configured key kind and namespace. Never use a lossy hash,
+/// display label, type name or mutable slug as the canonical key.
+pub trait TenantKey {
+    fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId>;
+}
+
+impl FromStr for TenantId {
+    type Err = InvalidTenantId;
+
+    /// Route/string parsing without an explicit policy always means text.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(TenantKeyKind::Text, value)
+    }
+}
+
+impl TenantId {
+    fn new(kind: TenantKeyKind, value: &str) -> Result<Self, InvalidTenantId> {
+        if value.is_empty()
+            || value.len() > MAX_KEY_BYTES
+            || value.trim() != value
+            || value.chars().any(char::is_control)
+        {
+            return Err(InvalidTenantId);
+        }
+
+        Ok(Self {
+            namespace: None,
+            kind,
+            value: value.to_owned(),
+        })
+    }
+
+    pub fn from_key<K: TenantKey + ?Sized>(key: &K) -> Result<Self, InvalidTenantId> {
+        key.to_tenant_id()
+    }
+
+    /// Parse according to an explicit key type; accept only its canonical
+    /// textual representation. E.g. an integer route rejects "01", "+1"
+    /// and "-0". Applications can provide a different trusted resolver policy
+    /// when alternate representations are deliberately supported.
+    pub fn parse_key<K: TenantKey + FromStr>(value: &str) -> Result<Self, InvalidTenantId> {
+        let key = value.parse::<K>().map_err(|_| InvalidTenantId)?;
+        let id = Self::from_key(&key)?;
+        if id.as_str() != value {
+            return Err(InvalidTenantId);
+        }
+        Ok(id)
+    }
+
+    /// Register an application-specific key kind using a stable explicit tag.
+    /// Built-in kinds and distinct custom tags never compare equal.
+    pub fn custom(tag: &str, value: &str) -> Result<Self, InvalidTenantId> {
+        validate_tag(tag)?;
+        Self::new(TenantKeyKind::Custom(tag.to_owned()), value)
+    }
+
+    /// Bind a namespace without silently replacing an existing namespace.
+    pub fn with_namespace(mut self, namespace: &TenantNamespace) -> Result<Self, InvalidTenantId> {
+        if let Some(existing) = &self.namespace
+            && existing != namespace
+        {
+            return Err(InvalidTenantId);
+        }
+        self.namespace = Some(namespace.clone());
+        Ok(self)
+    }
+
+    pub fn namespace(&self) -> Option<&TenantNamespace> {
+        self.namespace.as_ref()
+    }
+
+    pub fn key_kind(&self) -> &TenantKeyKind {
+        &self.kind
+    }
+
+    /// The canonical key payload, retained for existing textual clients.
+    /// Never use this alone for equality, authorization, resource names or
+    /// storage keys: different kinds/namespaces can have the same payload.
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+
+    /// A versioned, length-delimited representation of this local identity.
+    /// Not a credential, an issuer/incarnation identifier or a storage format.
+    /// The durable registry encoding and collation policy remain unapproved.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        fn append(bytes: &mut Vec<u8>, value: &str) {
+            bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+
+        let mut bytes = vec![1];
+        match &self.namespace {
+            Some(namespace) => {
+                bytes.push(1);
+                append(&mut bytes, namespace.as_str());
+            }
+            None => bytes.push(0),
+        }
+        match &self.kind {
+            TenantKeyKind::Text => bytes.push(1),
+            TenantKeyKind::SignedInteger => bytes.push(2),
+            TenantKeyKind::UnsignedInteger => bytes.push(3),
+            TenantKeyKind::Uuid => bytes.push(4),
+            TenantKeyKind::Ulid => bytes.push(5),
+            TenantKeyKind::Custom(tag) => {
+                bytes.push(6);
+                append(&mut bytes, tag);
+            }
+        }
+        append(&mut bytes, &self.value);
+        bytes
+    }
+}
+
+fn validate_tag(value: &str) -> Result<(), InvalidTenantId> {
+    let mut bytes = value.bytes();
+    if value.len() > MAX_TAG_BYTES
+        || !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        || !bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte)
+        })
+    {
+        return Err(InvalidTenantId);
+    }
+    Ok(())
+}
+
+impl TenantKey for str {
+    fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId> {
+        self.parse()
+    }
+}
+
+impl TenantKey for String {
+    fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId> {
+        self.as_str().to_tenant_id()
+    }
+}
+
+macro_rules! integer_keys {
+    ($kind:ident: $($key:ty),+) => {
+        $(
+            impl TenantKey for $key {
+                fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId> {
+                    TenantId::new(TenantKeyKind::$kind, &self.to_string())
+                }
+            }
+        )+
+    };
+}
+
+integer_keys!(SignedInteger: i8, i16, i32, i64, i128);
+integer_keys!(UnsignedInteger: u8, u16, u32, u64, u128);
+
+impl TenantKey for Uuid {
+    fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId> {
+        TenantId::new(TenantKeyKind::Uuid, &self.to_string())
+    }
+}
+
+impl TenantKey for Ulid {
+    fn to_tenant_id(&self) -> Result<TenantId, InvalidTenantId> {
+        TenantId::new(TenantKeyKind::Ulid, &self.to_string())
     }
 }
 

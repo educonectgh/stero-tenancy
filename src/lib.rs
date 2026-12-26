@@ -5,6 +5,7 @@
 
 mod authority;
 mod identity;
+mod model;
 mod registry;
 mod scope;
 
@@ -12,7 +13,11 @@ pub mod database;
 pub mod http;
 
 pub use authority::{Authority, AuthorityVerifier, CentralGrant, TenantGrant, TenantSnapshot};
-pub use identity::{InvalidTenantId, TenantId};
+pub use identity::{InvalidTenantId, TenantId, TenantKey, TenantKeyKind, TenantNamespace};
+pub use model::{
+    ModelRegistry, ModelRegistryError, TenantDomain, TenantModel, TenantModelSource,
+    tenant_domain_id, tenant_model_id,
+};
 pub use registry::{BoundRegistry, LookupError, TenantRegistry, lookup_tenant};
 pub use scope::{
     ScopeError, current_tenant, require_central, require_tenant, run_central, run_tenant,

@@ -5,8 +5,8 @@ use std::future::Future;
 use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
-    Authority, BoundRegistry, LookupError, ScopeError, TenantGrant, TenantId, TenantRegistry,
-    lookup_tenant, run_central, run_tenant,
+    Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
+    TenantRegistry, lookup_tenant, run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
@@ -20,6 +20,8 @@ pub trait TenantAuthorizer: Send + Sync + 'static {
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
 }
 
+type KeyParser = dyn Fn(&str) -> Result<TenantId, InvalidTenantId> + Send + Sync;
+
 /// Resolves exactly one matched `{tenant}` route parameter and authorizes it
 /// before running downstream middleware and the handler in tenant scope.
 ///
@@ -30,6 +32,7 @@ pub struct ResolveTenant<R, A> {
     authority: Authority,
     registry: BoundRegistry<R>,
     authorizer: A,
+    key_parser: Box<KeyParser>,
 }
 
 impl<R: TenantRegistry, A> ResolveTenant<R, A> {
@@ -39,7 +42,18 @@ impl<R: TenantRegistry, A> ResolveTenant<R, A> {
             registry: BoundRegistry::new(&authority.verifier(), registry),
             authority,
             authorizer,
+            key_parser: Box::new(str::parse),
         }
+    }
+
+    /// Configure a trusted, explicit route key mapping at bootstrap.
+    /// The policy must compare full canonical identities, not their payloads.
+    pub fn with_key_parser(
+        mut self,
+        parser: impl Fn(&str) -> Result<TenantId, InvalidTenantId> + Send + Sync + 'static,
+    ) -> Self {
+        self.key_parser = Box::new(parser);
+        self
     }
 }
 
@@ -52,7 +66,7 @@ enum Resolution {
 
 impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for ResolveTenant<R, A> {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let Some(candidate) = tenant_parameter(&request) else {
+        let Some(candidate) = tenant_parameter(&request, &*self.key_parser) else {
             return Ok(rejection(StatusCode::NOT_FOUND));
         };
 
@@ -115,7 +129,7 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
     }
 }
 
-fn tenant_parameter(request: &Request) -> Option<TenantId> {
+fn tenant_parameter(request: &Request, parser: &KeyParser) -> Option<TenantId> {
     let mut parameters = request
         .current_route()?
         .params()
@@ -125,7 +139,7 @@ fn tenant_parameter(request: &Request) -> Option<TenantId> {
     if parameters.next().is_some() {
         return None;
     }
-    value.parse().ok()
+    parser(value).ok()
 }
 
 fn rejection(status: StatusCode) -> Response {

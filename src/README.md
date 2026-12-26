@@ -1,6 +1,6 @@
 # Package source
 
-The foundation exposes a validated local `TenantId`, an explicit central registry contract, privileged authorization issuer and future-local execution grants.
+The foundation exposes a validated, typed local `TenantId`, an explicit central registry contract, privileged authorization issuer and future-local execution grants.
 
 ## Using the foundation
 
@@ -33,6 +33,22 @@ async fn example() -> Result<(), rust_tenancy_lab::ScopeError> {
 - `retire` invalidates the old incarnation; `activate` creates a new generation. `rotate_tenant` invalidates all grants and resource snapshots for that tenant, and `rotate_central` invalidates old central grants. This process-local implementation does not persist grants, implement individual actor revocation or coordinate nodes. Do not reassign or destroy live resources on the basis of rotation alone.
 
 Executor scoping uses Tokio. The HTTP adapter uses Laravel Rust 0.4.0's public middleware and routing APIs.
+
+## Typed identity and model contracts
+
+Use `TenantId::from_key(&native_key)` for an integer, string, Laravel Rust UUID/ULID or application-defined `TenantKey`. Normal string parsing remains text-only. Use `with_namespace(&namespace)` where configured; never replace an existing namespace or compare `as_str()` alone. A string `"42"`, signed integer `42` and unsigned integer `42` are different tenants. `canonical_bytes()` distinguishes kind, namespace and value; it is not an approved persistence format, connection name or credential.
+
+Implement `TenantModel` with the associated key type and actual key field, and `TenantDomain` with the associated tenant key and domain value. No base-model inheritance or prescribed column/schema is required. Wrap a central `TenantModelSource` in `ModelRegistry::new(source, namespace)` and then use it as the raw adapter to `BoundRegistry` or `ResolveTenant`. It maps the returned record's own key; the bound registry checks exact canonical equality. The source must query the correct central store with the configured key kind/namespace. A domain record alone does not establish host ownership.
+
+For typed route keys configure the same namespace and mapping at trusted bootstrap:
+
+```rust
+let namespace: TenantNamespace = "schools".parse()?;
+let resolver = ResolveTenant::new(issuer, ModelRegistry::new(source, Some(namespace.clone())), authorizer)
+    .with_key_parser(move |value| TenantId::parse_key::<i64>(value)?.with_namespace(&namespace));
+```
+
+This strict parsing rejects ambiguous aliases. A custom application key can use a stable explicit tag via `TenantId::custom`; the application must ensure its mapping is injective. Policies must compare full `TenantId` values.
 
 ## Laravel Rust routes
 
