@@ -247,10 +247,12 @@ async fn run_scoped<F: Future>(
 ) -> Result<F::Output, ScopeError> {
     let origin = PollContext::current();
     let admitted = scope.clone();
+    // Keep nested durable and native transaction futures out of the wrapper's
+    // inline state so their stack footprint does not compound across scopes.
+    let mut operation = Box::pin(operation);
     // Tokio reinstalls this task-local when dropping the owned future. Mask
     // tenancy during cleanup and expose the admitted scope only during a poll.
     let mut operation = pin!(ACTIVE_SCOPE.scope(None, async move {
-        let mut operation = pin!(operation);
         poll_fn(|context| {
             ACTIVE_SCOPE.sync_scope(Some(admitted.clone()), || operation.as_mut().poll(context))
         })
