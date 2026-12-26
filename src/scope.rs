@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::Poll,
+    thread::{self, ThreadId},
 };
 
 use crate::{
@@ -46,7 +47,7 @@ impl Drop for CloseScope {
 }
 
 tokio::task_local! {
-    static ACTIVE_SCOPE: Scope;
+    static ACTIVE_SCOPE: Option<Scope>;
 }
 
 /// A prospective operation does not satisfy the execution boundary.
@@ -72,7 +73,7 @@ impl fmt::Display for ScopeError {
 impl Error for ScopeError {}
 
 fn active() -> Option<Scope> {
-    ACTIVE_SCOPE.try_with(Arc::clone).ok()
+    ACTIVE_SCOPE.try_with(Clone::clone).ok().flatten()
 }
 
 fn current() -> Result<Scope, ScopeError> {
@@ -196,17 +197,42 @@ fn check_parent(expected: Option<&Scope>) -> Result<(), ScopeError> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum PollContext {
+    TokioTask(tokio::task::Id),
+    OutsideTask(ThreadId),
+}
+
+impl PollContext {
+    fn current() -> Self {
+        match tokio::task::try_id() {
+            Some(id) => Self::TokioTask(id),
+            None => Self::OutsideTask(thread::current().id()),
+        }
+    }
+}
+
 async fn run_scoped<F: Future>(
     scope: Scope,
     parent: Option<Scope>,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
-    // TaskLocalFuture restores the actual enclosing task-local on all paths,
-    // including drop. Parent identity is captured once, not merely tenant ID.
-    let mut operation = pin!(ACTIVE_SCOPE.scope(scope.clone(), operation));
+    let origin = PollContext::current();
+    let admitted = scope.clone();
+    // Tokio reinstalls this task-local when dropping the owned future. Mask
+    // tenancy during cleanup and expose the admitted scope only during a poll.
+    let mut operation = pin!(ACTIVE_SCOPE.scope(None, async move {
+        let mut operation = pin!(operation);
+        poll_fn(|context| {
+            ACTIVE_SCOPE.sync_scope(Some(admitted.clone()), || operation.as_mut().poll(context))
+        })
+        .await
+    }));
     poll_fn(|context| {
-        // All new polls are admitted against the current generation. Already
-        // submitted native effects cannot be retroactively undone by revocation.
+        if PollContext::current() != origin {
+            return Poll::Ready(Err(ScopeError::Conflict));
+        }
+        // Already submitted native effects cannot be undone by revocation.
         match check_parent(parent.as_ref()).and_then(|()| scope.check_fresh()) {
             Ok(()) => operation.as_mut().poll(context).map(Ok),
             Err(error) => Poll::Ready(Err(error)),
