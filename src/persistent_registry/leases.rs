@@ -84,6 +84,8 @@ impl SqliteRegistry {
         owner: &TenantSnapshot,
         revision: &RegistryRevision,
     ) -> laravel::Result<Lease> {
+        self.check_owner(owner, revision)?;
+        self.register_worker()?;
         self.acquire(owner, revision, None).await
     }
 

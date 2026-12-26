@@ -115,3 +115,7 @@ The trigger regression initially observed two affected rows for one direct updat
 ## Registry lifecycle notifications (CTX-09)
 
 [Lifecycle tests](../tests/lifecycle.rs) cover paired tenant and domain notifications, duplicate rollback, transfer, promotion, retirement and unscoped denial. [Delivery limits](../src/README.md#tenant-and-domain-notifications-ctx-09) apply to each registered writer. Native Laravel Rust 0.6.0 transaction callbacks release committed notifications. Queued lifecycle pipelines remain later work.
+
+## Offline reconciliation proposal (SEC-05/12, OPS-16)
+
+[ADR-005](adr/0005-offline-reconciliation.md) supersedes earlier recovery limits only for the trusted single-host SQLite experiment. Fresh v4 files require the guard sidecar. [Process test](../tests/recovery.rs) covers live-worker denial, process death, rollback, revision and incident checks, atomic archival and resumed admission. Unknown business outcomes remain quarantined. External evidence and authorization must come from the application.

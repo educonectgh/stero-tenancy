@@ -1,0 +1,194 @@
+use laravel::{
+    config::database::{ConnectionConfig, Database, SqliteOptions},
+    db::DatabaseManager,
+};
+use rust_tenancy_lab::{
+    Authority,
+    database::TenantDatabases,
+    durable::{DurableAuthority, run_durable_tenant},
+    persistent_registry::{Reconciliation, RegistryError, SqliteRegistry, TenantMetadata},
+    run_central,
+};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+fn inspector(dir: &Path) -> laravel::Result<laravel::db::Connection> {
+    let manager = DatabaseManager::new(&Database::default(), dir);
+    manager.add_connection(
+        "inspect",
+        ConnectionConfig::sqlite(
+            SqliteOptions::new()
+                .filename(dir.join("a.sqlite"))
+                .create_if_missing(true),
+        ),
+    );
+    manager.connection("inspect")
+}
+
+async fn crash_fixture() -> laravel::Result<()> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let dir = Path::new(line.trim_end());
+    let issuer = Authority::new();
+    let id = "school-a".parse()?;
+    issuer.activate(&id)?;
+    let (grant, catalog) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::open_sqlite(&issuer.verifier(), dir.join("central.sqlite")).await?,
+        );
+        let authority = DurableAuthority::new(issuer.clone(), registry.clone())?;
+        let grant = authority.authorize(authority.observe(&id).await?)?;
+        let catalog = TenantDatabases::sqlite_durable_writable(
+            registry,
+            [(id, "school".into(), dir.join("a.sqlite"))],
+        )
+        .await?;
+        Ok::<_, laravel::Error>((grant, catalog))
+    })
+    .await??;
+    run_durable_tenant(grant, async {
+        catalog
+            .current()?
+            .transaction(async |tx| {
+                tx.update_text("records", 1, "marker", "uncommitted")
+                    .await?;
+                std::fs::write(dir.join("ready"), "ready")?;
+                std::future::pending::<laravel::Result<()>>().await
+            })
+            .await
+    })
+    .await
+}
+
+struct Worker(std::process::Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Result<()> {
+    if std::env::var_os("RUST_TENANCY_CRASH_CHILD").is_some() {
+        return Box::pin(crash_fixture()).await;
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("central.sqlite");
+    let issuer = Authority::new();
+    let id = "school-a".parse()?;
+    issuer.activate(&id)?;
+    let inspect = inspector(dir.path())?;
+    inspect
+        .query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+        .statement()
+        .await?;
+    inspect
+        .query("INSERT INTO records VALUES (1,'initial')")
+        .statement()
+        .await?;
+    inspect.close().await;
+    let (registry, record) = run_central(issuer.grant_central()?, async {
+        let r = SqliteRegistry::create_sqlite(&issuer.verifier(), &path).await?;
+        let record = r.create(&id, &TenantMetadata::default()).await?;
+        Ok::<_, laravel::Error>((Arc::new(r), record))
+    })
+    .await??;
+    let mut worker = Worker(
+        Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "reconcile_only_after_process_exit_rotation_and_review",
+            ])
+            .env("RUST_TENANCY_CRASH_CHILD", "1")
+            .stdin(Stdio::piped())
+            .spawn()?,
+    );
+    writeln!(worker.0.stdin.take().unwrap(), "{}", dir.path().display())?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !dir.path().join("ready").exists() {
+        assert!(worker.0.try_wait()?.is_none() && Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let review = Reconciliation {
+        operator: 7,
+        evidence: 99,
+    };
+    assert!(
+        registry
+            .reconcile_stopped_workers(record.revision(), review)
+            .await
+            .is_err()
+    );
+    let fresh = run_central(issuer.grant_central()?, async {
+        let next = registry.rotate(record.revision()).await?;
+        let denied = registry
+            .reconcile_stopped_workers(next.revision(), review)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.downcast_ref::<RegistryError>(),
+            Some(&RegistryError::DrainPending)
+        );
+        assert_eq!(registry.drain_status(&id).await?.stale, 2);
+        Ok::<_, laravel::Error>(next)
+    })
+    .await??;
+    worker.0.kill()?;
+    worker.0.wait()?;
+    let check = inspector(dir.path())?;
+    assert_eq!(
+        check
+            .query("SELECT marker FROM records")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("initial")
+    );
+    let grant = run_central(issuer.grant_central()?, async {
+        assert!(
+            registry
+                .reconcile_stopped_workers(record.revision(), review)
+                .await
+                .is_err()
+        );
+        assert!(
+            registry
+                .reconcile_stopped_workers(
+                    fresh.revision(),
+                    Reconciliation {
+                        operator: 0,
+                        evidence: 2
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            registry
+                .reconcile_stopped_workers(fresh.revision(), review)
+                .await?,
+            2
+        );
+        assert!(
+            registry
+                .reconcile_stopped_workers(fresh.revision(), review)
+                .await
+                .is_err()
+        );
+        assert!(registry.drain_status(&id).await?.is_drained());
+        let manager=DatabaseManager::new(&Database::default(),dir.path());
+        manager.add_connection("journal",ConnectionConfig::sqlite(SqliteOptions::new().filename(&path)));
+        let journal=manager.connection("journal")?;
+        assert_eq!(journal.query("SELECT COUNT(*) FROM tenancy_reconciled WHERE operator=7 AND evidence=99 AND revision=1 AND reviewed_revision=2").scalar::<i64>().await?,Some(2));
+        let durable = DurableAuthority::new(issuer.clone(), registry.clone())?;
+        Ok::<_, laravel::Error>(durable.authorize(durable.observe(&id).await?)?)
+    })
+    .await??;
+    run_durable_tenant(grant, async { Ok(()) }).await
+}
