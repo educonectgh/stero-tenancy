@@ -52,7 +52,7 @@ struct Name {
     domain: String,
 }
 
-async fn names(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Vec<String>> {
+pub(super) async fn names(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Vec<String>> {
     let rows = tx
         .query(
             "SELECT domain FROM tenancy_domains WHERE identity = ? ORDER BY preferred DESC, domain",
@@ -178,6 +178,14 @@ impl SqliteRegistry {
             .collect::<Result<Vec<_>, _>>()?;
         self.transact(async |tx| {
             let record = bump(tx, owner).await?;
+            if self.observer.is_some() {
+                let previous = names(tx, owner.tenant_id()).await?;
+                self.notify(
+                    tx,
+                    super::lifecycle::diff(&[(owner.tenant_id(), &previous, &domains)]),
+                )
+                .await?;
+            }
             clear(tx, owner.tenant_id()).await?;
             write(tx, owner.tenant_id(), &domains).await?;
             Ok(record)
@@ -221,7 +229,18 @@ impl SqliteRegistry {
                 .iter()
                 .position(|s| s == &domain)
                 .ok_or(RegistryError::DomainConflict)?;
+            let before = self.observer.as_ref().map(|_| (old.clone(), new.clone()));
             new.push(old.remove(index));
+            if let Some((source_names, target_names)) = before {
+                self.notify(
+                    tx,
+                    super::lifecycle::diff(&[
+                        (from.tenant_id(), &source_names, &old),
+                        (to.tenant_id(), &target_names, &new),
+                    ]),
+                )
+                .await?;
+            }
             clear(tx, from.tenant_id()).await?;
             clear(tx, to.tenant_id()).await?;
             write(tx, from.tenant_id(), &old).await?;

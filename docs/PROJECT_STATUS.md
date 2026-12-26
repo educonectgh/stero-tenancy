@@ -111,3 +111,7 @@ The package now pins 0.6.0 with only database-sqlite enabled. The original 0.4.0
 The [effect-count regression](../tests/database_isolation.rs) checks rollback of a nested update and its trigger, followed by one committed effect. This tests transaction participation. The disconnect analysis is source inspection, without transport fault injection. See locked package CI for both pinned Rust versions.
 
 The trigger regression initially observed two affected rows for one direct update. The pinned [SQLite driver](https://github.com/laravel/rust-framework/blob/90557bbd313caab511cdeb703aea88b7e91d4214/crates/database/src/db/driver/sqlite.rs#L606-L614) uses total_changes, including trigger effects. The SQLite adapter now reads changes() within the same transaction to report only direct rows.
+
+## Registry lifecycle notifications (CTX-09)
+
+[Lifecycle tests](../tests/lifecycle.rs) cover paired tenant and domain notifications, duplicate rollback, transfer, promotion, retirement and unscoped denial. [Delivery limits](../src/README.md#tenant-and-domain-notifications-ctx-09) apply to each registered writer. Native Laravel Rust 0.6.0 transaction callbacks release committed notifications. Queued lifecycle pipelines remain later work.
