@@ -3,6 +3,7 @@
 //! Revisions and durable leases fence explicitly admitted tenant work. Registry
 //! records and revisions alone remain observations, not authorization.
 
+mod domains;
 mod generation;
 mod leases;
 pub use leases::DrainStatus;
@@ -21,10 +22,12 @@ pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
 const MAX_METADATA_BYTES: usize = 65_536;
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
+    InvalidDomain,
+    DomainConflict,
     DuplicateIdentity,
     StaleRevision,
     RevisionExhausted,
@@ -43,6 +46,8 @@ pub enum RegistryError {
 impl fmt::Display for RegistryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidDomain => "invalid registry domain",
+            Self::DomainConflict => "domain ownership conflict",
             Self::DuplicateIdentity => "tenant identity has already been allocated",
             Self::StaleRevision => "tenant registry revision is inactive or stale",
             Self::RevisionExhausted => "tenant registry revision is exhausted",
@@ -242,7 +247,7 @@ impl SqliteRegistry {
                     "CREATE TABLE tenancy_registry_meta (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                         registry_id TEXT NOT NULL,
-                        schema_version INTEGER NOT NULL CHECK (schema_version = 2)
+                        schema_version INTEGER NOT NULL CHECK (schema_version = 3)
                     )",
                 )
                 .statement()
@@ -254,12 +259,14 @@ impl SqliteRegistry {
                         revision INTEGER NOT NULL
                             CHECK (typeof(revision) = 'integer' AND revision > 0),
                         active INTEGER NOT NULL CHECK (active IN (0, 1)),
+                        primary_domain TEXT UNIQUE,
                         metadata TEXT NOT NULL
                             CHECK (length(CAST(metadata AS BLOB)) <= 65536)
                     )",
                 )
                 .statement()
                 .await?;
+                domains::install(tx).await?;
                 tx.query(
                     "CREATE TABLE tenancy_registry_leases (
                         lease_id TEXT PRIMARY KEY NOT NULL,
@@ -487,6 +494,9 @@ impl SqliteRegistry {
             .validate(&self.registry_id)?;
             if !current.is_active() || current.revision() != expected {
                 return Err(RegistryError::StaleRevision.into());
+            }
+            if matches!(change, Change::Retire) {
+                domains::clear(tx, expected.tenant_id()).await?;
             }
             let row = match change {
                 Change::Metadata(metadata) => {

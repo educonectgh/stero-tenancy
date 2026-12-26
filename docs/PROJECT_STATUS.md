@@ -67,6 +67,10 @@ The exact commit-specific CI evidence for this increment is tracked in [PR #8](h
 - [Focused synthetic tests](../tests/durable_admission.rs) exercise independent issuer/manager handles, rotation during HTTP policy and during an admitted native transaction, new revision drain denial, old-operation rejection, normal release, native-error and canceled-operation quarantine across reopen, retirement, lease-store failure and distinct tenant records. This extends **partial** SEC-05/12, DB-07/21, CTX-02/03 and SEC-02/07 evidence. Review exact PR checks; source/test definitions alone are not executed evidence.
 - Quarantine deliberately remains after uncertain outcomes, with no TTL or public forced release. New revision admissions wait on older outstanding execution or operation leases; older admitted native effects may settle. Same-revision operations can coexist. Stable file mappings and trusted writers remain required; no physical reallocation, production migration, cross-process/network partitions, audited recovery or complete framework/resource fencing is claimed.
 
+## Central domain ownership (TEN-07/08, partial SEC-05/12)
+
+Schema v3 adds a primary column and alias rows under one normalized lookup. Central replacement, transfer and retirement update names and owner revisions atomically. See [API and limits](../src/README.md#central-domain-ownership) and [synthetic tests](../tests/domains.rs) for concurrent claims, rollback, stale and missing authority, promotion, persistence and retirement. Check PR CI for execution evidence. The trusted SQLite adapter requires fresh files. HTTP resolution, lifecycle notifications, external invalidation and recovery remain open.
+
 ## Pinned research baseline
 
 | Reference | Version / revision |
@@ -90,7 +94,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the stacked execution, typed-identity, durable registry and admission/fencing proposals and their CI against the ADRs and SPEC. Next focus on durable domain ownership (TEN-07/08) and reviewed recovery semantics; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
+Review the stacked execution, typed-identity, durable registry and admission/fencing proposals and their CI against the ADRs and SPEC. Next review domain ownership, lifecycle notifications and recovery semantics; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
 
 ## Open decisions
 
