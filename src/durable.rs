@@ -113,7 +113,8 @@ where
         revision,
     } = candidate;
 
-    run_tenant(grant, async move {
+    // Keep the nested scope and lease futures off the caller’s stack.
+    Box::pin(run_tenant(grant, async move {
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
@@ -127,7 +128,7 @@ where
         // retaining an Arc cannot resurrect the closed scope.
         registry.finish_lease(&owner, &context.lease).await?;
         output
-    })
+    }))
     .await?
 }
 
