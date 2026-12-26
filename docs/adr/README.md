@@ -4,4 +4,7 @@ Architecture Decision Records (ADRs) explain choices that are important to the p
 
 Use the [ADR template](0000-template.md) when a meaningful choice needs review. Describe the problem, plausible alternatives, relevant evidence, decision and trade-offs. Mark a proposal as accepted only after owner review when the decision materially affects architecture, dependency or release policy. Supersede accepted decisions with a linked record rather than silently rewriting them.
 
-Candidate early decisions include the tenant identifier and authorization model, execution context ownership, orchestration of resource isolation, database enforcement and framework integration. They are not finalized by this skeleton. No ADR has been accepted yet.
+- [ADR-001: Tenant identity and model contracts](0001-tenant-identity-and-model-contracts.md) — proposed, reconciled with the authorized foundation slice.
+- [ADR-002: Authorized tenant execution and asynchronous scope](0002-authorized-tenant-execution.md) — proposed, reconciled with implementation.
+
+These replace the outdated proposals on PR #5 for joint review. No ADR has been accepted yet.

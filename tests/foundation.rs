@@ -1,13 +1,20 @@
+mod support;
+
+use support::{authority, grant};
+
 use std::{
     cell::Cell,
     future::{pending, ready},
     pin::pin,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use rust_tenancy_lab::{
-    InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry, current_tenant,
-    lookup_tenant, require_central, require_tenant, run_central, run_tenant,
+    BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry,
+    current_tenant, lookup_tenant, require_central, require_tenant, run_central, run_tenant,
 };
 
 fn tenant(value: &str) -> TenantId {
@@ -28,28 +35,29 @@ fn tenant_id_preserves_valid_identifiers_and_rejects_invalid_ones() {
 
 #[tokio::test]
 async fn missing_or_conflicting_scope_fails_closed() {
+    let issuer = authority(&["a", "b"]);
     let a = tenant("a");
     let b = tenant("b");
     assert_eq!(require_central(), Err(ScopeError::Missing));
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
     assert_eq!(require_tenant(&a), Err(ScopeError::Missing));
 
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         assert_eq!(require_tenant(&a), Err(ScopeError::Conflict));
         assert_eq!(current_tenant(), Err(ScopeError::Conflict));
     })
     .await
     .unwrap();
 
-    run_tenant(a.clone(), async {
+    run_tenant(grant(&issuer, &a), async {
         assert_eq!(require_central(), Err(ScopeError::Conflict));
         assert_eq!(require_tenant(&b), Err(ScopeError::Conflict));
         assert_eq!(
-            run_central(async { unreachable!() }).await,
+            run_central(issuer.grant_central().unwrap(), async { unreachable!() }).await,
             Err(ScopeError::Conflict)
         );
         assert_eq!(
-            run_tenant(b, async { unreachable!() }).await,
+            run_tenant(grant(&issuer, &b), async { unreachable!() }).await,
             Err(ScopeError::Conflict)
         );
         require_tenant(&a).unwrap();
@@ -59,14 +67,14 @@ async fn missing_or_conflicting_scope_fails_closed() {
 }
 
 struct Registry {
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
     result: Result<Option<TenantId>, &'static str>,
 }
 
 impl Registry {
     fn new(result: Result<Option<TenantId>, &'static str>) -> Self {
         Self {
-            calls: AtomicUsize::new(0),
+            calls: Arc::new(AtomicUsize::new(0)),
             result,
         }
     }
@@ -80,7 +88,12 @@ impl TenantRegistry for Registry {
 
         impl Drop for CheckCentralOnDrop {
             fn drop(&mut self) {
-                require_central().unwrap();
+                // Normal completion runs inside the admitted poll. Dropping
+                // a suspended lookup runs without tenancy authority.
+                assert!(matches!(
+                    require_central(),
+                    Ok(()) | Err(ScopeError::Missing)
+                ));
             }
         }
 
@@ -95,46 +108,64 @@ impl TenantRegistry for Registry {
 
 #[tokio::test]
 async fn lookup_requires_central_scope_and_preserves_lookup_outcomes() {
+    let issuer = authority(&["a", "b"]);
+    let verifier = issuer.verifier();
     let a = tenant("a");
-    let registry = Registry::new(Ok(Some(a.clone())));
+    let raw = Registry::new(Ok(Some(a.clone())));
+    let calls = raw.calls.clone();
+    let registry = BoundRegistry::new(&verifier, raw);
     assert_eq!(
         lookup_tenant(&registry, &a).await,
         Err(LookupError::Scope(ScopeError::Missing))
     );
     assert_eq!(
-        run_tenant(a.clone(), lookup_tenant(&registry, &a))
+        run_tenant(grant(&issuer, &a), lookup_tenant(&registry, &a))
             .await
             .unwrap(),
         Err(LookupError::Scope(ScopeError::Conflict))
     );
-    assert_eq!(registry.calls.load(Ordering::Relaxed), 0);
-
-    run_central(async {
-        assert_eq!(lookup_tenant(&registry, &a).await, Ok(Some(a.clone())));
-        assert_eq!(lookup_tenant(&Registry::new(Ok(None)), &a).await, Ok(None));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let foreign = authority(&["a"]);
+    run_central(foreign.grant_central().unwrap(), async {
         assert_eq!(
-            lookup_tenant(&Registry::new(Err("unavailable")), &a).await,
+            lookup_tenant(&registry, &a).await,
+            Err(LookupError::Scope(ScopeError::Conflict))
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    run_central(issuer.grant_central().unwrap(), async {
+        assert_eq!(lookup_tenant(&registry, &a).await, Ok(Some(a.clone())));
+        let unknown = BoundRegistry::new(&verifier, Registry::new(Ok(None)));
+        assert_eq!(lookup_tenant(&unknown, &a).await, Ok(None));
+        let unavailable = BoundRegistry::new(&verifier, Registry::new(Err("unavailable")));
+        assert_eq!(
+            lookup_tenant(&unavailable, &a).await,
             Err(LookupError::Backend("unavailable"))
         );
+        let mismatched = BoundRegistry::new(&verifier, Registry::new(Ok(Some(tenant("b")))));
         assert_eq!(
-            lookup_tenant(&Registry::new(Ok(Some(tenant("b")))), &a).await,
+            lookup_tenant(&mismatched, &a).await,
             Err(LookupError::MismatchedTenant)
         );
     })
     .await
     .unwrap();
-    assert_eq!(registry.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
 async fn concurrent_siblings_keep_their_own_identity() {
+    let issuer = authority(&["a", "b"]);
     let a = tenant("a");
     let b = tenant("b");
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         let a_started = Cell::new(false);
         let b_started = Cell::new(false);
         let (first, second, _) = tokio::join!(
-            run_tenant(a.clone(), async {
+            run_tenant(grant(&issuer, &a), async {
                 require_tenant(&a).unwrap();
                 a_started.set(true);
                 tokio::task::yield_now().await;
@@ -142,7 +173,7 @@ async fn concurrent_siblings_keep_their_own_identity() {
                 assert_eq!(current_tenant(), Ok(a.clone()));
                 assert_eq!(require_tenant(&b), Err(ScopeError::Conflict));
             }),
-            run_tenant(b.clone(), async {
+            run_tenant(grant(&issuer, &b), async {
                 require_tenant(&b).unwrap();
                 b_started.set(true);
                 tokio::task::yield_now().await;
@@ -162,15 +193,18 @@ async fn concurrent_siblings_keep_their_own_identity() {
 
 #[tokio::test]
 async fn nesting_restores_the_enclosing_scope_after_success_and_error() {
+    let issuer = authority(&["a", "b"]);
     let a = tenant("a");
-    run_central(async {
-        run_central(async { require_central().unwrap() })
-            .await
-            .unwrap();
+    run_central(issuer.grant_central().unwrap(), async {
+        run_central(issuer.grant_central().unwrap(), async {
+            require_central().unwrap()
+        })
+        .await
+        .unwrap();
         require_central().unwrap();
-        let result = run_tenant(a.clone(), async {
+        let result = run_tenant(grant(&issuer, &a), async {
             assert_eq!(
-                run_tenant(a.clone(), async { current_tenant().unwrap() }).await,
+                run_tenant(grant(&issuer, &a), async { current_tenant().unwrap() }).await,
                 Ok(a.clone())
             );
             require_tenant(&a).unwrap();
@@ -186,7 +220,8 @@ async fn nesting_restores_the_enclosing_scope_after_success_and_error() {
 }
 
 #[tokio::test]
-async fn cancellation_drops_the_operation_in_scope_and_restores_the_parent() {
+async fn cancellation_masks_tenancy_during_drop_and_restores_the_parent() {
+    let issuer = authority(&["a", "b"]);
     struct RecordDrop<'a>(&'a Cell<Option<Result<TenantId, ScopeError>>>);
 
     impl Drop for RecordDrop<'_> {
@@ -197,16 +232,16 @@ async fn cancellation_drops_the_operation_in_scope_and_restores_the_parent() {
 
     let a = tenant("a");
     let dropped_in = Cell::new(None);
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         tokio::select! {
             biased;
-            _ = run_tenant(a.clone(), async {
+            _ = run_tenant(grant(&issuer, &a), async {
                 let _record = RecordDrop(&dropped_in);
                 pending::<()>().await;
             }) => unreachable!(),
             _ = ready(()) => {},
         }
-        assert_eq!(dropped_in.take(), Some(Ok(a)));
+        assert_eq!(dropped_in.take(), Some(Err(ScopeError::Missing)));
         require_central().unwrap();
     })
     .await
@@ -216,7 +251,8 @@ async fn cancellation_drops_the_operation_in_scope_and_restores_the_parent() {
 
 #[tokio::test]
 async fn a_pending_tenant_operation_cannot_resume_under_a_conflicting_tenant() {
-    let mut operation = pin!(run_tenant(tenant("a"), async {
+    let issuer = authority(&["a", "b"]);
+    let mut operation = pin!(run_tenant(grant(&issuer, &tenant("a")), async {
         tokio::task::yield_now().await;
         unreachable!("the operation must not resume under a different tenant");
     }));
@@ -226,17 +262,21 @@ async fn a_pending_tenant_operation_cannot_resume_under_a_conflicting_tenant() {
         _ = ready(()) => {},
     }
     assert_eq!(
-        run_tenant(tenant("b"), operation).await,
+        run_tenant(grant(&issuer, &tenant("b")), operation).await,
         Ok(Err(ScopeError::Conflict))
     );
 }
 
 #[tokio::test]
 async fn a_pending_registry_lookup_cannot_resume_outside_central_scope() {
+    let issuer = authority(&["a", "b"]);
+    let verifier = issuer.verifier();
     let a = tenant("a");
-    let registry = Registry::new(Ok(Some(a.clone())));
+    let raw = Registry::new(Ok(Some(a.clone())));
+    let calls = raw.calls.clone();
+    let registry = BoundRegistry::new(&verifier, raw);
     let mut lookup = pin!(lookup_tenant(&registry, &a));
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         tokio::select! {
             biased;
             _ = lookup.as_mut() => unreachable!(),
@@ -245,26 +285,30 @@ async fn a_pending_registry_lookup_cannot_resume_outside_central_scope() {
     })
     .await
     .unwrap();
-    assert_eq!(registry.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(lookup.await, Err(LookupError::Scope(ScopeError::Missing)));
 }
 
 #[tokio::test]
 async fn spawned_tasks_start_unscoped_and_can_enter_an_explicit_scope() {
+    let issuer = authority(&["a", "b"]);
     let a = tenant("a");
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         assert_eq!(
             tokio::spawn(async { require_central() }).await.unwrap(),
             Err(ScopeError::Missing)
         );
-        run_tenant(a.clone(), async {
+        run_tenant(grant(&issuer, &a), async {
             let child_id = a.clone();
+            let child_issuer = issuer.clone();
             let child = tokio::spawn(async move {
                 assert_eq!(current_tenant(), Err(ScopeError::Missing));
                 assert_eq!(require_central(), Err(ScopeError::Missing));
-                run_tenant(child_id, async { current_tenant().unwrap() })
-                    .await
-                    .unwrap()
+                run_tenant(grant(&child_issuer, &child_id), async {
+                    current_tenant().unwrap()
+                })
+                .await
+                .unwrap()
             });
             assert_eq!(child.await.unwrap(), a);
             require_tenant(&a).unwrap();

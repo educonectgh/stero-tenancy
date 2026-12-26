@@ -27,4 +27,4 @@ Do not duplicate tests of upstream framework features when our own integrated te
 
 ## Current task
 
-The repository skeleton is documentation only; do not add Rust source, executable tests, Cargo manifests or workflows as part of the skeleton change. Once the owner requests implementation, begin with the foundational tenant contracts and safe execution model, then grow features with actual tests.
+The owner authorized the freshness-aware execution foundation, ADR reconciliation, focused synthetic security tests and CI. Keep subsequent expansion reviewable; do not claim phase completion without the specification evidence or advance into new resource strategies without owner review of unresolved security gates.

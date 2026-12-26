@@ -1,3 +1,7 @@
+mod support;
+
+use support::{authority, grant};
+
 use std::{future::poll_fn, pin::pin, sync::Arc};
 
 use laravel::Application;
@@ -9,7 +13,7 @@ use laravel::testing::MakesHttpRequests;
 use rust_tenancy_lab::database::{TenantConnection, TenantDatabases};
 use rust_tenancy_lab::http::{ResolveTenant, TenantAuthorizer};
 use rust_tenancy_lab::{
-    ScopeError, TenantId, TenantRegistry, require_central, run_central, run_tenant,
+    Authority, ScopeError, TenantId, TenantRegistry, require_central, run_central, run_tenant,
 };
 
 #[derive(db::FromRow)]
@@ -26,6 +30,7 @@ async fn read(connection: &TenantConnection) -> laravel::Result<String> {
 }
 
 struct Fixture {
+    issuer: Authority,
     databases: Arc<TenantDatabases>,
     directory: tempfile::TempDir,
 }
@@ -55,8 +60,13 @@ impl Fixture {
             connection.close().await;
             databases.push((tenant.parse()?, name.to_owned(), path));
         }
+        let issuer = authority(&["school-a", "school-b", "unmapped"]);
         Ok(Self {
-            databases: Arc::new(TenantDatabases::sqlite_writable(databases)?),
+            databases: Arc::new(TenantDatabases::sqlite_writable(
+                &issuer.verifier(),
+                databases,
+            )?),
+            issuer,
             directory,
         })
     }
@@ -71,10 +81,14 @@ fn catalog_rejects_two_names_for_the_same_sqlite_file() -> laravel::Result<()> {
     std::fs::File::create(&path)?;
     std::fs::hard_link(&path, &alias)?;
 
-    let result = TenantDatabases::sqlite([
-        ("school-a".parse()?, "database-a".into(), path),
-        ("school-b".parse()?, "database-b".into(), alias),
-    ]);
+    let issuer = authority(&["school-a", "school-b"]);
+    let result = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [
+            ("school-a".parse()?, "database-a".into(), path),
+            ("school-b".parse()?, "database-b".into(), alias),
+        ],
+    );
     let error = result
         .err()
         .expect("duplicate SQLite file should be rejected");
@@ -110,6 +124,7 @@ impl TenantAuthorizer for Policy {
 #[tokio::test]
 async fn authorized_http_requests_read_their_own_record_at_the_same_id() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
     let databases = fixture.databases.clone();
     let app = Application::configure()
         .replace_env(Env::default())
@@ -117,7 +132,7 @@ async fn authorized_http_requests_read_their_own_record_at_the_same_id() -> lara
             routing.routes(move |router| {
                 router
                     .prefix("/schools/{tenant}")
-                    .middleware(ResolveTenant::new(Registry, Policy))
+                    .middleware(ResolveTenant::new(issuer, Registry, Policy))
                     .group(|router| {
                         let transactional = databases.clone();
                         router.get("/records/in-transaction", move || {
@@ -176,12 +191,13 @@ fn assert_scope<T>(result: laravel::Result<T>, expected: ScopeError) {
 #[tokio::test]
 async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
     let a: TenantId = "school-a".parse()?;
     let b: TenantId = "school-b".parse()?;
-    let retained = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
     let updated = "school A's updated record";
 
-    run_tenant(a.clone(), async {
+    run_tenant(grant(&issuer, &a), async {
         assert_eq!(
             retained
                 .update_text("records", 1, "marker", updated)
@@ -204,7 +220,7 @@ async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
             .await,
         ScopeError::Missing,
     );
-    run_tenant(b, async {
+    run_tenant(grant(&issuer, &b), async {
         assert_scope(
             retained
                 .update_text("records", 1, "marker", "wrong tenant")
@@ -219,12 +235,15 @@ async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
     })
     .await??;
 
-    let read_only = TenantDatabases::sqlite([(
-        a.clone(),
-        "database-a".into(),
-        fixture.directory.path().join("database-a.sqlite"),
-    )])?;
-    run_tenant(a, async {
+    let read_only = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
+    run_tenant(grant(&issuer, &a), async {
         let connection = read_only.current()?;
         assert_eq!(read(&connection).await?, updated);
         assert!(
@@ -243,8 +262,10 @@ async fn only_the_owner_can_update_their_record() -> laravel::Result<()> {
 #[tokio::test]
 async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
     let a: TenantId = "school-a".parse()?;
-    let connection = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    let connection =
+        run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
     let (entered, mut started) = tokio::sync::oneshot::channel();
     let mut transaction = Box::pin(connection.transaction(async |connection| {
         assert_eq!(
@@ -259,7 +280,7 @@ async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Resu
     }));
 
     run_tenant(
-        a.clone(),
+        grant(&issuer, &a),
         poll_fn(|cx| {
             assert!(transaction.as_mut().poll(cx).is_pending());
             pin!(&mut started).poll(cx).map(|result| result.unwrap())
@@ -268,7 +289,7 @@ async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Resu
     .await?;
     drop(transaction);
 
-    run_tenant(a, async {
+    run_tenant(grant(&issuer, &a), async {
         let restored = connection
             .transaction(async |connection| read(connection).await)
             .await?;
@@ -282,25 +303,26 @@ async fn dropping_a_pending_transaction_rolls_back_its_update() -> laravel::Resu
 #[tokio::test]
 async fn selection_and_retained_reads_require_connection_ownership() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
     let databases = &fixture.databases;
     let a: TenantId = "school-a".parse()?;
     let b: TenantId = "school-b".parse()?;
     assert_scope(databases.current(), ScopeError::Missing);
     assert_scope(databases.connection("database-a"), ScopeError::Missing);
-    run_central(async {
+    run_central(issuer.grant_central().unwrap(), async {
         assert_scope(databases.current(), ScopeError::Conflict);
         assert_scope(databases.connection("database-a"), ScopeError::Conflict);
     })
     .await?;
 
-    let retained = run_tenant(a, async {
+    let retained = run_tenant(grant(&issuer, &a), async {
         let connection = databases.connection("database-a")?;
         assert_eq!(read(&connection).await?, "record for school A");
         Ok::<_, laravel::Error>(connection)
     })
     .await??;
     assert_scope(read(&retained).await, ScopeError::Missing);
-    run_tenant(b, async {
+    run_tenant(grant(&issuer, &b), async {
         assert_scope(databases.connection("database-a"), ScopeError::Conflict);
         assert_scope(databases.connection("unknown"), ScopeError::Conflict);
         assert_scope(read(&retained).await, ScopeError::Conflict);
@@ -312,7 +334,10 @@ async fn selection_and_retained_reads_require_connection_ownership() -> laravel:
     })
     .await??;
     assert_scope(
-        run_tenant("unmapped".parse()?, async { databases.current() }).await?,
+        run_tenant(grant(&issuer, &"unmapped".parse()?), async {
+            databases.current()
+        })
+        .await?,
         ScopeError::Conflict,
     );
     Ok(())
@@ -321,9 +346,10 @@ async fn selection_and_retained_reads_require_connection_ownership() -> laravel:
 #[tokio::test]
 async fn transactions_require_ownership_at_start_and_after_suspension() -> laravel::Result<()> {
     let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
     let a: TenantId = "school-a".parse()?;
     let b: TenantId = "school-b".parse()?;
-    let retained = run_tenant(a.clone(), async { fixture.databases.current() }).await??;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
     assert_scope(
         retained
             .transaction(async |_| -> laravel::Result<()> {
@@ -332,7 +358,7 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
             .await,
         ScopeError::Missing,
     );
-    run_tenant(b.clone(), async {
+    run_tenant(grant(&issuer, &b), async {
         assert_scope(
             retained
                 .transaction(async |_| -> laravel::Result<()> {
@@ -357,19 +383,22 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
         std::future::pending::<laravel::Result<()>>().await
     }));
     let canceled = run_tenant(
-        a.clone(),
+        grant(&issuer, &a),
         poll_fn(|cx| {
             assert!(suspended.as_mut().poll(cx).is_pending());
             pin!(&mut started).poll(cx).map(|result| result.unwrap())
         }),
     )
     .await?;
-    assert_scope(run_tenant(b, suspended).await?, ScopeError::Conflict);
+    assert_scope(
+        run_tenant(grant(&issuer, &b), suspended).await?,
+        ScopeError::Conflict,
+    );
     assert_eq!(canceled.outcome(), Some(TransactionOutcome::RolledBack));
 
     // A canceled transaction releases its connection, and a failed savepoint
     // rolls back its update while leaving the outer transaction active.
-    run_tenant(a, async {
+    run_tenant(grant(&issuer, &a), async {
         let committed = retained
             .transaction(async |connection| {
                 let root = db::observe_transaction().expect("root transaction must be active");
@@ -397,6 +426,151 @@ async fn transactions_require_ownership_at_start_and_after_suspension() -> larav
             })
             .await?;
         assert_eq!(committed.outcome(), Some(TransactionOutcome::Committed));
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_catalog_and_retained_connection_deny_new_incarnation_and_foreign_issuer()
+-> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
+    let foreign = authority(&["school-a"]);
+    let a: TenantId = "school-a".parse()?;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
+
+    run_tenant(grant(&foreign, &a), async {
+        assert_scope(fixture.databases.current(), ScopeError::Conflict);
+        assert_scope(read(&retained).await, ScopeError::Conflict);
+        assert_scope(
+            retained
+                .update_text("records", 1, "marker", "foreign")
+                .await,
+            ScopeError::Conflict,
+        );
+    })
+    .await?;
+
+    issuer.retire(&a)?;
+    issuer.activate(&a)?;
+    run_tenant(grant(&issuer, &a), async {
+        assert_scope(fixture.databases.current(), ScopeError::Stale);
+        assert_scope(read(&retained).await, ScopeError::Stale);
+        assert_scope(
+            retained.update_text("records", 1, "marker", "stale").await,
+            ScopeError::Stale,
+        );
+    })
+    .await?;
+
+    // Reopen the same owned fixture without reassigning a live file. Neither
+    // denied operation changed it. A fresh scoped handle can use it.
+    let replacement = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(read(&replacement.current()?).await?, "record for school A");
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retiring_an_incarnation_prevents_suspended_transaction_from_resuming()
+-> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
+    let a: TenantId = "school-a".parse()?;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
+    let (entered, mut started) = tokio::sync::oneshot::channel();
+    let mut execution = Box::pin(run_tenant(grant(&issuer, &a), async {
+        retained
+            .transaction(async |connection| {
+                connection
+                    .update_text("records", 1, "marker", "pending")
+                    .await?;
+                let observer = db::observe_transaction().expect("transaction must be active");
+                entered.send(observer).unwrap();
+                std::future::pending::<laravel::Result<()>>().await
+            })
+            .await
+    }));
+    let canceled = poll_fn(|cx| {
+        assert!(execution.as_mut().poll(cx).is_pending());
+        pin!(&mut started).poll(cx).map(|result| result.unwrap())
+    })
+    .await;
+    issuer.retire(&a)?;
+    let result = execution.await;
+    assert!(matches!(result, Err(ScopeError::Stale)));
+    assert_eq!(canceled.outcome(), Some(TransactionOutcome::RolledBack));
+
+    issuer.activate(&a)?;
+    let fresh = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(read(&fresh.current()?).await?, "record for school A");
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoked_successful_callback_cannot_commit() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let issuer = fixture.issuer.clone();
+    let a: TenantId = "school-a".parse()?;
+    let retained = run_tenant(grant(&issuer, &a), async { fixture.databases.current() }).await??;
+    let mut observer = None;
+    let result = run_tenant(grant(&issuer, &a), async {
+        retained
+            .transaction(async |connection| {
+                connection
+                    .update_text("records", 1, "marker", "must roll back")
+                    .await?;
+                observer = db::observe_transaction();
+                issuer.retire(&a)?;
+                Ok(())
+            })
+            .await
+    })
+    .await;
+    match result {
+        Err(ScopeError::Stale) => {}
+        Ok(result) => assert_scope(result, ScopeError::Stale),
+        Err(error) => panic!("unexpected scope error: {error}"),
+    }
+    assert_eq!(
+        observer.expect("transaction was entered").outcome(),
+        Some(TransactionOutcome::RolledBack)
+    );
+
+    issuer.activate(&a)?;
+    let fresh = TenantDatabases::sqlite(
+        &issuer.verifier(),
+        [(
+            a.clone(),
+            "database-a".into(),
+            fixture.directory.path().join("database-a.sqlite"),
+        )],
+    )?;
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(read(&fresh.current()?).await?, "record for school A");
         Ok::<_, laravel::Error>(())
     })
     .await??;

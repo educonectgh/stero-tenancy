@@ -4,7 +4,10 @@ use std::future::Future;
 
 use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
-use crate::{LookupError, TenantId, TenantRegistry, lookup_tenant, run_central, run_tenant};
+use crate::{
+    Authority, BoundRegistry, LookupError, ScopeError, TenantGrant, TenantId, TenantRegistry,
+    lookup_tenant, run_central, run_tenant,
+};
 
 /// Application policy for a caller and the tenant identifier selected by a route.
 pub trait TenantAuthorizer: Send + Sync + 'static {
@@ -24,18 +27,27 @@ pub trait TenantAuthorizer: Send + Sync + 'static {
 /// runs global and built-in route-file group middleware before route middleware.
 /// The tenant scope ends when the downstream middleware returns its response.
 pub struct ResolveTenant<R, A> {
-    registry: R,
+    authority: Authority,
+    registry: BoundRegistry<R>,
     authorizer: A,
 }
 
-impl<R, A> ResolveTenant<R, A> {
-    /// Builds route middleware using the application's central registry and policy.
-    pub fn new(registry: R, authorizer: A) -> Self {
+impl<R: TenantRegistry, A> ResolveTenant<R, A> {
+    /// Trusted bootstrap supplies the issuer, central registry and policy.
+    pub fn new(authority: Authority, registry: R, authorizer: A) -> Self {
         Self {
-            registry,
+            registry: BoundRegistry::new(&authority.verifier(), registry),
+            authority,
             authorizer,
         }
     }
+}
+
+enum Resolution {
+    Denied,
+    Unavailable,
+    Inconsistent,
+    Authorized(TenantGrant),
 }
 
 impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for ResolveTenant<R, A> {
@@ -44,28 +56,60 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
             return Ok(rejection(StatusCode::NOT_FOUND));
         };
 
-        let Ok(resolution) = run_central(async {
-            if !self.authorizer.allows(&request, &candidate).await? {
-                return Ok(Ok(None));
-            }
-            Ok::<_, laravel::Error>(lookup_tenant(&self.registry, &candidate).await)
-        })
-        .await
-        else {
-            return Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR));
+        let verifier = self.authority.verifier();
+        // Pin the incarnation before an async policy/registry lookup. Never
+        // grant a newly activated incarnation on the basis of an old decision.
+        let snapshot = verifier.snapshot_tenant(&candidate);
+        let central = match self.authority.grant_central() {
+            Ok(grant) => grant,
+            Err(_) => return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
         };
+        let resolution = run_central(central, async {
+            if !self.authorizer.allows(&request, &candidate).await? {
+                return Ok(Resolution::Denied);
+            }
 
-        let tenant = match resolution? {
-            Ok(Some(tenant)) => tenant,
-            Ok(None) => return Ok(rejection(StatusCode::NOT_FOUND)),
-            Err(LookupError::Backend(_)) => return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
-            Err(LookupError::MismatchedTenant | LookupError::Scope(_)) => {
+            match lookup_tenant(&self.registry, &candidate).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(Resolution::Denied),
+                Err(LookupError::Backend(_)) => return Ok(Resolution::Unavailable),
+                Err(LookupError::MismatchedTenant) => return Ok(Resolution::Inconsistent),
+                Err(LookupError::Scope(ScopeError::Stale | ScopeError::Unavailable)) => {
+                    return Ok(Resolution::Unavailable);
+                }
+                Err(LookupError::Scope(_)) => return Ok(Resolution::Inconsistent),
+            }
+            // A central rotation also invalidates synchronous continuations.
+            if verifier.require_central().is_err() {
+                return Ok(Resolution::Unavailable);
+            }
+
+            let grant = snapshot.and_then(|owner| self.authority.grant_tenant(owner));
+            Ok::<_, laravel::Error>(match grant {
+                Ok(grant) => Resolution::Authorized(grant),
+                Err(ScopeError::Stale) => Resolution::Denied,
+                Err(ScopeError::Unavailable) => Resolution::Unavailable,
+                Err(_) => Resolution::Inconsistent,
+            })
+        })
+        .await;
+
+        let grant = match resolution {
+            Ok(Ok(Resolution::Authorized(grant))) => grant,
+            Ok(Ok(Resolution::Denied)) => return Ok(rejection(StatusCode::NOT_FOUND)),
+            Ok(Ok(Resolution::Unavailable)) | Err(ScopeError::Stale | ScopeError::Unavailable) => {
+                return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE));
+            }
+            Ok(Ok(Resolution::Inconsistent)) | Err(_) => {
                 return Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR));
             }
+            Ok(Err(error)) => return Err(error),
         };
 
-        match run_tenant(tenant, next.run(request)).await {
+        match run_tenant(grant, next.run(request)).await {
             Ok(response) => Ok(no_store(response)),
+            Err(ScopeError::Stale) => Ok(rejection(StatusCode::NOT_FOUND)),
+            Err(ScopeError::Unavailable) => Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
             Err(_) => Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR)),
         }
     }

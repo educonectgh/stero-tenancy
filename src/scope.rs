@@ -3,28 +3,60 @@ use std::{
     fmt,
     future::{Future, poll_fn},
     pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::Poll,
+    thread::{self, ThreadId},
 };
 
-use crate::TenantId;
+use crate::{
+    AuthorityVerifier, CentralGrant, TenantGrant, TenantId,
+    authority::{Credential, Mode, TenantSnapshot},
+};
 
-#[derive(Clone, PartialEq, Eq)]
-enum Scope {
-    Central,
-    Tenant(TenantId),
+type Scope = Arc<Execution>;
+
+struct Execution {
+    credential: Credential,
+    parent: Option<Scope>,
+    open: AtomicBool,
+}
+
+impl Execution {
+    fn check_fresh(&self) -> Result<(), ScopeError> {
+        if !self.open.load(Ordering::Acquire) {
+            return Err(ScopeError::Stale);
+        }
+        if let Some(parent) = &self.parent {
+            parent.check_fresh()?;
+        }
+        self.credential.check_fresh()
+    }
+}
+
+// A suspended descendant may retain a parent pointer, but cannot revive the
+// parent's authority after completion or cancellation.
+struct CloseScope(Scope);
+
+impl Drop for CloseScope {
+    fn drop(&mut self) {
+        self.0.open.store(false, Ordering::Release);
+    }
 }
 
 tokio::task_local! {
-    static ACTIVE_SCOPE: Scope;
+    static ACTIVE_SCOPE: Option<Scope>;
 }
 
-/// The current execution scope does not satisfy an operation's boundary.
+/// A prospective operation does not satisfy the execution boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeError {
-    /// The operation requires an explicit scope.
     Missing,
-    /// The active scope does not permit the operation or scope transition.
     Conflict,
+    Stale,
+    Unavailable,
 }
 
 impl fmt::Display for ScopeError {
@@ -32,93 +64,176 @@ impl fmt::Display for ScopeError {
         formatter.write_str(match self {
             Self::Missing => "tenancy scope is missing",
             Self::Conflict => "operation conflicts with the active tenancy scope",
+            Self::Stale => "tenancy authority is inactive or stale",
+            Self::Unavailable => "tenancy authority is unavailable",
         })
     }
 }
 
 impl Error for ScopeError {}
 
-/// Requires an explicitly entered central scope.
+fn active() -> Option<Scope> {
+    ACTIVE_SCOPE.try_with(Clone::clone).ok().flatten()
+}
+
+fn current() -> Result<Scope, ScopeError> {
+    let scope = active().ok_or(ScopeError::Missing)?;
+    scope.check_fresh()?;
+    Ok(scope)
+}
+
+/// Require a fresh, explicitly authorized central scope. Resource boundaries
+/// must additionally match their own issuer via a verifier.
 pub fn require_central() -> Result<(), ScopeError> {
-    check_current(|scope| (scope == &Scope::Central).then_some(()))
-}
-
-/// Returns the active tenant's identifier.
-pub fn current_tenant() -> Result<TenantId, ScopeError> {
-    check_current(|scope| match scope {
-        Scope::Tenant(id) => Some(id.clone()),
-        Scope::Central => None,
-    })
-}
-
-/// Requires execution for the given tenant.
-pub fn require_tenant(expected: &TenantId) -> Result<(), ScopeError> {
-    check_current(|scope| match scope {
-        Scope::Tenant(id) if id == expected => Some(()),
-        _ => None,
-    })
-}
-
-/// Runs an authorized operation in central scope. An active tenant scope
-/// rejects central entry before the operation can run.
-pub async fn run_central<F: Future>(operation: F) -> Result<F::Output, ScopeError> {
-    run(Scope::Central, operation).await
-}
-
-/// Runs an authorized operation for a tenant. Entry is allowed from an
-/// unscoped or central operation, or from the same tenant.
-///
-/// The scope follows the operation's future. Independently spawned tasks
-/// start unscoped unless their own future explicitly enters a scope.
-pub async fn run_tenant<F: Future>(id: TenantId, operation: F) -> Result<F::Output, ScopeError> {
-    run(Scope::Tenant(id), operation).await
-}
-
-async fn run<F: Future>(scope: Scope, operation: F) -> Result<F::Output, ScopeError> {
-    run_scoped(scope.clone(), || check_entry(&scope), operation).await
-}
-
-fn check_entry(requested: &Scope) -> Result<(), ScopeError> {
-    match ACTIVE_SCOPE.try_with(|active| active == &Scope::Central || active == requested) {
-        Ok(false) => Err(ScopeError::Conflict),
-        Ok(true) | Err(_) => Ok(()),
+    match &current()?.credential.mode {
+        Mode::Central(_) => Ok(()),
+        _ => Err(ScopeError::Conflict),
     }
 }
 
-fn check_current<T>(check: impl FnOnce(&Scope) -> Option<T>) -> Result<T, ScopeError> {
-    ACTIVE_SCOPE
-        .try_with(check)
-        .map_err(|_| ScopeError::Missing)?
-        .ok_or(ScopeError::Conflict)
+pub(crate) fn require_central_for(verifier: &AuthorityVerifier) -> Result<(), ScopeError> {
+    let scope = current()?;
+    if scope.credential.same_authority(verifier)
+        && matches!(&scope.credential.mode, Mode::Central(_))
+    {
+        Ok(())
+    } else {
+        Err(ScopeError::Conflict)
+    }
 }
 
-pub(crate) async fn within_central<F: Future>(operation: F) -> Result<F::Output, ScopeError> {
-    run_scoped(Scope::Central, require_central, operation).await
+/// Return the fresh active tenant's identifier. This is not an access grant.
+pub fn current_tenant() -> Result<TenantId, ScopeError> {
+    match &current()?.credential.mode {
+        Mode::Tenant(id, _) => Ok(id.clone()),
+        _ => Err(ScopeError::Conflict),
+    }
+}
+
+/// Check identity only for application diagnostics. A protected resource must
+/// also check its bound authority and incarnation, not just the local ID.
+pub fn require_tenant(expected: &TenantId) -> Result<(), ScopeError> {
+    match &current()?.credential.mode {
+        Mode::Tenant(id, _) if id == expected => Ok(()),
+        _ => Err(ScopeError::Conflict),
+    }
+}
+
+/// Consume an independently issued central grant.
+pub async fn run_central<F: Future>(
+    grant: CentralGrant,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    run(grant.0, operation).await
+}
+
+/// Consume an independently issued tenant grant. No identifier alone can enter
+/// scope. Raw spawned tasks start unscoped and must acquire a new grant.
+///
+/// A tenant identifier is not a grant:
+///
+/// ```compile_fail
+/// use rust_tenancy_lab::{TenantId, run_tenant};
+/// let id: TenantId = "school-a".parse().unwrap();
+/// let _ = run_tenant(id, async {});
+/// ```
+pub async fn run_tenant<F: Future>(
+    grant: TenantGrant,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    run(grant.0, operation).await
+}
+
+async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Output, ScopeError> {
+    credential.check_fresh()?;
+    let parent = active();
+    if let Some(parent) = &parent {
+        parent.check_fresh()?;
+        // Central → tenant and same-mode nesting only, within one issuer.
+        if !parent.credential.same_issuer(&credential)
+            || (!matches!(&parent.credential.mode, Mode::Central(_))
+                && parent.credential.mode != credential.mode)
+        {
+            return Err(ScopeError::Conflict);
+        }
+    }
+    let scope = Arc::new(Execution {
+        credential,
+        parent: parent.clone(),
+        open: AtomicBool::new(true),
+    });
+    let _close = CloseScope(scope.clone());
+    run_scoped(scope, parent, operation).await
+}
+
+pub(crate) async fn within_central<F: Future>(
+    verifier: &AuthorityVerifier,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    let scope = current()?;
+    require_central_for(verifier)?;
+    run_scoped(scope.clone(), Some(scope), operation).await
+}
+
+pub(crate) fn require_owner(owner: &TenantSnapshot) -> Result<(), ScopeError> {
+    owner.matches(&current()?.credential)
 }
 
 pub(crate) async fn within_tenant<F: Future>(
-    tenant: &TenantId,
+    owner: &TenantSnapshot,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
-    run_scoped(
-        Scope::Tenant(tenant.clone()),
-        || require_tenant(tenant),
-        operation,
-    )
-    .await
+    let scope = current()?;
+    owner.matches(&scope.credential)?;
+    run_scoped(scope.clone(), Some(scope), operation).await
+}
+
+fn check_parent(expected: Option<&Scope>) -> Result<(), ScopeError> {
+    match (expected, active().as_ref()) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(actual)) if Arc::ptr_eq(expected, actual) => actual.check_fresh(),
+        (Some(_), None) => Err(ScopeError::Missing),
+        _ => Err(ScopeError::Conflict),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum PollContext {
+    TokioTask(tokio::task::Id),
+    OutsideTask(ThreadId),
+}
+
+impl PollContext {
+    fn current() -> Self {
+        match tokio::task::try_id() {
+            Some(id) => Self::TokioTask(id),
+            None => Self::OutsideTask(thread::current().id()),
+        }
+    }
 }
 
 async fn run_scoped<F: Future>(
     scope: Scope,
-    check: impl Fn() -> Result<(), ScopeError>,
+    parent: Option<Scope>,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
-    // Install the scope for polling and cancellation only after entry is allowed.
-    check()?;
-    let mut operation = pin!(ACTIVE_SCOPE.scope(scope, operation));
+    let origin = PollContext::current();
+    let admitted = scope.clone();
+    // Tokio reinstalls this task-local when dropping the owned future. Mask
+    // tenancy during cleanup and expose the admitted scope only during a poll.
+    let mut operation = pin!(ACTIVE_SCOPE.scope(None, async move {
+        let mut operation = pin!(operation);
+        poll_fn(|context| {
+            ACTIVE_SCOPE.sync_scope(Some(admitted.clone()), || operation.as_mut().poll(context))
+        })
+        .await
+    }));
     poll_fn(|context| {
-        // A pending future can be resumed under a different enclosing scope.
-        match check() {
+        if PollContext::current() != origin {
+            return Poll::Ready(Err(ScopeError::Conflict));
+        }
+        // Already submitted native effects cannot be undone by revocation.
+        match check_parent(parent.as_ref()).and_then(|()| scope.check_fresh()) {
             Ok(()) => operation.as_mut().poll(context).map(Ok),
             Err(error) => Poll::Ready(Err(error)),
         }

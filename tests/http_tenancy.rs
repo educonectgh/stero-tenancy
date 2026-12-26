@@ -1,3 +1,7 @@
+mod support;
+
+use support::authority;
+
 use std::sync::{Arc, Mutex};
 
 use laravel::Application;
@@ -61,6 +65,7 @@ impl Middleware for Downstream {
 }
 
 fn application(trace: Trace) -> Application {
+    let issuer = authority(&["school-a", "school-b", "unavailable"]);
     let service_trace = trace.clone();
     Application::configure()
         .replace_env(Env::default())
@@ -74,11 +79,12 @@ fn application(trace: Trace) -> Application {
                 }
             });
         })
-        .with_routing(|routing, _| {
+        .with_routing(move |routing, _| {
             routing.routes(move |router| {
                 router
                     .prefix("/schools")
                     .middleware(ResolveTenant::new(
+                        issuer,
                         Registry(trace.clone()),
                         Policy(trace.clone()),
                     ))
@@ -201,4 +207,45 @@ async fn registry_outage_fails_closed_with_service_unavailable() {
         .await
         .assert_status(503);
     assert_eq!(*trace.lock().unwrap(), ["authorize", "registry"]);
+}
+
+#[tokio::test]
+async fn authorization_for_retired_incarnation_cannot_admit_recreated_tenant() {
+    struct RotatingPolicy(rust_tenancy_lab::Authority);
+
+    impl TenantAuthorizer for RotatingPolicy {
+        async fn allows(&self, _: &Request, id: &TenantId) -> laravel::Result<bool> {
+            require_central()?;
+            self.0.retire(id)?;
+            self.0.activate(id)?;
+            Ok(true)
+        }
+    }
+
+    let issuer = authority(&["school-a"]);
+    let trace = Trace::default();
+    let trace_for_app = trace.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(ResolveTenant::new(
+                        issuer.clone(),
+                        Registry(trace_for_app),
+                        RotatingPolicy(issuer),
+                    ))
+                    .group(|router| {
+                        router.get("/records", || async { "unexpected tenant handler" });
+                    });
+            });
+        })
+        .create();
+
+    app.get("/schools/school-a/records")
+        .await
+        .assert_not_found()
+        .assert_header("cache-control", "no-store");
+    assert_eq!(*trace.lock().unwrap(), ["registry"]);
 }
