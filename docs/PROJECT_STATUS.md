@@ -1,7 +1,7 @@
 # Project status
 
 **Current phase:** package architecture and incremental development  
-**Implementation:** authorized, process-local generation-aware execution, typed model contracts and experimental durable central SQLite registry proposal; central lookup, HTTP resolver and guarded SQLite reads/writes with issuer/incarnation binding
+**Implementation:** authorized, process-local generation-aware execution, typed model contracts and experimental durable central SQLite registry and opt-in durable admission and resource lease proposal; central lookup, HTTP resolver and guarded SQLite reads/writes with issuer/incarnation binding
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -61,6 +61,12 @@ The exact commit-specific CI evidence for this increment is tracked in [PR #8](h
 - [Persistent registry tests](../tests/persistent_registry.rs) cover restart/readback, typed/case/namespace collisions, authorized CRUD and stale revisions, concurrent independent-handle allocation/CAS/generator collisions, metadata rejection, foreign stores/scope, maximum revision and malformed persisted records. Partial TEN-01/03/04/05 and SEC-02 evidence; review committed CI before accepting. The existing application model contract remains available.
 - Durable revision checks fence registry mutation and detect stale observations; they do **not** fence HTTP/grant admission or already admitted external effects. SEC-05/12 distributed authority, durable leases/drain, domain ownership (TEN-07/08), other engines and production migration remain open. Phase 1 exit is not claimed.
 
+## Durable admission and resource fencing (reviewable increment)
+
+- [ADR-004](adr/0004-durable-admission-and-drain.md) proposes atomic revision-checked execution and operation leases on the existing native SQLite registry, schema v2. `DurableAuthority` observes before policy and consumes a single-use grant only after transactional admission. `ResolveDurableTenant` and separate durable SQLite catalogs reject stale or foreign access without falling back to local-only handles.
+- [Focused synthetic tests](../tests/durable_admission.rs) exercise independent issuer/manager handles, rotation during HTTP policy and during an admitted native transaction, new revision drain denial, old-operation rejection, normal release, native-error and canceled-operation quarantine across reopen, retirement, lease-store failure and distinct tenant records. This extends **partial** SEC-05/12, DB-07/21, CTX-02/03 and SEC-02/07 evidence. Review exact PR checks; source/test definitions alone are not executed evidence.
+- Quarantine deliberately remains after uncertain outcomes, with no TTL or public forced release. New revision admissions wait on older outstanding execution or operation leases; older admitted native effects may settle. Same-revision operations can coexist. Stable file mappings and trusted writers remain required; no physical reallocation, production migration, cross-process/network partitions, audited recovery or complete framework/resource fencing is claimed.
+
 ## Pinned research baseline
 
 | Reference | Version / revision |
@@ -84,7 +90,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the stacked execution, typed-identity and durable registry proposals and their CI against the ADRs and SPEC. Next focus on binding durable lifecycle revisions to admission/resource fencing and proving stale denial across independent issuers, then domain ownership; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
+Review the stacked execution, typed-identity, durable registry and admission/fencing proposals and their CI against the ADRs and SPEC. Next focus on durable domain ownership (TEN-07/08) and reviewed recovery semantics; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
 
 ## Open decisions
 

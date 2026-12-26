@@ -2,8 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     io::{Error, ErrorKind},
     path::PathBuf,
+    sync::Arc,
 };
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
@@ -14,7 +16,9 @@ use crate::{
     AuthorityVerifier, ScopeError, TenantId,
     authority::TenantSnapshot,
     current_tenant,
-    scope::{require_owner, within_tenant},
+    durable::DurableExecution,
+    persistent_registry::{RegistryError, RegistryRevision, SqliteRegistry},
+    scope::{current_durable, require_owner, within_tenant},
 };
 
 /// An immutable catalog of tenant connections. The native manager is private so
@@ -24,6 +28,23 @@ pub struct TenantDatabases {
     manager: DatabaseManager,
     names: HashMap<TenantId, String>,
     owners: HashMap<String, TenantSnapshot>,
+    fences: HashMap<String, ResourceFence>,
+}
+
+#[derive(Clone)]
+struct ResourceFence {
+    registry: Arc<SqliteRegistry>,
+    revision: RegistryRevision,
+}
+
+fn match_durable(fence: Option<&ResourceFence>) -> laravel::Result<Option<Arc<DurableExecution>>> {
+    match (fence, current_durable()?) {
+        (None, None) => Ok(None),
+        (Some(fence), Some(context)) if context.matches(&fence.registry, &fence.revision) => {
+            Ok(Some(context))
+        }
+        _ => Err(ScopeError::Conflict.into()),
+    }
 }
 
 impl TenantDatabases {
@@ -49,6 +70,57 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
         Self::open_sqlite(authority, databases, false)
+    }
+
+    /// Register a read-only durable catalog from trusted central scope.
+    /// Each stable file belongs to exactly one tenant across application instances.
+    pub async fn sqlite_durable(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_durable_sqlite(registry, databases, true).await
+    }
+
+    /// Register a writable durable catalog. Old catalog revisions cannot
+    /// authorize operations in new executions. Rebuild after rotation.
+    pub async fn sqlite_durable_writable(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_durable_sqlite(registry, databases, false).await
+    }
+
+    async fn open_durable_sqlite(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+        read_only: bool,
+    ) -> laravel::Result<Self> {
+        registry.verifier().require_central()?;
+        let databases: Vec<_> = databases.into_iter().collect();
+        let mut fences = HashMap::new();
+        for (tenant, name, path) in &databases {
+            if registry.is_registry_file(path)? {
+                return Err(ScopeError::Conflict.into());
+            }
+            let record = registry
+                .get(tenant)
+                .await?
+                .ok_or(RegistryError::StaleRevision)?;
+            if !record.is_active() {
+                return Err(RegistryError::StaleRevision.into());
+            }
+            fences.insert(
+                name.clone(),
+                ResourceFence {
+                    registry: registry.clone(),
+                    revision: record.revision().clone(),
+                },
+            );
+        }
+        registry.verifier().require_central()?;
+        let mut catalog = Self::open_sqlite(registry.verifier(), databases, read_only)?;
+        catalog.fences = fences;
+        Ok(catalog)
     }
 
     fn open_sqlite(
@@ -85,6 +157,7 @@ impl TenantDatabases {
             manager: DatabaseManager::new(&config, "."),
             names,
             owners,
+            fences: HashMap::new(),
         })
     }
 
@@ -102,9 +175,12 @@ impl TenantDatabases {
         current_tenant()?;
         let owner = self.owners.get(name).ok_or(ScopeError::Conflict)?;
         require_owner(owner)?;
+        let fence = self.fences.get(name);
+        match_durable(fence)?;
         Ok(TenantConnection {
             owner: owner.clone(),
             connection: self.manager.connection(name)?,
+            fence: fence.cloned(),
         })
     }
 }
@@ -114,20 +190,40 @@ impl TenantDatabases {
 pub struct TenantConnection {
     owner: TenantSnapshot,
     connection: Connection,
+    fence: Option<ResourceFence>,
 }
 
 impl TenantConnection {
+    async fn protected<T, F: Future<Output = laravel::Result<T>>>(
+        &self,
+        operation: F,
+    ) -> laravel::Result<T> {
+        within_tenant(&self.owner, async {
+            if let Some(context) = match_durable(self.fence.as_ref())? {
+                let lease = context.acquire_operation(&self.owner).await?;
+                // Only a positively acknowledged native result is released.
+                // On cancellation/error, preserve the durable quarantine.
+                let value = operation.await?;
+                context.finish_operation(&self.owner, lease).await?;
+                Ok(value)
+            } else {
+                operation.await
+            }
+        })
+        .await?
+    }
+
     /// Read and decode a row by its integer `id` using Laravel's query builder.
     /// The table name is supplied by application code.
     pub async fn find<T: FromRow>(&self, table: &str, id: i64) -> laravel::Result<Option<T>> {
-        within_tenant(&self.owner, async {
+        self.protected(async {
             self.connection
                 .table(table)
                 .filter(col("id").eq(id))
                 .first::<T>()
                 .await
         })
-        .await?
+        .await
     }
 
     /// Set one text column on rows matching an integer `id` and return the row count.
@@ -162,7 +258,8 @@ impl TenantConnection {
     /// Revocation stops subsequent polling/admissions, but cannot undo an
     /// already-dispatched native root commit. An error or cancellation around
     /// finalization is not proof that no write occurred. Do not retry blindly
-    /// or reassign a live database; drain/reconciliation remain future work.
+    /// or reassign a live database. Durable catalogs retain an operation lease
+    /// until acknowledged completion; audited recovery remains future work.
     pub async fn transaction<T, F>(&self, operation: F) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&Self) -> laravel::Result<T>,
@@ -175,6 +272,6 @@ impl TenantConnection {
             require_owner(&self.owner)?;
             Ok(value)
         }));
-        within_tenant(&self.owner, transaction).await?
+        self.protected(transaction).await
     }
 }

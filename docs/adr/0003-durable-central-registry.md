@@ -17,6 +17,8 @@ Provide an optional, dedicated SQLite central registry as a concrete implementat
 
 Native commit dispatch may complete even if a caller is canceled or local authority rotates; errors after dispatch do not prove a mutation never occurred. Reconcile the record/revision before retrying uncertain results; creation/rotation cannot be used as production lifecycle authority yet. Read/list currently take a native transaction; listing is unpaginated and SQLite writer serialization limits scale. No production migrations or live resource reassignment are authorized.
 
+**Follow-up — [ADR-004](0004-durable-admission-and-drain.md):** schema v2 replaces v1 for this lab (v1 files fail closed; no migration). The distinct durable authority, HTTP resolver and fenced resource catalogs now bind admission to leases; ordinary local grants remain independent. Recovery and production resource ownership remain unresolved.
+
 ## Alternatives and evidence
 
 Keeping only in-memory IDs cannot satisfy restart durability. A mandatory single model/ID column would violate extensibility and can confuse typed identities. A separate ORM or naive upsert would add dependency and overwrite risks. Use this reference adapter while keeping application's native model-source boundary.

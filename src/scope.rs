@@ -14,6 +14,7 @@ use std::{
 use crate::{
     AuthorityVerifier, CentralGrant, TenantGrant, TenantId,
     authority::{Credential, Mode, TenantSnapshot},
+    durable::DurableExecution,
 };
 
 type Scope = Arc<Execution>;
@@ -22,6 +23,7 @@ struct Execution {
     credential: Credential,
     parent: Option<Scope>,
     open: AtomicBool,
+    durable: Option<Arc<DurableExecution>>,
 }
 
 impl Execution {
@@ -161,6 +163,7 @@ async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Outpu
         credential,
         parent: parent.clone(),
         open: AtomicBool::new(true),
+        durable: parent.as_ref().and_then(|scope| scope.durable.clone()),
     });
     let _close = CloseScope(scope.clone());
     run_scoped(scope, parent, operation).await
@@ -186,6 +189,31 @@ pub(crate) async fn within_tenant<F: Future>(
     let scope = current()?;
     owner.matches(&scope.credential)?;
     run_scoped(scope.clone(), Some(scope), operation).await
+}
+
+/// Return the active durable authority only through the owning lexical scope.
+pub(crate) fn current_durable() -> Result<Option<Arc<DurableExecution>>, ScopeError> {
+    Ok(current()?.durable.clone())
+}
+
+/// Install the durable execution context in a child scope. The closed flag and
+/// exact parent check prevent retained descendants from reviving admission.
+pub(crate) async fn with_durable_scope<F: Future>(
+    context: Arc<DurableExecution>,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    let parent = current()?;
+    if parent.durable.is_some() || !matches!(&parent.credential.mode, Mode::Tenant(_, _)) {
+        return Err(ScopeError::Conflict);
+    }
+    let scope = Arc::new(Execution {
+        credential: parent.credential.clone(),
+        parent: Some(parent.clone()),
+        open: AtomicBool::new(true),
+        durable: Some(context),
+    });
+    let _close = CloseScope(scope.clone());
+    run_scoped(scope, Some(parent), operation).await
 }
 
 fn check_parent(expected: Option<&Scope>) -> Result<(), ScopeError> {
@@ -219,10 +247,12 @@ async fn run_scoped<F: Future>(
 ) -> Result<F::Output, ScopeError> {
     let origin = PollContext::current();
     let admitted = scope.clone();
+    // Keep nested durable and native transaction futures out of the wrapper's
+    // inline state so their stack footprint does not compound across scopes.
+    let mut operation = Box::pin(operation);
     // Tokio reinstalls this task-local when dropping the owned future. Mask
     // tenancy during cleanup and expose the admitted scope only during a poll.
     let mut operation = pin!(ACTIVE_SCOPE.scope(None, async move {
-        let mut operation = pin!(operation);
         poll_fn(|context| {
             ACTIVE_SCOPE.sync_scope(Some(admitted.clone()), || operation.as_mut().poll(context))
         })

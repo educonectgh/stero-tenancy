@@ -6,12 +6,16 @@ use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
-    TenantRegistry, lookup_tenant, run_central, run_tenant,
+    TenantRegistry,
+    durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
+    lookup_tenant,
+    persistent_registry::RegistryError,
+    run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
 pub trait TenantAuthorizer: Send + Sync + 'static {
-    /// Checks the caller in central scope before registry lookup. Return `Ok(false)`
+    /// Checks the caller in central scope before admission. Return `Ok(false)`
     /// when the caller is unauthenticated or lacks access to the requested tenant.
     fn allows(
         &self,
@@ -127,6 +131,94 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
             Err(_) => Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR)),
         }
     }
+}
+
+/// Opt-in resolver for durable SQLite admission. Observes the revision before
+/// policy and consumes it only after policy permits the request. Denied
+/// callers receive the same response even if the observation failed.
+pub struct ResolveDurableTenant<A> {
+    authority: DurableAuthority,
+    authorizer: A,
+    key_parser: Box<KeyParser>,
+}
+
+impl<A> ResolveDurableTenant<A> {
+    pub fn new(authority: DurableAuthority, authorizer: A) -> Self {
+        Self {
+            authority,
+            authorizer,
+            key_parser: Box::new(str::parse),
+        }
+    }
+
+    pub fn with_key_parser(
+        mut self,
+        parser: impl Fn(&str) -> Result<TenantId, InvalidTenantId> + Send + Sync + 'static,
+    ) -> Self {
+        self.key_parser = Box::new(parser);
+        self
+    }
+}
+
+enum DurableResolution {
+    Denied,
+    Failed(laravel::Error),
+    Authorized(Box<DurableTenantGrant>),
+}
+
+impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let Some(id) = tenant_parameter(&request, &*self.key_parser) else {
+            return Ok(rejection(StatusCode::NOT_FOUND));
+        };
+        let central = match self.authority.grant_central() {
+            Ok(grant) => grant,
+            Err(_) => return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
+        };
+        let resolution = run_central(central, async {
+            let observation = self.authority.observe(&id).await;
+            if !self.authorizer.allows(&request, &id).await? {
+                return Ok(DurableResolution::Denied);
+            }
+            Ok::<_, laravel::Error>(
+                match observation
+                    .and_then(|candidate| self.authority.authorize(candidate).map_err(Into::into))
+                {
+                    Ok(grant) => DurableResolution::Authorized(Box::new(grant)),
+                    Err(error) => DurableResolution::Failed(error),
+                },
+            )
+        })
+        .await;
+
+        let grant = match resolution {
+            Ok(Ok(DurableResolution::Authorized(grant))) => *grant,
+            Ok(Ok(DurableResolution::Denied)) => return Ok(rejection(StatusCode::NOT_FOUND)),
+            Ok(Ok(DurableResolution::Failed(error))) => return Ok(durable_rejection(&error)),
+            Ok(Err(error)) => return Err(error),
+            Err(ScopeError::Stale | ScopeError::Unavailable) => {
+                return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE));
+            }
+            Err(_) => return Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR)),
+        };
+        match run_durable_tenant(grant, async { Ok(next.run(request).await) }).await {
+            Ok(response) => Ok(no_store(response)),
+            Err(error) => Ok(durable_rejection(&error)),
+        }
+    }
+}
+
+fn durable_rejection(error: &laravel::Error) -> Response {
+    let status = match error.downcast_ref::<ScopeError>() {
+        Some(ScopeError::Stale) => StatusCode::NOT_FOUND,
+        Some(ScopeError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
+        Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        None if error.downcast_ref::<RegistryError>() == Some(&RegistryError::StaleRevision) => {
+            StatusCode::NOT_FOUND
+        }
+        None => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    rejection(status)
 }
 
 fn tenant_parameter(request: &Request, parser: &KeyParser) -> Option<TenantId> {

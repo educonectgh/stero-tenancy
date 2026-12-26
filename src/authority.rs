@@ -219,6 +219,10 @@ impl TenantSnapshot {
         crate::scope::require_owner(self)
     }
 
+    pub(crate) fn issued_by(&self, authority: &AuthorityVerifier) -> bool {
+        self.0.same_authority(authority)
+    }
+
     pub(crate) fn matches(&self, credential: &Credential) -> Result<(), ScopeError> {
         if !self.0.same_issuer(credential) {
             return Err(ScopeError::Conflict);

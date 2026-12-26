@@ -25,6 +25,8 @@ No new runtime, ORM or dependency is introduced. Direct Tokio test features docu
 
 **Follow-up — [ADR-003](0003-durable-central-registry.md):** The optional SQLite registry adds durable record revisions and point-in-time verification. The local authority remains independent; registry rotation/retirement does not invalidate previously issued local grants. Do not equate the two counters or use a successful registry lookup as a durable admission fence.
 
+**Follow-up — [ADR-004](0004-durable-admission-and-drain.md):** the new opt-in durable execution/resource path records leases transactionally and denies new stale admissions against shared SQLite revision state; the original local-only API remains as described above. Drain is conservative and unresolved leases cannot be forced released. Production reconciliation and non-SQLite boundaries remain open.
+
 ## Alternatives retained
 
 Reject mutable global or Laravel shared-context authority. Explicit authority arguments at sensitive boundaries complement future-local convenience. Keep secure denial instead of copying upstream central-callback exception behavior. Full authorized multi-tenant/central nesting, actor/action grants and joined child propagation require their own tests and decision.
