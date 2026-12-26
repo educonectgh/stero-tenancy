@@ -456,3 +456,65 @@ async fn typed_route_resolves_native_model_without_admitting_text_aliases() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
 }
+
+#[tokio::test]
+async fn custom_domain_record_requires_exact_owner_namespace_and_current_revision()
+-> laravel::Result<()> {
+    use rust_tenancy_lab::{
+        durable::{DurableAuthority, run_durable_tenant},
+        persistent_registry::{SqliteRegistry, TenantMetadata},
+    };
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let namespace: TenantNamespace = "education".parse()?;
+    let school = School {
+        registration: SchoolKey("A-007".into()),
+    };
+    let id = tenant_model_id(&school, Some(&namespace))?;
+    issuer.activate(&id)?;
+    let mut domain = SchoolDomain {
+        hostname: "School.Test".into(),
+        school_registration: SchoolKey("A-007".into()),
+    };
+    let (old, fresh) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(
+                &issuer.verifier(),
+                directory.path().join("registry.sqlite"),
+            )
+            .await?,
+        );
+        let policy = DurableAuthority::new(issuer.clone(), registry.clone())?;
+        let first = registry.create(&id, &TenantMetadata::default()).await?;
+        let owner = registry
+            .replace_domains(first.revision(), &[domain.domain()])
+            .await?;
+        assert!(policy.observe_record(&first).await.is_err());
+        assert!(policy.observe_domain_model(&domain, None).await.is_err());
+        let from_domain = policy
+            .observe_domain_model(&domain, Some(&namespace))
+            .await?;
+        assert_eq!(from_domain.revision(), owner.revision());
+        let old = policy.authorize(from_domain)?;
+        domain.school_registration = SchoolKey("B-009".into());
+        assert!(
+            policy
+                .observe_domain_model(&domain, Some(&namespace))
+                .await
+                .is_err()
+        );
+        let next = registry.rotate(owner.revision()).await?;
+        assert!(policy.observe_record(&owner).await.is_err());
+        let fresh = policy.authorize(policy.observe_record(&next).await?)?;
+        Ok::<_, laravel::Error>((old, fresh))
+    })
+    .await??;
+    assert!(run_durable_tenant(old, async { Ok(()) }).await.is_err());
+    run_durable_tenant(fresh, async {
+        assert_eq!(current_tenant()?, id);
+        Ok(())
+    })
+    .await?;
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    Ok(())
+}

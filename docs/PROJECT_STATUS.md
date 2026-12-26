@@ -1,7 +1,6 @@
 # Project status
 
-**Current phase:** package architecture and incremental development  
-**Implementation:** authorized, process-local generation-aware execution, typed model contracts and experimental durable central SQLite registry and opt-in durable admission and resource lease proposal; central lookup, HTTP resolver and guarded SQLite reads/writes with issuer/incarnation binding
+**Phase 1 — foundation, pending owner acceptance.** The [evidence index](PHASE_1.md) covers all fourteen functional rows and applicable security checks. The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -94,7 +93,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the stacked execution, typed-identity, durable registry and admission/fencing proposals and their CI against the ADRs and SPEC. Next review domain ownership, lifecycle notifications and recovery semantics; do not expand resource strategies before Phase 1 acceptance and unresolved security gates are reviewed.
+Review the Phase 1 evidence, ADRs and final locked CI on the exact revisions to be merged. Record owner acceptance before starting Phase 2 provider, lifecycle integration and request identification. Recheck the combined branch after any merge conflict or change to the tested tree.
 
 ## Open decisions
 

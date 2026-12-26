@@ -536,3 +536,40 @@ async fn unavailable_lease_store_never_falls_back_to_local_admission() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert!(f.first.issuer.verifier().snapshot_tenant(a).is_ok());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_durable_reads_check_markers_and_drain_both_owners() {
+    let f = Fixture::new().await;
+    let catalog = f.first.catalog(&f.mappings).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    let gate = Arc::new(tokio::sync::Barrier::new(1000));
+    for index in 0..1000 {
+        let tenant = f.ids[index % 2].clone();
+        let expected = ["A", "B"][index % 2];
+        let grant = f.first.grant(&tenant).await;
+        let catalog = catalog.clone();
+        let gate = gate.clone();
+        tasks.spawn(async move {
+            gate.wait().await;
+            run_durable_tenant(grant, async {
+                assert_eq!(current_tenant()?, tenant);
+                let connection = catalog.current()?;
+                tokio::task::yield_now().await;
+                assert_eq!(read(&connection).await?, expected);
+                assert_eq!(current_tenant()?, tenant);
+                Ok(())
+            })
+            .await
+        });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while let Some(task) = tasks.join_next().await {
+            task.unwrap().unwrap();
+        }
+    })
+    .await
+    .expect("durable requests must drain");
+    for id in &f.ids {
+        assert!(f.second.drain(id).await.is_drained());
+    }
+}

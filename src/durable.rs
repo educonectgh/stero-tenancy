@@ -54,6 +54,39 @@ impl DurableAuthority {
         })
     }
 
+    /// Revalidate the precise store and revision from an earlier lookup.
+    /// Never silently refresh a policy decision onto a different revision.
+    pub async fn observe_record(
+        &self,
+        record: &crate::persistent_registry::RegistryRecord,
+    ) -> laravel::Result<DurableCandidate> {
+        let candidate = self.observe(record.tenant_id()).await?;
+        if candidate.revision() != record.revision() {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        Ok(candidate)
+    }
+
+    /// Check the configured key mapping against durable domain ownership.
+    /// Application policy must still authorize the returned observation.
+    pub async fn observe_domain_model<D: crate::TenantDomain + ?Sized>(
+        &self,
+        model: &D,
+        namespace: Option<&crate::TenantNamespace>,
+    ) -> laravel::Result<DurableCandidate> {
+        self.registry.verifier().require_central()?;
+        let id = crate::tenant_domain_id(model, namespace)?;
+        let record = self
+            .registry
+            .resolve_domain(model.domain())
+            .await?
+            .ok_or(RegistryError::InvalidDomain)?;
+        if record.tenant_id() != &id {
+            return Err(RegistryError::DomainConflict.into());
+        }
+        self.observe_record(&record).await
+    }
+
     /// Trusted policy has authorized the observed identity and revision in
     /// central scope. Never authorize an observation on the basis of ID alone.
     /// Consumption independently validates the durable revision atomically.

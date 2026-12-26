@@ -320,3 +320,107 @@ async fn spawned_tasks_start_unscoped_and_can_enter_an_explicit_scope() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn reentry_timeout_and_panic_restore_the_exact_enclosing_authority() {
+    use std::{
+        future::{Future, poll_fn},
+        panic::{AssertUnwindSafe, catch_unwind},
+        task::Poll,
+        time::Duration,
+    };
+    let issuer = authority(&["a", "b"]);
+    let a = tenant("a");
+    let b = tenant("b");
+    run_central(issuer.grant_central().unwrap(), async {
+        run_tenant(grant(&issuer, &a), async {
+            let owner = issuer.verifier().snapshot_tenant(&a).unwrap();
+            assert_eq!(
+                run_tenant(grant(&issuer, &a), async { current_tenant() })
+                    .await
+                    .unwrap(),
+                Ok(a.clone())
+            );
+            assert_eq!(
+                run_tenant(grant(&issuer, &b), async { panic!("must not enter B") }).await,
+                Err(ScopeError::Conflict)
+            );
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(5),
+                    run_tenant(grant(&issuer, &a), pending::<()>())
+                )
+                .await
+                .is_err()
+            );
+            owner.require_current().unwrap();
+            let mut nested = Box::pin(run_tenant(grant(&issuer, &a), async {
+                tokio::task::yield_now().await;
+                panic!("synthetic unwind");
+            }));
+            poll_fn(
+                |cx| match catch_unwind(AssertUnwindSafe(|| nested.as_mut().poll(cx))) {
+                    Err(_) => Poll::Ready(()),
+                    Ok(Poll::Pending) => Poll::Pending,
+                    Ok(Poll::Ready(_)) => panic!("expected unwind"),
+                },
+            )
+            .await;
+            drop(nested);
+            owner.require_current().unwrap();
+            assert_eq!(current_tenant(), Ok(a.clone()));
+        })
+        .await
+        .unwrap();
+        issuer.verifier().require_central().unwrap();
+        run_tenant(grant(&issuer, &b), async { require_tenant(&b).unwrap() })
+            .await
+            .unwrap();
+        issuer.verifier().require_central().unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+}
+
+#[tokio::test]
+async fn laravel_sibling_memos_and_trace_tags_are_bound_to_their_own_identity() {
+    use laravel::{Application, config::Env};
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .create();
+    let issuer = authority(&["a", "b"]);
+    let barrier = tokio::sync::Barrier::new(2);
+    app.scope(async || {
+        let branch = async |id: TenantId| {
+            run_tenant(grant(&issuer, &id), async {
+                let marker = current_tenant().unwrap().canonical_bytes();
+                let trace = issuer.audit_tag(&current_tenant().unwrap());
+                barrier.wait().await;
+                let memo = laravel::once_for(marker, |key| async move { key }).await;
+                tokio::task::yield_now().await;
+                assert_eq!(memo, id.canonical_bytes());
+                assert_eq!(trace, issuer.audit_tag(&id));
+                assert_eq!(
+                    laravel::task::spawn(async { current_tenant() })
+                        .await
+                        .unwrap(),
+                    Err(ScopeError::Missing)
+                );
+                assert_eq!(
+                    tokio::task::spawn_blocking(current_tenant).await.unwrap(),
+                    Err(ScopeError::Missing)
+                );
+                assert_eq!(current_tenant().unwrap(), id);
+                (trace, memo)
+            })
+            .await
+            .unwrap()
+        };
+        let (a, b) = tokio::join!(branch(tenant("a")), branch(tenant("b")));
+        assert_ne!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+        assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    })
+    .await;
+}

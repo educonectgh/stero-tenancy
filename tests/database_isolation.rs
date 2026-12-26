@@ -681,3 +681,102 @@ async fn updates_join_the_outer_transaction_and_leave_one_committed_effect() -> 
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_thousand_interleaved_sqlite_effects_stay_with_the_owner() -> laravel::Result<()> {
+    const N: usize = 1000;
+    let fixture = Fixture::new().await?;
+    let seed = DatabaseManager::new(&Database::default(), fixture.directory.path());
+    for (name, marker) in [
+        ("database-a", "record for school A"),
+        ("database-b", "record for school B"),
+    ] {
+        let path = fixture.directory.path().join(format!("{name}.sqlite"));
+        seed.add_connection(
+            name,
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+        );
+        let db = seed.connection(name)?;
+        db.query(
+            "WITH RECURSIVE seq(id) AS (VALUES(2) UNION ALL SELECT id+1 FROM seq WHERE id < 500)
+                  INSERT INTO records SELECT id, ? FROM seq",
+        )
+        .bind(marker)
+        .statement()
+        .await?;
+        db.close().await;
+    }
+    let barrier = Arc::new(tokio::sync::Barrier::new(N));
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..N {
+        let (id, marker) = if i % 2 == 0 {
+            ("school-a", "record for school A")
+        } else {
+            ("school-b", "record for school B")
+        };
+        let tenant: TenantId = id.parse()?;
+        let grant = grant(&fixture.issuer, &tenant);
+        let catalog = fixture.databases.clone();
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            run_tenant(grant, async {
+                let connection = catalog.current()?;
+                let row = (i / 2 + 1) as i64;
+                barrier.wait().await;
+                assert_eq!(
+                    connection
+                        .find::<Record>("records", row)
+                        .await?
+                        .unwrap()
+                        .marker,
+                    marker
+                );
+                tokio::task::yield_now().await;
+                let expected = format!("{id}-{row}");
+                assert_eq!(
+                    connection
+                        .update_text("records", row, "marker", &expected)
+                        .await?,
+                    1
+                );
+                assert_eq!(
+                    connection
+                        .find::<Record>("records", row)
+                        .await?
+                        .unwrap()
+                        .marker,
+                    expected
+                );
+                assert_eq!(rust_tenancy_lab::current_tenant()?, tenant);
+                Ok::<_, laravel::Error>(())
+            })
+            .await?
+        });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while let Some(task) = tasks.join_next().await {
+            task??;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    // Inspect both physical files independently of the catalog under test.
+    for (name, prefix) in [("database-a", "school-a-"), ("database-b", "school-b-")] {
+        let path = fixture.directory.path().join(format!("{name}.sqlite"));
+        let verify = DatabaseManager::new(&Database::default(), fixture.directory.path());
+        verify.add_connection(
+            name,
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+        );
+        assert_eq!(
+            verify
+                .connection(name)?
+                .query("SELECT COUNT(*) FROM records WHERE marker = (? || id)")
+                .bind(prefix)
+                .scalar::<i64>()
+                .await?,
+            Some(500)
+        );
+    }
+    Ok(())
+}
