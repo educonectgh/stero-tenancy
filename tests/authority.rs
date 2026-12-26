@@ -116,19 +116,19 @@ async fn rotation_during_a_suspended_scope_denies_further_work() {
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
 }
 
+struct DropCheck<'a> {
+    result: &'a Cell<Option<Result<(), ScopeError>>>,
+    owner: &'a rust_tenancy_lab::TenantSnapshot,
+}
+
+impl Drop for DropCheck<'_> {
+    fn drop(&mut self) {
+        self.result.set(Some(self.owner.require_current()));
+    }
+}
+
 #[tokio::test]
 async fn fresh_same_tenant_scope_cannot_resume_a_child_of_a_closed_scope() {
-    struct DropCheck<'a> {
-        result: &'a Cell<Option<Result<(), ScopeError>>>,
-        owner: &'a rust_tenancy_lab::TenantSnapshot,
-    }
-
-    impl Drop for DropCheck<'_> {
-        fn drop(&mut self) {
-            self.result.set(Some(self.owner.require_current()));
-        }
-    }
-
     let issuer = authority(&["a"]);
     let a = tenant("a");
     let dropped = Cell::new(None);
@@ -156,8 +156,70 @@ async fn fresh_same_tenant_scope_cannot_resume_a_child_of_a_closed_scope() {
         run_tenant(grant(&issuer, &a), child).await,
         Ok(Err(ScopeError::Conflict))
     );
-    assert_eq!(dropped.take(), Some(Err(ScopeError::Stale)));
+    assert_eq!(dropped.take(), Some(Err(ScopeError::Missing)));
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
+}
+
+#[tokio::test]
+async fn wrong_parent_resume_and_cancellation_drop_without_tenancy_authority() {
+    let issuer = authority(&["a", "b"]);
+    let a = tenant("a");
+    let b = tenant("b");
+    let owner = issuer.verifier().snapshot_tenant(&a).unwrap();
+
+    for resume in [true, false] {
+        let dropped = Cell::new(None);
+        let mut execution = Box::pin(run_tenant(grant(&issuer, &a), async {
+            owner.require_current().unwrap();
+            let _check = DropCheck {
+                result: &dropped,
+                owner: &owner,
+            };
+            pending::<()>().await;
+        }));
+        tokio::select! {
+            biased;
+            _ = execution.as_mut() => panic!("execution should suspend"),
+            _ = ready(()) => {}
+        }
+
+        run_tenant(grant(&issuer, &b), async {
+            if resume {
+                assert_eq!(execution.await, Err(ScopeError::Conflict));
+            } else {
+                drop(execution);
+            }
+            assert_eq!(dropped.get(), Some(Err(ScopeError::Missing)));
+            assert_eq!(current_tenant(), Ok(b.clone()));
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn suspended_root_cannot_resume_in_a_different_tokio_task() {
+    let issuer = authority(&["a"]);
+    let a = tenant("a");
+    let mut execution = Box::pin(run_tenant(grant(&issuer, &a), async {
+        tokio::task::yield_now().await;
+        current_tenant()
+    }));
+    tokio::select! {
+        biased;
+        _ = execution.as_mut() => panic!("execution should suspend"),
+        _ = ready(()) => {}
+    }
+
+    assert_eq!(
+        tokio::spawn(async move {
+            assert_eq!(current_tenant(), Err(ScopeError::Missing));
+            execution.await
+        })
+        .await
+        .unwrap(),
+        Err(ScopeError::Conflict)
+    );
 }
 
 #[tokio::test]

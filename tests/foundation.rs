@@ -88,9 +88,12 @@ impl TenantRegistry for Registry {
 
         impl Drop for CheckCentralOnDrop {
             fn drop(&mut self) {
-                // Cleanup runs in the lexical central scope, but once the
-                // enclosing execution has closed it cannot grant new access.
-                assert!(matches!(require_central(), Ok(()) | Err(ScopeError::Stale)));
+                // Normal completion runs inside the admitted poll. Dropping
+                // a suspended lookup runs without tenancy authority.
+                assert!(matches!(
+                    require_central(),
+                    Ok(()) | Err(ScopeError::Missing)
+                ));
             }
         }
 
@@ -217,7 +220,7 @@ async fn nesting_restores_the_enclosing_scope_after_success_and_error() {
 }
 
 #[tokio::test]
-async fn cancellation_drops_the_operation_in_scope_and_restores_the_parent() {
+async fn cancellation_masks_tenancy_during_drop_and_restores_the_parent() {
     let issuer = authority(&["a", "b"]);
     struct RecordDrop<'a>(&'a Cell<Option<Result<TenantId, ScopeError>>>);
 
@@ -238,7 +241,7 @@ async fn cancellation_drops_the_operation_in_scope_and_restores_the_parent() {
             }) => unreachable!(),
             _ = ready(()) => {},
         }
-        assert_eq!(dropped_in.take(), Some(Ok(a)));
+        assert_eq!(dropped_in.take(), Some(Err(ScopeError::Missing)));
         require_central().unwrap();
     })
     .await
