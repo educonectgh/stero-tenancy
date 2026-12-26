@@ -240,12 +240,24 @@ impl TenantConnection {
         value: &str,
     ) -> laravel::Result<u64> {
         self.transaction(async |connection| {
-            connection
+            let affected = connection
                 .connection
                 .table(table)
                 .filter(col("id").eq(id))
                 .update(Values::new().set(column, value))
-                .await
+                .await?;
+            // SQLite's driver reports total_changes including trigger writes.
+            // Read the direct update count on this same pinned transaction.
+            if affected == 0 {
+                return Ok(0);
+            }
+            let count = connection
+                .connection
+                .query("SELECT changes()")
+                .scalar::<i64>()
+                .await?
+                .ok_or(ScopeError::Unavailable)?;
+            Ok(u64::try_from(count)?)
         })
         .await
     }

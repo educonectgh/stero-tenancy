@@ -32,7 +32,7 @@ async fn example() -> Result<(), rust_tenancy_lab::ScopeError> {
 - Each poll rechecks the exact enclosing scope and current generation. Same-tenant and central-to-tenant nesting work; other transitions deny for now. Raw spawned tasks have no grant. An independently issued grant must be explicitly consumed for new work.
 - `retire` invalidates the old incarnation; `activate` creates a new generation. `rotate_tenant` invalidates all grants and resource snapshots for that tenant, and `rotate_central` invalidates old central grants. This process-local implementation does not persist grants, implement individual actor revocation or coordinate nodes. Do not reassign or destroy live resources on the basis of rotation alone.
 
-Executor scoping uses Tokio. The HTTP adapter uses Laravel Rust 0.4.0's public middleware and routing APIs.
+Executor scoping uses Tokio. The HTTP adapter uses Laravel Rust 0.6.0's public middleware and routing APIs.
 
 ## Typed identity and model contracts
 
