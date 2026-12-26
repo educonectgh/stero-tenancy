@@ -118,10 +118,16 @@ impl SqliteRegistry {
         expected: &RegistryRevision,
         review: Reconciliation,
     ) -> laravel::Result<u64> {
-        let record=tx.query(
-            "SELECT identity, revision, active, metadata FROM tenancy_registry WHERE identity = ?",
-        ).bind(expected.tenant_id().canonical_bytes()).select_one_as::<StoredRecord>().await?
-            .ok_or(RegistryError::StaleRevision)?.validate(&self.registry_id)?;
+        let record = tx
+            .query(
+                "SELECT identity, revision, active, metadata
+             FROM tenancy_registry WHERE identity = ?",
+            )
+            .bind(expected.tenant_id().canonical_bytes())
+            .select_one_as::<StoredRecord>()
+            .await?
+            .ok_or(RegistryError::StaleRevision)?
+            .validate(&self.registry_id)?;
         if record.revision() != expected {
             return Err(RegistryError::StaleRevision.into());
         }

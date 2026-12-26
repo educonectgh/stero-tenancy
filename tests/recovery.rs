@@ -182,10 +182,20 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
                 .is_err()
         );
         assert!(registry.drain_status(&id).await?.is_drained());
-        let manager=DatabaseManager::new(&Database::default(),dir.path());
-        manager.add_connection("journal",ConnectionConfig::sqlite(SqliteOptions::new().filename(&path)));
-        let journal=manager.connection("journal")?;
-        assert_eq!(journal.query("SELECT COUNT(*) FROM tenancy_reconciled WHERE operator=7 AND evidence=99 AND revision=1 AND reviewed_revision=2").scalar::<i64>().await?,Some(2));
+        let manager = DatabaseManager::new(&Database::default(), dir.path());
+        manager.add_connection(
+            "journal",
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(&path)),
+        );
+        let journal = manager.connection("journal")?;
+        let rows = journal
+            .query(
+                "SELECT COUNT(*) FROM tenancy_reconciled
+             WHERE operator=7 AND evidence=99 AND revision=1 AND reviewed_revision=2",
+            )
+            .scalar::<i64>()
+            .await?;
+        assert_eq!(rows, Some(2));
         let durable = DurableAuthority::new(issuer.clone(), registry.clone())?;
         Ok::<_, laravel::Error>(durable.authorize(durable.observe(&id).await?)?)
     })
