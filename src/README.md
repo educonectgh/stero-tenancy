@@ -54,7 +54,15 @@ This strict parsing rejects ambiguous aliases. A custom application key can use 
 
 `persistent_registry::SqliteRegistry::create_sqlite(&verifier, path)` creates a new dedicated file under authorized central scope; `open_sqlite` reopens it without migration. Keep paths and files trusted and separate from tenant DBs. The registry supports explicit `create`, `get`, `list`, `replace_metadata`, `rotate`, `retire` and `verify_current` operations. The last three mutations use the returned record's opaque `revision()`; stale or foreign revisions fail. Retiring keeps a tombstone and excludes the record from active `TenantRegistry` lookup. `TenantMetadata` is validated nonsecret JSON, and `create_generated` accepts a configured `BuiltinIdGenerator` or custom `TenantIdGenerator` with a bounded collision-attempt count and optional namespace.
 
-This adapter's revisions are observations, not tenant authority. Existing local grants, resolver and resource guards remain process-local; use the opt-in durable path below for revision-fenced SQLite work. No file reassignment, deletion, restoration of an old snapshot or production cutover. See [ADR-003](../docs/adr/0003-durable-central-registry.md) and [ADR-004](../docs/adr/0004-durable-admission-and-drain.md). Schema v2 rejects old v1 laboratory files; no migration is approved.
+This adapter's revisions are observations, not tenant authority. Existing local grants, resolver and resource guards remain process-local; use the opt-in durable path below for revision-fenced SQLite work. No file reassignment, deletion, restoration of an old snapshot or production cutover. See [ADR-003](../docs/adr/0003-durable-central-registry.md) and [ADR-004](../docs/adr/0004-durable-admission-and-drain.md). Schema v3 requires fresh laboratory files. Older files are rejected without migration.
+
+### Central domain ownership
+
+Inside the registry issuer's central scope, call `replace_domains(record.revision(), &["school.test", "alias.test"])`. The first name occupies the tenant's primary column. Additional names use separate rows. Pass an empty slice to release all names. `domains(revision)` returns the primary followed by sorted aliases. `resolve_domain(host)` returns an optional owner record for either form. Only bare ASCII DNS names with at least two labels and a nonnumeric final label are accepted. Supply no port, trailing dot, wildcard or URL. This API does no IDNA conversion or DNS verification.
+
+Use `transfer_domain(host, source.revision(), target.revision())` after authorizing both targets. The first sorted alias replaces a transferred primary. An empty recipient adopts the name as primary. Otherwise the name becomes an alias. Retirement releases all names. All writers must use this adapter. SQLite serializes revision updates before checking both storage forms. A conflict or busy snapshot fails the transaction. Re-read and reauthorize before retrying.
+
+A domain result is a point-in-time observation. Bind policy to that exact revision and reject changes before admission. Never authorize from the returned ID alone. Domain mutations rotate affected revisions under the existing lease rules. Already admitted effects may settle. There is no HTTP domain middleware, DNS proof, external cache invalidation or physical resource reassignment here.
 
 ## Durable tenant admission (experimental)
 
