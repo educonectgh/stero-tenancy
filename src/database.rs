@@ -95,6 +95,17 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(Self::try_open_durable_sqlite(registry.clone(), databases, read_only).await)
+    }
+
+    async fn try_open_durable_sqlite(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+        read_only: bool,
+    ) -> laravel::Result<Self> {
         registry.verifier().require_central()?;
         let databases: Vec<_> = databases.into_iter().collect();
         let mut fences = HashMap::new();
@@ -118,12 +129,21 @@ impl TenantDatabases {
             );
         }
         registry.verifier().require_central()?;
-        let mut catalog = Self::open_sqlite(registry.verifier(), databases, read_only)?;
+        let mut catalog = Self::try_open_sqlite(registry.verifier(), databases, read_only)?;
         catalog.fences = fences;
         Ok(catalog)
     }
 
     fn open_sqlite(
+        authority: &AuthorityVerifier,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+        read_only: bool,
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(Self::try_open_sqlite(authority, databases, read_only))
+    }
+
+    fn try_open_sqlite(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,

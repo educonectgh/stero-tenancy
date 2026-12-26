@@ -133,3 +133,9 @@ Install `SqliteRegistry::with_observer` once on each trusted writer before shari
 Tenant events carry the ID, proposed revision and mutation kind, without metadata or credentials. Retirement is the logical delete. Domain events give normalized names and old/new owners with primary flags. Absence on either side denotes creation or deletion. A transfer is one ownership change. Events within a batch follow tenant then lexical domain order, with all Before calls preceding any Committed calls. Unchanged bindings produce no domain events.
 
 Observers must be fast, nonblocking, non-panicking and independent of ambient authority. Native finalization can outlive a canceled caller and run in a separate task. Observations confer no access. Do not log raw event payloads.
+
+### Reviewable administrative denials
+
+After authenticating an operator and authorizing the action, trusted policy may use `Authority::grant_central_for` with a nonzero, opaque actor reference. Keep external identity mappings private. The ordinary central grant has no actor reference. `Authority::audit_entries` returns the newest 256 unsuccessful registry administration and catalog setup attempts for that issuer. Transfers tag both targets. Store and catalog setup have no single tenant target. Capability holders can correlate opaque tags via `audit_tag`. Tags are randomized per issuer, may collide and must never grant access. No path, host, metadata, SQL, grant token or error payload is retained in these entries.
+
+Distinguish rejection from interrupted or unconfirmed work. Never infer rollback from an error. This bounded in-memory buffer is diagnostic only and resets at process exit. It does not capture surrounding application policy decisions or supersede durable incident records. Avoid logging raw database errors. Production retention, export and credential management remain application responsibilities.

@@ -32,6 +32,7 @@ pub struct Authority {
 /// ```
 #[derive(Clone)]
 pub struct AuthorityVerifier {
+    pub(crate) audit: Arc<crate::audit::Audit>,
     state: Arc<Mutex<State>>,
 }
 
@@ -63,6 +64,7 @@ pub(crate) enum Mode {
 
 #[derive(Clone)]
 pub(crate) struct Credential {
+    pub(crate) actor: Option<std::num::NonZeroU64>,
     verifier: AuthorityVerifier,
     pub(crate) mode: Mode,
 }
@@ -76,6 +78,7 @@ impl Authority {
     pub fn new() -> Self {
         Self {
             verifier: AuthorityVerifier {
+                audit: Arc::default(),
                 state: Arc::new(Mutex::new(State::default())),
             },
         }
@@ -133,6 +136,7 @@ impl Authority {
     pub fn grant_central(&self) -> Result<CentralGrant, ScopeError> {
         let generation = self.verifier.lock()?.central;
         Ok(CentralGrant(Credential {
+            actor: None,
             verifier: self.verifier.clone(),
             mode: Mode::Central(generation),
         }))
@@ -169,6 +173,7 @@ impl AuthorityVerifier {
     pub fn snapshot_tenant(&self, tenant: &TenantId) -> Result<TenantSnapshot, ScopeError> {
         let generation = *self.lock()?.active.get(tenant).ok_or(ScopeError::Stale)?;
         Ok(TenantSnapshot(Credential {
+            actor: None,
             verifier: self.clone(),
             mode: Mode::Tenant(tenant.clone(), generation),
         }))

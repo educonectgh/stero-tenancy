@@ -3,6 +3,7 @@
 //! The trusted application authorizes work before issuing a grant. Identifiers,
 //! registry results and read-only verifiers cannot confer authority.
 
+pub mod audit;
 mod authority;
 mod identity;
 mod model;

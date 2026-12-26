@@ -170,6 +170,17 @@ impl SqliteRegistry {
         owner: &RegistryRevision,
         hosts: &[&str],
     ) -> laravel::Result<RegistryRecord> {
+        let attempt =
+            self.authority
+                .attempt(crate::audit::Action::Domains, Some(owner.tenant_id()), None);
+        attempt.finish(self.try_replace_domains(owner, hosts).await)
+    }
+
+    async fn try_replace_domains(
+        &self,
+        owner: &RegistryRevision,
+        hosts: &[&str],
+    ) -> laravel::Result<RegistryRecord> {
         self.authority.require_central()?;
         self.verify_store_revision(owner)?;
         let domains = hosts
@@ -208,6 +219,20 @@ impl SqliteRegistry {
     /// Move one name under central authority, fencing both observations.
     /// Promote the first sorted alias if needed. Preserve the recipient's primary.
     pub async fn transfer_domain(
+        &self,
+        host: &str,
+        from: &RegistryRevision,
+        to: &RegistryRevision,
+    ) -> laravel::Result<(RegistryRecord, RegistryRecord)> {
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Transfer,
+            Some(from.tenant_id()),
+            Some(to.tenant_id()),
+        );
+        attempt.finish(self.try_transfer_domain(host, from, to).await)
+    }
+
+    async fn try_transfer_domain(
         &self,
         host: &str,
         from: &RegistryRevision,
