@@ -7,7 +7,8 @@ publish = false
 
 [features]
 default = ["sqlite"]
-sqlite = ["laravel/database-sqlite", "dep:same-file"]
+native-schema = ["laravel/database"]
+sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file"]
 
 [dependencies]
 getrandom = "=0.4.4"

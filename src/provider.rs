@@ -1,0 +1,202 @@
+//! Laravel provider and authorized, storage-neutral central schema installation.
+use crate::{
+    AuthorityVerifier, CentralGrant, ScopeError, current_tenant,
+    identification::{Directory, Gateway, Ingress, Policy},
+    run_central,
+};
+use laravel::{
+    console::clap,
+    container::{Container, Inject, Registrar},
+    foundation::ServiceProvider,
+};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+/// Physical adapters must inspect the actual shape and reject foreign or
+/// partial schemas. This table is independent of the Phase 1 registry.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Layout {
+    Absent,
+    /// tenancy_fields with a canonical binary tenant_id primary key and
+    /// nullable attributes envelope (opaque text).
+    AttributesV1,
+    /// V1 plus nullable credential_ref envelope (opaque text).
+    CurrentV2,
+}
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Migration {
+    CreateAttributes,
+    AddCredentialReference,
+}
+impl Migration {
+    pub fn before(self) -> Layout {
+        match self {
+            Self::CreateAttributes => Layout::Absent,
+            Self::AddCredentialReference => Layout::AttributesV1,
+        }
+    }
+    pub fn after(self) -> Layout {
+        match self {
+            Self::CreateAttributes => Layout::AttributesV1,
+            Self::AddCredentialReference => Layout::CurrentV2,
+        }
+    }
+}
+
+/// Implement against a dedicated central store. Expose no tenant database
+/// selector. Only authenticated operators may obtain installation grants.
+pub trait CentralSchema: Send + Sync + 'static {
+    fn authorize(&self) -> impl Future<Output = laravel::Result<CentralGrant>> + Send;
+    fn inspect(&self) -> impl Future<Output = laravel::Result<Layout>> + Send;
+    /// Compare the live shape with before() under exclusive migration
+    /// control. Apply one atomic step, retaining all existing envelopes.
+    /// Fail on contention or unexpected shape. Never drop or rebuild tables.
+    fn apply(&self, step: Migration) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+async fn migrate(store: &impl CentralSchema, verifier: &AuthorityVerifier) -> laravel::Result<()> {
+    if current_tenant() != Err(ScopeError::Missing) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let grant = store.authorize().await?;
+    run_central(grant, async {
+        verifier.require_central()?;
+        let mut layout = store.inspect().await?;
+        for step in [
+            Migration::CreateAttributes,
+            Migration::AddCredentialReference,
+        ] {
+            if layout == step.before() {
+                verifier.require_central()?;
+                store.apply(step).await?;
+                verifier.require_central()?;
+                layout = store.inspect().await?;
+                if layout != step.after() {
+                    return Err(ScopeError::Conflict.into());
+                }
+            }
+        }
+        verifier.require_central()?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?
+}
+
+type InstallFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>>;
+#[derive(Clone)]
+struct Installer(Arc<dyn Fn() -> InstallFuture + Send + Sync>);
+
+/// Create or upgrade the package's protected fields in central storage.
+#[derive(clap::Parser)]
+#[command(name = "tenancy:install")]
+struct Install;
+
+#[laravel::console::command]
+impl Install {
+    async fn handle(self, installer: Inject<Installer>) -> laravel::Result<()> {
+        (installer.0)()
+            .await
+            .map_err(|_| ScopeError::Unavailable.into())
+    }
+}
+
+type Hook = Box<dyn Fn(&Container) -> laravel::Result<()> + Send + Sync>;
+struct Feature {
+    name: &'static str,
+    enabled: bool,
+    boot: Hook,
+}
+
+/// Register one provider for a dedicated application. Boot never runs DDL.
+pub struct TenancyProvider<D, P> {
+    gateway: Arc<Gateway<D, P>>,
+    features: Vec<Feature>,
+    installer: Installer,
+}
+impl<D: Directory, P: Policy> TenancyProvider<D, P> {
+    pub fn new(gateway: Gateway<D, P>, schema: impl CentralSchema) -> Self {
+        let store = Arc::new(schema);
+        let verifier = gateway.verifier();
+        Self {
+            gateway: Arc::new(gateway),
+            features: vec![],
+            installer: Installer(Arc::new(move || {
+                let store = store.clone();
+                let verifier = verifier.clone();
+                Box::pin(async move { migrate(store.as_ref(), &verifier).await })
+            })),
+        }
+    }
+    #[must_use]
+    pub fn feature(
+        mut self,
+        name: &'static str,
+        enabled: bool,
+        boot: impl Fn(&Container) -> laravel::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.features.push(Feature {
+            name,
+            enabled,
+            boot: Box::new(boot),
+        });
+        self
+    }
+}
+impl<D: Directory, P: Policy> ServiceProvider for TenancyProvider<D, P> {
+    fn register(&self, app: &mut Registrar) {
+        app.middleware().prepend(Ingress(self.gateway.clone()));
+        app.instance(self.installer.clone());
+        app.commands().add::<Install>();
+    }
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        for (i, f) in self.features.iter().enumerate() {
+            if f.name.is_empty()
+                || !f
+                    .name
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                || self.features[..i].iter().any(|prior| prior.name == f.name)
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+        }
+        for feature in &self.features {
+            if feature.enabled {
+                (feature.boot)(app)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Optional Laravel schema builder. The host chooses its driver, holds an
+/// exclusive maintenance lock and supplies only its trusted central schema.
+/// Each operation is one DDL statement. Never infer transactional DDL.
+#[cfg(feature = "native-schema")]
+impl Migration {
+    pub async fn execute(
+        self,
+        verifier: &AuthorityVerifier,
+        schema: laravel::db::schema::Schema<'_>,
+    ) -> laravel::Result<()> {
+        verifier.require_central()?;
+        match self {
+            Self::CreateAttributes => {
+                schema
+                    .create("tenancy_fields", |table| {
+                        table.binary("tenant_id").length(512).primary();
+                        table.long_text("attributes").nullable();
+                    })
+                    .await?
+            }
+            Self::AddCredentialReference => {
+                schema
+                    .alter("tenancy_fields", |table| {
+                        table.long_text("credential_ref").nullable();
+                    })
+                    .await?
+            }
+        }
+        verifier.require_central()?;
+        Ok(())
+    }
+}

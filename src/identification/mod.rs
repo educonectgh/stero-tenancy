@@ -103,6 +103,9 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
             }),
         })
     }
+    pub(crate) fn verifier(&self) -> crate::AuthorityVerifier {
+        self.issuer.verifier()
+    }
     pub fn on_failure(
         mut self,
         handler: impl Fn(Failure) -> StatusCode + Send + Sync + 'static,
