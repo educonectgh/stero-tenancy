@@ -150,3 +150,9 @@ The [public provider](../src/provider.rs) registers early middleware, named app 
 ## Integrated request ordering and scope (ID-13 and CTX-01)
 
 The [automatic application](../tests/automatic.rs) uses the provider, Laravel route binding, a transient injected service and native request authorization and validation. The driver-free run passed 45 tests including compile-fail controls and 500 pairs of synchronized A/B requests. Cancellation reverted the partial activation before permit release. The [Phase 2 review index](PHASE_2.md) records the obligations of application adapters and the follow-up security gates.
+
+## Phase 3b first shared-row candidate
+
+The owner requested that shared-row work proceed on main after [PR #27](https://github.com/educonectgh/rust-tenancy-lab/pull/27) merged at `08573ea`. The repository still records that PR as the first structural PostgreSQL slice; this does not close the unverified Phase 3a rows. The [proposed role boundary](adr/0006-shared-postgres-role-boundary.md) is for owner review.
+
+The initial shared catalog keeps the native PostgreSQL manager private, binds dedicated roles to canonical tenant IDs, and checks a transaction-local marker, scoped predicates and forced RLS. The [synthetic fixture](../tests/support/postgres_lab.sql) and [integration tests](../tests/postgres_shared.rs) target partial DB-14/19, repeat DB-21 and SEC-06/07. These test definitions are not executed evidence. DB-15–18 and DB-20, full raw-path/role and schema coverage, non-PostgreSQL shared modes and production review remain open.

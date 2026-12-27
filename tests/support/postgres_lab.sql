@@ -18,6 +18,49 @@ CREATE TABLE records (id bigint PRIMARY KEY, marker text NOT NULL);
 INSERT INTO records VALUES (1, 'B');
 GRANT SELECT, UPDATE ON records TO tenancy_b_user;
 
+-- Phase 3b candidate: shared table, separate unprivileged login roles.
+\connect postgres
+CREATE ROLE shared_a_user LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'shared-fixture-a';
+CREATE ROLE shared_b_user LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'shared-fixture-b';
+CREATE DATABASE tenancy_shared;
+REVOKE CONNECT, TEMPORARY ON DATABASE tenancy_shared FROM PUBLIC;
+GRANT CONNECT ON DATABASE tenancy_shared TO shared_a_user, shared_b_user;
+
+\connect tenancy_shared
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE TABLE shared_records (
+    tenant_role text NOT NULL,
+    id bigint NOT NULL,
+    marker text NOT NULL,
+    PRIMARY KEY (tenant_role, id)
+);
+INSERT INTO shared_records VALUES ('shared_a_user', 1, 'A'), ('shared_b_user', 1, 'B');
+ALTER TABLE shared_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared_records FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_rows ON shared_records FOR ALL TO shared_a_user, shared_b_user
+    USING (
+        tenant_role = session_user::text
+        AND current_user = session_user
+        AND tenant_role = current_setting('tenancy.tenant_role', true)
+    )
+    WITH CHECK (
+        tenant_role = session_user::text
+        AND current_user = session_user
+        AND tenant_role = current_setting('tenancy.tenant_role', true)
+    );
+GRANT SELECT, INSERT, UPDATE, DELETE ON shared_records TO shared_a_user, shared_b_user;
+
+-- Negative controls: enabled RLS without policy, and missing RLS entirely.
+CREATE TABLE missing_policy (LIKE shared_records INCLUDING ALL);
+INSERT INTO missing_policy VALUES ('shared_a_user', 1, 'must not be exposed');
+ALTER TABLE missing_policy ENABLE ROW LEVEL SECURITY;
+ALTER TABLE missing_policy FORCE ROW LEVEL SECURITY;
+GRANT SELECT ON missing_policy TO shared_a_user, shared_b_user;
+
+CREATE TABLE missing_rls (LIKE shared_records INCLUDING ALL);
+INSERT INTO missing_rls VALUES ('shared_b_user', 1, 'unchecked');
+GRANT SELECT ON missing_rls TO shared_b_user;
+\connect postgres
 CREATE ROLE schema_a_user LOGIN PASSWORD 'fixture-schema-a';
 CREATE ROLE schema_b_user LOGIN PASSWORD 'fixture-schema-b';
 CREATE DATABASE tenancy_schemas;

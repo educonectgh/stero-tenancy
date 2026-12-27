@@ -12,3 +12,5 @@ Use the [ADR template](0000-template.md) when a meaningful choice needs review. 
 - [ADR-004: Durable admission, resource leases and conservative drain](0004-durable-admission-and-drain.md) — proposed, experimental SQLite safety boundary.
 
 ADR-001 and ADR-002 replace the outdated proposals on PR #5 for joint review. No ADR has been accepted yet.
+
+- [ADR-006: Shared PostgreSQL rows with role-bound admission](0006-shared-postgres-role-boundary.md) — proposed for owner review.

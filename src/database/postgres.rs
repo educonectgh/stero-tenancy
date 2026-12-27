@@ -21,6 +21,7 @@ impl TenantDatabases {
                 databases
                     .into_iter()
                     .map(|(tenant, name, options)| (tenant, name, options, None)),
+                false,
             )
             .await,
         )
@@ -44,14 +45,16 @@ impl TenantDatabases {
                 schemas
                     .into_iter()
                     .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
+                true,
             )
             .await,
         )
     }
 
-    async fn open_postgres(
+    pub(super) async fn open_postgres(
         registry: &Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions, Option<String>)>,
+        shared: bool,
     ) -> laravel::Result<Self> {
         let authority = registry.verifier();
         authority.require_central()?;
@@ -60,15 +63,23 @@ impl TenantDatabases {
         let mut owners = HashMap::new();
         let mut fences = HashMap::new();
         let mut database_names = HashSet::new();
+        let mut shared_database = None;
         let mut roles = HashSet::new();
         let mut server = None;
-        let mut shared_database = None;
         let mut schema_names = HashSet::new();
         let mut search_paths = HashMap::new();
 
         for (tenant, name, options, schema) in databases {
             let endpoint = (options.host.clone(), options.port);
             let database = options.database.as_deref().unwrap_or_default();
+            let valid_database = if shared {
+                shared_database
+                    .get_or_insert_with(|| database.to_owned())
+                    .as_str()
+                    == database
+            } else {
+                database_names.insert(database.to_owned())
+            };
             if name.trim().is_empty()
                 || owners.contains_key(&name)
                 || names.contains_key(&tenant)
@@ -83,11 +94,12 @@ impl TenantDatabases {
                 || options.socket.is_some()
                 || options.options.is_some()
                 || server.get_or_insert(endpoint.clone()) != &endpoint
+                || !valid_database
                 || !roles.insert(options.username.clone())
             {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
-                    "expected distinct tenants, databases and runtime roles on one PostgreSQL server",
+                    "expected unique tenants and roles with valid database placement on one PostgreSQL server",
                 )
                 .into());
             }
@@ -95,7 +107,6 @@ impl TenantDatabases {
                 if !identifier(&schema)
                     || schema.starts_with("pg_")
                     || matches!(schema.as_str(), "public" | "information_schema")
-                    || shared_database.get_or_insert_with(|| database.to_owned()) != database
                     || !schema_names.insert(schema.clone())
                 {
                     return Err(Error::new(
@@ -105,12 +116,6 @@ impl TenantDatabases {
                     .into());
                 }
                 search_paths.insert(name.clone(), format!("pg_catalog, \"{schema}\", pg_temp"));
-            } else if !database_names.insert(database.to_owned()) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "expected distinct tenant PostgreSQL databases",
-                )
-                .into());
             }
             let mut connection = ConnectionConfig::postgres(options);
             connection.max_connections = 2;
@@ -135,7 +140,7 @@ impl TenantDatabases {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     (1..=63).contains(&value.len())
         && value
             .bytes()
