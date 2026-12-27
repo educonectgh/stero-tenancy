@@ -74,12 +74,12 @@ jobs:
         run: cargo +1.100.1 clippy --locked --no-default-features --all-targets -- -D warnings
 
   postgres:
-    name: PostgreSQL 17.7 isolation (Rust 1.100.1)
+    name: PostgreSQL 18.7 isolation (Rust 1.100.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:17.7
+        image: postgres:18.7
         env:
           POSTGRES_PASSWORD: fixture-admin
         ports:

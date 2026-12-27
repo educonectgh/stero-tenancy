@@ -33,6 +33,8 @@ pub struct TenantDatabases {
     owners: HashMap<String, TenantSnapshot>,
     fences: HashMap<String, ResourceFence>,
     update_count: UpdateCount,
+    #[cfg(feature = "postgres")]
+    search_paths: HashMap<String, String>,
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +182,8 @@ impl TenantDatabases {
             owners,
             fences: HashMap::new(),
             update_count: UpdateCount::SqliteChanges,
+            #[cfg(feature = "postgres")]
+            search_paths: HashMap::new(),
         })
     }
 
@@ -204,6 +208,8 @@ impl TenantDatabases {
             connection: self.manager.connection(name)?,
             fence: fence.cloned(),
             update_count: self.update_count,
+            #[cfg(feature = "postgres")]
+            search_path: self.search_paths.get(name).cloned(),
         })
     }
 }
@@ -229,6 +235,8 @@ pub struct TenantConnection {
     connection: Connection,
     fence: Option<ResourceFence>,
     update_count: UpdateCount,
+    #[cfg(feature = "postgres")]
+    search_path: Option<String>,
 }
 
 impl TenantConnection {
@@ -254,14 +262,18 @@ impl TenantConnection {
     /// Read and decode a row by its integer `id` using Laravel's query builder.
     /// The table name is supplied by application code.
     pub async fn find<T: FromRow>(&self, table: &str, id: i64) -> laravel::Result<Option<T>> {
-        self.protected(async {
+        let read = async {
             self.connection
                 .table(table)
                 .filter(col("id").eq(id))
                 .first::<T>()
                 .await
-        })
-        .await
+        };
+        #[cfg(feature = "postgres")]
+        if self.search_path.is_some() {
+            return self.transaction(async |_| read.await).await;
+        }
+        self.protected(read).await
     }
 
     /// Set one text column on rows matching an integer `id` and return the row count.
@@ -319,6 +331,15 @@ impl TenantConnection {
     {
         // Keep nested native transaction futures off the caller's stack.
         let transaction = Box::pin(self.connection.transaction(async |_| {
+            #[cfg(feature = "postgres")]
+            if let Some(path) = &self.search_path {
+                self.connection
+                    .query("SELECT pg_catalog.set_config('search_path', $1, true)")
+                    .bind(path.as_str())
+                    .scalar::<String>()
+                    .await?
+                    .ok_or(ScopeError::Unavailable)?;
+            }
             let value = operation(self).await?;
             // The callback may have invalidated its own incarnation in this
             // very poll. Check again before admitting native commit dispatch.

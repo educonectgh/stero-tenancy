@@ -15,12 +15,43 @@ impl TenantDatabases {
         let attempt = registry
             .verifier()
             .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::open_postgres(&registry, databases).await)
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                databases
+                    .into_iter()
+                    .map(|(tenant, name, options)| (tenant, name, options, None)),
+            )
+            .await,
+        )
+    }
+
+    /// Bind tenants to distinct pre-provisioned schemas and roles in one database.
+    ///
+    /// The administrator must restrict every runtime role to its own schema,
+    /// prevent temporary object creation, and keep role grants and ownership
+    /// stable for the lifetime of the catalog.
+    pub async fn postgres_schema_durable(
+        registry: Arc<SqliteRegistry>,
+        schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,
+    ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                schemas
+                    .into_iter()
+                    .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
+            )
+            .await,
+        )
     }
 
     async fn open_postgres(
         registry: &Arc<SqliteRegistry>,
-        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions, Option<String>)>,
     ) -> laravel::Result<Self> {
         let authority = registry.verifier();
         authority.require_central()?;
@@ -31,8 +62,11 @@ impl TenantDatabases {
         let mut database_names = HashSet::new();
         let mut roles = HashSet::new();
         let mut server = None;
+        let mut shared_database = None;
+        let mut schema_names = HashSet::new();
+        let mut search_paths = HashMap::new();
 
-        for (tenant, name, options) in databases {
+        for (tenant, name, options, schema) in databases {
             let endpoint = (options.host.clone(), options.port);
             let database = options.database.as_deref().unwrap_or_default();
             if name.trim().is_empty()
@@ -49,12 +83,32 @@ impl TenantDatabases {
                 || options.socket.is_some()
                 || options.options.is_some()
                 || server.get_or_insert(endpoint.clone()) != &endpoint
-                || !database_names.insert(database.to_owned())
                 || !roles.insert(options.username.clone())
             {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     "expected distinct tenants, databases and runtime roles on one PostgreSQL server",
+                )
+                .into());
+            }
+            if let Some(schema) = schema {
+                if !identifier(&schema)
+                    || schema.starts_with("pg_")
+                    || matches!(schema.as_str(), "public" | "information_schema")
+                    || shared_database.get_or_insert_with(|| database.to_owned()) != database
+                    || !schema_names.insert(schema.clone())
+                {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "expected distinct tenant schemas in one PostgreSQL database",
+                    )
+                    .into());
+                }
+                search_paths.insert(name.clone(), format!("pg_catalog, \"{schema}\", pg_temp"));
+            } else if !database_names.insert(database.to_owned()) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "expected distinct tenant PostgreSQL databases",
                 )
                 .into());
             }
@@ -76,6 +130,7 @@ impl TenantDatabases {
             owners,
             fences,
             update_count: UpdateCount::Native,
+            search_paths,
         })
     }
 }
