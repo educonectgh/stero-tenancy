@@ -152,3 +152,36 @@ async fn partial_start_cleanup_failure_observer_error_and_cancel_are_contained()
         assert_eq!(current_tenant(), Err(ScopeError::Missing));
     }
 }
+
+#[tokio::test]
+async fn handler_unwind_reverts_all_steps_in_reverse_order() {
+    use Event::*;
+    let log = Log::default();
+    let issuer = authority(&["a"]);
+    let p = pipeline(
+        &issuer,
+        &[Extension("base", &[]), Extension("extra", &["base"])],
+        &log,
+    )
+    .unwrap();
+    let owner = grant(&issuer, &"a".parse().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = p
+            .run::<()>(owner, async {
+                tokio::task::yield_now().await;
+                panic!("synthetic handler failure")
+            })
+            .await;
+    });
+    assert!(task.await.unwrap_err().is_panic());
+    assert!(log.lock().unwrap().ends_with(&[
+        Failed,
+        Ending,
+        Reverting("extra"),
+        Reverted("extra"),
+        Reverting("base"),
+        Reverted("base"),
+        Ended
+    ]));
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+}

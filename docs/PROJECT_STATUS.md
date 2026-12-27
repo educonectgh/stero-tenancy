@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 2 is in review.** See the [18 requirements and executable evidence](PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command.
+
 **Phase 1 foundation signed off on 27 December 2026 for the single-host Linux/SQLite lab.** The [owner decision and evidence index](PHASE_1.md#owner-sign-off) cover all fourteen functional rows, applicable security checks, and the [post-merge CI results](PHASE_1.md#post-merge-verification). The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
 
 The Phase 1 review follow-up covers concurrent writes through the durable SQLite catalog, rejected local tenant lifecycle operations, a typed application profile and canonical identity properties. The evidence index records the exact verification runs for the single-host lab.
@@ -140,3 +142,7 @@ The compatibility default enables the existing SQLite adapter. The Phase 2 contr
 ## Provider, features and explicit installation (CTX-08 and OPS-09)
 
 The [public provider](../src/provider.rs) registers early middleware, named app hooks and a separately authorized central installation command. [Installation and upgrade tests](../tests/provider.rs) verify repeated boot, invalid feature declarations, skipped writes, wrong authority, tenant invocation, fresh install and populated V1 upgrade. Native schema execution was exercised on isolated SQLite only. The core contract and command also run without a database driver. [Integration instructions](../src/README.md#install-on-laravel-rust-060).
+
+## Integrated request ordering and scope (ID-13 and CTX-01)
+
+The [automatic application](../tests/automatic.rs) uses the provider, Laravel route binding, a transient injected service and native request authorization and validation. The driver-free run passed 45 tests including compile-fail controls and 500 pairs of synchronized A/B requests. Cancellation reverted the partial activation before permit release. The [Phase 2 review index](PHASE_2.md) records the obligations of application adapters and the follow-up security gates.

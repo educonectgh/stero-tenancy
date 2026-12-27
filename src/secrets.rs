@@ -19,6 +19,13 @@ impl Field {
 }
 
 /// Plaintext is deliberately neither serializable nor printable.
+///
+/// ```compile_fail
+/// use rust_tenancy_lab::secrets::Plaintext;
+/// fn job_payload(field: &Plaintext) {
+///     let _ = serde_json::to_string(field);
+/// }
+/// ```
 pub struct Plaintext(String);
 impl Plaintext {
     pub fn expose(&self) -> &str {
