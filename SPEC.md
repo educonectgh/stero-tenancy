@@ -70,7 +70,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 
 **Implementation complete?** The Yes links point to executed tests for the declared configuration. **Yes · merged** records work on main. **Yes · review pending** records implementation on the review branch. Phase sign-off follows §6. **No · partial** marks a tested subset with outstanding criteria. **No** covers remaining and deferred work. Keep the cell and linked evidence in sync when the implementation or review state changes.
 
-[Phase 1](docs/PHASE_1.md#owner-sign-off) signed off 14 rows for the SQLite lab. [Phase 2](docs/PHASE_2.md#owner-sign-off) signed off 18 more for its tested driver-free and SQLite configurations. The remaining 98 rows include five with partial evidence. Engine-specific support needs separate tests on each real engine.
+[Phase 1](docs/PHASE_1.md#owner-sign-off) signed off 14 rows for the SQLite lab. [Phase 2](docs/PHASE_2.md#owner-sign-off) signed off 18 more for its tested driver-free and SQLite configurations. The remaining 98 rows include six with partial evidence. Engine-specific support needs separate tests on each real engine.
 
 ### Tenant management and lifecycle (TEN — 15)
 
@@ -141,7 +141,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | DB-05 | PostgreSQL DB provision/delete | 3/4 / M | 3a | No | On real PostgreSQL create/use/delete separate A/B databases; constrained application role cannot connect/access B; test provisioning failure and active lease cleanup. |
 | DB-06 | PostgreSQL schema manager | 3/4 / M | 3a | No | Use same PostgreSQL server and distinct schemas with constrained roles; verify qualified and unqualified reads/writes, malicious search path and cross-schema access denied; reset on reuse. |
 | DB-07 | SQLite file DB and independent memory DB | 3/4 / M | 3a | [No · partial](docs/PHASE_1.md) | Use separate SQLite file and independent in-memory databases with overlapping keys; pool/checkouts preserve identity, reject filename collision and unintended shared memory/cache. |
-| DB-08 | SQLite WAL/SHM cleanup, ATTACH restriction | 4 / M | 3a | No | Test WAL/SHM cleanup for owned files after safe drain; unauthorized ATTACH denied across supported native paths, malicious filenames and active files not removed. |
+| DB-08 | SQLite WAL/SHM cleanup, ATTACH restriction | 4 / M | 3a | [No · partial](tests/recovery.rs) | Test WAL/SHM cleanup for owned files after safe drain; unauthorized ATTACH denied across supported native paths, malicious filenames and active files not removed. |
 | DB-09 | DB name prefix/suffix, custom template settings and host | 3/4 / M | 3a | No | Apply prefix/suffix, custom connection settings/host and read/write endpoints; canonical name never collides or injects DDL; invalid or duplicate settings reject before resource creation. |
 | DB-10 | Admin permission-controlled DB users | 3/4 / M | 3a | No | Provision with authorized admin and distinct constrained users; tenant credential cannot access other DB/schema (as engine supports); failed grants compensate/reconcile and rotate without leakage. |
 | DB-11 | SQL Server regular & permission-controlled | 4 / M | 6 | No | On real SQL Server prove equivalent ordinary queries, migration, provisioning/delete and restricted tenant users; verify no cross-tenant access and recovery on partial grants; blocked until supported integration exists. |
@@ -244,11 +244,11 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | Tenant management and lifecycle | TEN-01–TEN-15 | 15 | 8 | 0 | 1 | 6 |
 | Identification and routing | ID-01–ID-15 | 15 | 11 | 0 | 1 | 3 |
 | Execution context, events and extension | CTX-01–CTX-13 | 13 | 10 | 0 | 0 | 3 |
-| Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 0 | 0 | 3 | 27 |
+| Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 0 | 0 | 4 | 26 |
 | Resource isolation and authentication | RES-01–RES-21 | 21 | 0 | 0 | 0 | 21 |
 | Queues, console and testing | OPS-01–OPS-16 | 16 | 3 | 0 | 0 | 13 |
 | Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 0 | 0 | 0 | 20 |
-| Total | All original IDs | 130 | 32 | 0 | 5 | 93 |
+| Total | All original IDs | 130 | 32 | 0 | 6 | 92 |
 
 Baseline distribution: 83 both, 37 v4, 1 v4/hardening, 1 v4/Rust, 7 Rust-specific, 1 app documentation. Priority: 126 mandatory behavior, 3 optional extensions (DB-23, RES-21, OPS-08; security for exposed functionality remains mandatory), 1 mandatory documentation. Phase allocations: 1 = 14; 2 = 18; 4 = 20; 5 = 40; 6 = 11; 3a = 20; 3b = 7. Counts are counts of specification rows, not completed tests or runtime features.
 

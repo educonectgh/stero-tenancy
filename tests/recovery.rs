@@ -17,13 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn inspector(dir: &Path) -> laravel::Result<laravel::db::Connection> {
+fn inspector(dir: &Path, filename: &str) -> laravel::Result<laravel::db::Connection> {
     let manager = DatabaseManager::new(&Database::default(), dir);
     manager.add_connection(
         "inspect",
         ConnectionConfig::sqlite(
             SqliteOptions::new()
-                .filename(dir.join("a.sqlite"))
+                .filename(dir.join(filename))
                 .create_if_missing(true),
         ),
     );
@@ -83,7 +83,7 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
     let issuer = Authority::new();
     let id = "school-a".parse()?;
     issuer.activate(&id)?;
-    let inspect = inspector(dir.path())?;
+    let inspect = inspector(dir.path(), "a.sqlite")?;
     inspect
         .query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
         .statement()
@@ -93,6 +93,15 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
         .statement()
         .await?;
     inspect.close().await;
+    let other = inspector(dir.path(), "b.sqlite")?;
+    other
+        .query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+        .statement()
+        .await?;
+    other
+        .query("INSERT INTO records VALUES (1,'other')")
+        .statement()
+        .await?;
     let (registry, record) = run_central(issuer.grant_central()?, async {
         let r = SqliteRegistry::create_sqlite(&issuer.verifier(), &path).await?;
         let record = r.create(&id, &TenantMetadata::default()).await?;
@@ -114,6 +123,10 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
     while !dir.path().join("ready").exists() {
         assert!(worker.0.try_wait()?.is_none() && Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for name in ["a.sqlite", "b.sqlite"] {
+        assert!(dir.path().join(format!("{name}-wal")).exists());
+        assert!(dir.path().join(format!("{name}-shm")).exists());
     }
     let review = Reconciliation {
         operator: 7,
@@ -141,7 +154,7 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
     .await??;
     worker.0.kill()?;
     worker.0.wait()?;
-    let check = inspector(dir.path())?;
+    let check = inspector(dir.path(), "a.sqlite")?;
     assert_eq!(
         check
             .query("SELECT marker FROM records")
@@ -200,5 +213,20 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
         Ok::<_, laravel::Error>(durable.authorize(durable.observe(&id).await?)?)
     })
     .await??;
+    // The SQLite engine removes A's sidecars on clean close after the stopped
+    // worker's effects have been checked and its leases reconciled.
+    check.close().await;
+    assert!(!dir.path().join("a.sqlite-wal").exists());
+    assert!(!dir.path().join("a.sqlite-shm").exists());
+    assert!(dir.path().join("b.sqlite-wal").exists());
+    assert!(dir.path().join("b.sqlite-shm").exists());
+    assert_eq!(
+        other
+            .query("SELECT marker FROM records")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("other")
+    );
     run_durable_tenant(grant, async { Ok(()) }).await
 }

@@ -119,6 +119,16 @@ Run `cargo test --locked --features postgres --test postgres_shared` against the
 
 ### SQLite catalogs
 
+`TenantDatabases::sqlite_memory` opens independent ephemeral stores for
+synthetic tests and other process-local use. Call it under the issuer's central
+grant with an initializer that creates and seeds each fresh store in its native
+transaction. The initializer is trusted application setup. Do not attach
+another database or leave session state in the initializer. Each tenant gets
+one private connection with shared cache disabled. The normal checked catalog
+API applies after initialization. Dropping the catalog and its handles discards
+the data. These stores use local scope and generation checks. Use a file-backed
+catalog for durable admission.
+
 Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each active tenant. The two local-only constructors take `&AuthorityVerifier` as their first argument and bind each entry to the current incarnation. The catalog rejects two entries within that catalog that refer to the same physical file, including through hard links. Trusted bootstrap must not register the same physical database for different owners across catalogs or authorities. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
 
 `current()` selects the active tenant's connection. `connection(name)` checks the explicit name against the active tenant. Both return a `TenantConnection` that rechecks issuer, generation and scope at execution, including when retained between requests. Reusing a handle in a fresh authorized scope of the same generation is supported; a retired or rotated entry is stale, and a foreign authority cannot access it. Use `find::<Record>("records", id)` with a Laravel `db::FromRow` type to read by integer ID. `transaction` runs a callback with the same checked read handle in a native transaction. Nested calls use native savepoints.

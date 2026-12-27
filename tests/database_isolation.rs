@@ -29,6 +29,61 @@ async fn read(connection: &TenantConnection) -> laravel::Result<String> {
         .marker)
 }
 
+#[tokio::test]
+async fn private_memory_databases_keep_overlapping_records_on_reuse() -> laravel::Result<()> {
+    let issuer = authority(&["a", "b"]);
+    let a: TenantId = "a".parse()?;
+    let b: TenantId = "b".parse()?;
+    let verifier = issuer.verifier();
+    let targets = || [(a.clone(), "a".into()), (b.clone(), "b".into())];
+    let initialize = async |id: &TenantId, tx: &mut db::Transaction<'_>| {
+        tx.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+            .statement()
+            .await?;
+        tx.query("INSERT INTO records VALUES (1, ?)")
+            .bind(id.as_str())
+            .statement()
+            .await?;
+        Ok(())
+    };
+    assert!(
+        TenantDatabases::sqlite_memory(&verifier, targets(), initialize)
+            .await
+            .is_err()
+    );
+    let catalog = run_central(
+        issuer.grant_central()?,
+        TenantDatabases::sqlite_memory(&verifier, targets(), initialize),
+    )
+    .await??;
+
+    let update = async |id: &TenantId, other: &str, value: &str| {
+        run_tenant(grant(&issuer, id), async {
+            assert!(catalog.connection(other).is_err());
+            let connection = catalog.current()?;
+            assert_eq!(read(&connection).await?, id.as_str());
+            assert_eq!(
+                connection
+                    .update_text("records", 1, "marker", value)
+                    .await?,
+                1
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await?
+    };
+    tokio::try_join!(update(&a, "b", "A updated"), update(&b, "a", "B updated"))?;
+
+    for (tenant, expected) in [(&a, "A updated"), (&b, "B updated")] {
+        run_tenant(grant(&issuer, tenant), async {
+            assert_eq!(read(&catalog.current()?).await?, expected);
+            Ok::<_, laravel::Error>(())
+        })
+        .await??;
+    }
+    Ok(())
+}
+
 struct Fixture {
     issuer: Authority,
     databases: Arc<TenantDatabases>,

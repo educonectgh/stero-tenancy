@@ -20,7 +20,7 @@ use std::{
 };
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
-use laravel::db::{Connection, DatabaseManager, FromRow, Values, col};
+use laravel::db::{Connection, DatabaseManager, FromRow, Transaction, Values, col};
 use same_file::Handle;
 
 use crate::{
@@ -159,18 +159,8 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
-        let mut config = Database::default();
-        let mut names = HashMap::new();
-        let mut owners = HashMap::new();
         let mut files = HashSet::new();
-        for (tenant, name, path) in databases {
-            if name.trim().is_empty() || owners.contains_key(&name) || names.contains_key(&tenant) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "tenant database names and owners must be unique and nonempty",
-                )
-                .into());
-            }
+        let databases = databases.into_iter().map(|(tenant, name, path)| {
             let path = path.canonicalize()?;
             if !path.metadata()?.is_file() || !files.insert(Handle::from_path(&path)?) {
                 return Err(Error::new(
@@ -180,7 +170,80 @@ impl TenantDatabases {
                 .into());
             }
             let options = SqliteOptions::new().filename(path).read_only(read_only);
-            config.add_connection(&name, ConnectionConfig::sqlite(options));
+            Ok((tenant, name, ConnectionConfig::sqlite(options)))
+        });
+        Self::configure_sqlite(authority, databases)
+    }
+
+    /// Build independent ephemeral databases under explicit central authority.
+    ///
+    /// Trusted bootstrap initializes each fresh database before any tenant can
+    /// use it. The callback must initialize only the supplied database and
+    /// must not attach other databases or keep session state. Each tenant has
+    /// one private connection and no shared cache. Rebuild to reset the data.
+    /// Use file-backed catalogs when durable admission is required.
+    pub async fn sqlite_memory<F>(
+        authority: &AuthorityVerifier,
+        databases: impl IntoIterator<Item = (TenantId, String)>,
+        initialize: F,
+    ) -> laravel::Result<Self>
+    where
+        F: for<'a, 'b> AsyncFn(&'a TenantId, &'a mut Transaction<'b>) -> laravel::Result<()>,
+    {
+        let attempt = authority.attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(Self::initialize_memory(authority, databases, initialize).await)
+    }
+
+    async fn initialize_memory<F>(
+        authority: &AuthorityVerifier,
+        databases: impl IntoIterator<Item = (TenantId, String)>,
+        initialize: F,
+    ) -> laravel::Result<Self>
+    where
+        F: for<'a, 'b> AsyncFn(&'a TenantId, &'a mut Transaction<'b>) -> laravel::Result<()>,
+    {
+        authority.require_central()?;
+        let catalog = Self::configure_sqlite(
+            authority,
+            databases.into_iter().map(|(tenant, name)| {
+                let mut config = ConnectionConfig::sqlite(SqliteOptions::new().in_memory(true));
+                config.max_connections = 1;
+                Ok((tenant, name, config))
+            }),
+        )?;
+        for (tenant, name) in &catalog.names {
+            authority.require_central()?;
+            catalog
+                .manager
+                .connection(name)?
+                .transaction(async |transaction| {
+                    initialize(tenant, transaction).await?;
+                    authority.require_central()?;
+                    Ok(())
+                })
+                .await?;
+        }
+        authority.require_central()?;
+        Ok(catalog)
+    }
+
+    fn configure_sqlite(
+        authority: &AuthorityVerifier,
+        databases: impl IntoIterator<Item = laravel::Result<(TenantId, String, ConnectionConfig)>>,
+    ) -> laravel::Result<Self> {
+        let mut config = Database::default();
+        let mut names = HashMap::new();
+        let mut owners = HashMap::new();
+        for database in databases {
+            let (tenant, name, connection) = database?;
+            if name.trim().is_empty() || owners.contains_key(&name) || names.contains_key(&tenant) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "tenant database names and owners must be unique and nonempty",
+                )
+                .into());
+            }
+            config.add_connection(&name, connection);
             names.insert(tenant.clone(), name.clone());
             owners.insert(name, authority.snapshot_tenant(&tenant)?);
         }
