@@ -28,7 +28,7 @@ The PostgreSQL 17 primary documentation distinguishes row visibility/write polic
 
 The pinned Laravel Rust [connection and transaction implementation](https://github.com/laravel/rust-framework/blob/90557bbd313caab511cdeb703aea88b7e91d4214/crates/database/src/db/connection.rs) and [native PostgreSQL driver](https://github.com/laravel/rust-framework/blob/90557bbd313caab511cdeb703aea88b7e91d4214/crates/database/src/db/driver/postgres.rs) provide the actual connection/transaction APIs; no dependency upgrade.
 
-Use the synthetic PostgreSQL 17.7 service and exact locked test command in tests/README.md. Verify direct A/B reads and writes, denied role and ownership changes, raw CRUD with missing/wrong markers, absence of a policy, unprotected table rejection, rollback and marker reset, retained handles, and cancellation with an old durable lease. DB-14 and DB-19 are partial until all acceptance cases are independently demonstrated. DB-15–18 and DB-20 remain pending. Do not mark 3a or 3b complete from this candidate.
+Use the synthetic PostgreSQL 18.7 service and exact locked test command in tests/README.md. Verify direct A/B reads and writes, denied role and ownership changes, raw CRUD with missing/wrong markers, absence of a policy, unprotected table rejection, rollback and marker reset, retained handles, and cancellation with an old durable lease. DB-14 and DB-19 are partial until all acceptance cases are independently demonstrated. DB-15–18 and DB-20 remain pending. Do not mark 3a or 3b complete from this candidate.
 
 
 ## Proposed strict manifest extension on 0.7.0
