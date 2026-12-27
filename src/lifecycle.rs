@@ -55,6 +55,9 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    pub(crate) fn belongs_to(&self, verifier: &AuthorityVerifier) -> bool {
+        self.verifier.same(verifier)
+    }
     pub fn new(
         verifier: AuthorityVerifier,
         extensions: Vec<Box<dyn Bootstrapper>>,
