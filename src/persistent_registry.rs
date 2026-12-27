@@ -6,8 +6,10 @@
 mod domains;
 mod generation;
 mod leases;
+mod lifecycle;
 pub use leases::DrainStatus;
 pub(crate) use leases::Lease;
+pub use lifecycle::{DomainOwner, Mutation, Stage, TenantMutation};
 
 use std::{error::Error, fmt, fs::OpenOptions, path::Path};
 
@@ -188,6 +190,7 @@ pub struct SqliteRegistry {
     connection: Connection,
     registry_id: String,
     registry_file: same_file::Handle,
+    observer: Option<lifecycle::Observer>,
 }
 
 #[derive(db::FromRow)]
@@ -298,6 +301,7 @@ impl SqliteRegistry {
                 authority: authority.clone(),
                 connection,
                 registry_id,
+                observer: None,
                 registry_file: same_file::Handle::from_path(path.as_ref())?,
             })
         })
@@ -321,6 +325,7 @@ impl SqliteRegistry {
                 authority: authority.clone(),
                 connection,
                 registry_id,
+                observer: None,
                 registry_file: same_file::Handle::from_path(path.as_ref())?,
             })
         })
@@ -343,6 +348,15 @@ impl SqliteRegistry {
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
         self.transact(async |tx| {
+            self.notify(
+                tx,
+                vec![Mutation::Tenant {
+                    tenant: id.clone(),
+                    revision: 1,
+                    kind: TenantMutation::Created,
+                }],
+            )
+            .await?;
             let row = tx
                 .query(
                     "INSERT INTO tenancy_registry (identity, revision, active, metadata)
@@ -494,6 +508,19 @@ impl SqliteRegistry {
             .validate(&self.registry_id)?;
             if !current.is_active() || current.revision() != expected {
                 return Err(RegistryError::StaleRevision.into());
+            }
+            if self.observer.is_some(){
+                let kind=match change {
+                Change::Metadata(_)=>TenantMutation::MetadataChanged,
+                Change::Rotate=>TenantMutation::Rotated,
+                Change::Retire=>TenantMutation::Retired,
+                };
+                let mut events=vec![Mutation::Tenant{tenant:expected.tenant_id().clone(),revision:expected.number()+1,kind}];
+                if matches!(change,Change::Retire){
+                    let previous=domains::names(tx,expected.tenant_id()).await?;
+                    events.extend(lifecycle::diff(&[(expected.tenant_id(),&previous,&[])]));
+                }
+                self.notify(tx,events).await?;
             }
             if matches!(change, Change::Retire) {
                 domains::clear(tx, expected.tenant_id()).await?;
