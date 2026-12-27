@@ -578,18 +578,23 @@ impl SqliteRegistry {
             if !current.is_active() || current.revision() != expected {
                 return Err(RegistryError::StaleRevision.into());
             }
-            if self.observer.is_some(){
-                let kind=match change {
-                Change::Metadata(_)=>TenantMutation::MetadataChanged,
-                Change::Rotate=>TenantMutation::Rotated,
-                Change::Retire=>TenantMutation::Retired,
+            if self.observer.is_some() {
+                let kind = match change {
+                    Change::Metadata(_) => TenantMutation::MetadataChanged,
+                    Change::Rotate => TenantMutation::Rotated,
+                    Change::Retire => TenantMutation::Retired,
                 };
-                let mut events=vec![Mutation::Tenant{tenant:expected.tenant_id().clone(),revision:expected.number()+1,kind}];
-                if matches!(change,Change::Retire){
-                    let previous=domains::names(tx,expected.tenant_id()).await?;
-                    events.extend(lifecycle::diff(&[(expected.tenant_id(),&previous,&[])]));
+                let tenant = expected.tenant_id();
+                let mut events = vec![Mutation::Tenant {
+                    tenant: tenant.clone(),
+                    revision: expected.number() + 1,
+                    kind,
+                }];
+                if matches!(change, Change::Retire) {
+                    let previous = domains::names(tx, tenant).await?;
+                    events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
                 }
-                self.notify(tx,events).await?;
+                self.notify(tx, events).await?;
             }
             if matches!(change, Change::Retire) {
                 domains::clear(tx, expected.tenant_id()).await?;
