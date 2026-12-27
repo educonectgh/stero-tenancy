@@ -1,8 +1,8 @@
 # Project status
 
-**Phase 2 is ready for implementation review.** See the [18 requirements and executable evidence](PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command. Phase 1 acceptance and the provider decision remain with the owner.
+**Phase 2 is ready for implementation review.** See the [18 requirements and executable evidence](PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command. Review the provider integration and remaining security gates before extending resource strategies.
 
-**Phase 1 — foundation, pending owner acceptance.** The [evidence index](PHASE_1.md) covers all fourteen functional rows and applicable security checks. The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
+**Phase 1 foundation merged in [#17](https://github.com/educonectgh/rust-tenancy-lab/pull/17).** The [evidence index](PHASE_1.md) covers all fourteen functional rows and applicable security checks. The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
@@ -95,7 +95,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the Phase 1 evidence, ADRs and final locked CI on the exact revisions to be merged. Record owner acceptance before starting Phase 2 provider, lifecycle integration and request identification. Recheck the combined branch after any merge conflict or change to the tested tree.
+Review the Phase 2 evidence and the [feature completion table](../SPEC.md#coverage-check) against the exact revisions to be merged. Recheck the combined branch after any conflict resolution. Record owner sign-off before choosing the next database strategy.
 
 ## Open decisions
 

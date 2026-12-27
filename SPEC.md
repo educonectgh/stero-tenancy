@@ -66,22 +66,22 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 
 **Acceptance convention:** Each row states the contract and observable positive/negative or boundary assertions. Unless explicitly irrelevant, exercise both tenants A/B with same local IDs/keys, authorized central and unauthorized/unscoped caller; assert no unauthorized mutation or read and correct failure classification. Use synthetic data, deterministic synchronization, real drivers for backend claims and no privileged bypass in isolation tests. Run relevant SEC invariants for each row. A row passes only when all listed cases and applicable invariants pass, with evidence linked to its ID; documentation-only criteria are verified by review and any example claims by execution.
 
-**Implementation complete?** **Yes · review pending** links to implementation and test evidence for the listed configuration on this branch. Owner acceptance under §6 is still open. **No · partial** marks a tested subset with outstanding criteria. **No** covers remaining and deferred work. Keep the cell and linked evidence in sync when the implementation or review state changes.
+**Implementation complete?** The Yes links point to executed tests for the declared configuration. **Yes · merged** records work on main. **Yes · review pending** records implementation on the review branch. Phase sign-off follows §6. **No · partial** marks a tested subset with outstanding criteria. **No** covers remaining and deferred work. Keep the cell and linked evidence in sync when the implementation or review state changes.
 
-The current review stack covers 14 Phase 1 rows and 18 Phase 2 rows. The remaining 98 rows include five with partial evidence. Engine-specific support needs separate tests on each real engine.
+[PR #17](https://github.com/educonectgh/rust-tenancy-lab/pull/17) merged the Phase 1 evidence for 14 rows. The [Phase 2 review branch](https://github.com/educonectgh/rust-tenancy-lab/pull/22) covers 18 more. The remaining 98 rows include five with partial evidence. Engine-specific support needs separate tests on each real engine.
 
 ### Tenant management and lifecycle (TEN — 15)
 
 | ID | Capability | Baseline / priority | Phase | Implementation complete? | Acceptance criteria |
 |---|---|---|---|---|---|
-| TEN-01 | Central tenant registry | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Create, read, update and retire/delete A in the central registry without a tenant DB; list B unchanged; duplicate identity and unauthorized mutation rejected; failed write leaves prior state. |
-| TEN-02 | Custom tenant & domain model contracts | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Register app-defined tenant and domain records (e.g. school); resolve and enter scope without package-specific model inheritance; incompatible or missing contract fails explicitly. |
-| TEN-03 | Custom ID & tenant key column | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Round-trip integer, string and UUID identities with configurable key column; test ambiguous representations, empty/invalid values and namespace collisions; changing key mapping cannot redirect A to B. |
-| TEN-04 | Generated IDs; UUID, ULID, random int/string/hex, UUIDv7 | 4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Generate configured UUID, ULID, random integer/string/hex and UUIDv7 identities; validate form, preserve supplied ID and unique constraint under concurrent generation; collision retries bounded or fails without overwrite. |
-| TEN-05 | JSON data / virtual custom fields, internal keys | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Persist typed custom profile and JSON/virtual fields across read/update; reserved metadata cannot be overwritten by arbitrary custom attributes; reject malformed values without corruption. |
+| TEN-01 | Central tenant registry | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Create, read, update and retire/delete A in the central registry without a tenant DB; list B unchanged; duplicate identity and unauthorized mutation rejected; failed write leaves prior state. |
+| TEN-02 | Custom tenant & domain model contracts | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Register app-defined tenant and domain records (e.g. school); resolve and enter scope without package-specific model inheritance; incompatible or missing contract fails explicitly. |
+| TEN-03 | Custom ID & tenant key column | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Round-trip integer, string and UUID identities with configurable key column; test ambiguous representations, empty/invalid values and namespace collisions; changing key mapping cannot redirect A to B. |
+| TEN-04 | Generated IDs; UUID, ULID, random int/string/hex, UUIDv7 | 4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Generate configured UUID, ULID, random integer/string/hex and UUIDv7 identities; validate form, preserve supplied ID and unique constraint under concurrent generation; collision retries bounded or fails without overwrite. |
+| TEN-05 | JSON data / virtual custom fields, internal keys | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Persist typed custom profile and JSON/virtual fields across read/update; reserved metadata cannot be overwritten by arbitrary custom attributes; reject malformed values without corruption. |
 | TEN-06 | Encrypted tenant attributes and credentials | 3/4 / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Round-trip encrypted tenant attributes and credential references without plaintext at rest; rotate keys and verify authorized old/new handling; deny invalid key and redact serialization, errors and jobs. |
-| TEN-07 | Domains, ownership, primary domain and lowercasing | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Create normalized lower-case domain mapping, primary and additional domains, transfer only with authority; case-equivalent and simultaneous duplicate claims have one winner, no orphan domain. |
-| TEN-08 | Single-domain column records | 4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Use single-domain-column and separate multi-domain records to resolve identical contract; test duplicate normalization across configured registry and missing/invalid domain. |
+| TEN-07 | Domains, ownership, primary domain and lowercasing | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Create normalized lower-case domain mapping, primary and additional domains, transfer only with authority; case-equivalent and simultaneous duplicate claims have one winner, no orphan domain. |
+| TEN-08 | Single-domain column records | 4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Use single-domain-column and separate multi-domain records to resolve identical contract; test duplicate normalization across configured registry and missing/invalid domain. |
 | TEN-09 | Per-tenant DB parameters/templates | 3/4 / M | 3a | No | Configure safe distinct database name, host, credential and template for A/B; validate before provisioning; reject unsafe or colliding parameters and redact secrets. |
 | TEN-10 | Lifecycle pipeline sync/queued, customization | 3/4 / M | 4 | [No · partial](docs/PHASE_2.md) | Execute ordered customized synchronous lifecycle pipeline and queued equivalent (synchronous foundation in Phase 2, queued acceptance in Phase 4); inject failure mid-step, prevent activation, retry or compensate with visible outcome. |
 | TEN-11 | Pre-provisioned pending pool & default attrs | 4 / M | 5 | No | Pre-provision pending tenant resources and apply defaults satisfying configured schema; pending cannot resolve/authorize; failed preparation remains non-active and recoverable. |
@@ -115,18 +115,18 @@ The current review stack covers 14 Phase 1 rows and 18 Phase 2 rows. The remaini
 | ID | Capability | Baseline / priority | Phase | Implementation complete? | Acceptance criteria |
 |---|---|---|---|---|---|
 | CTX-01 | Automatic mode | 3/4 / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Execute normal tenant handler with automatically established correct scope; test simultaneous A/B and initialization failure; validate each resource as its phase ships (final regression Phase 6). |
-| CTX-02 | Manual mode / explicit resource selection | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Execute explicit central or tenant operation outside HTTP and with manual selection; missing, unauthorized or conflicting scope denies; restore caller. |
-| CTX-03 | Initialize by tenant/id, current/current-or-fail, reinitialize | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Initialize by record or ID, retrieve current/current-or-fail, refresh same tenant; invalid or stale identity fails, no-op/reinit semantics documented and tested; no implicit authority. |
-| CTX-04 | End, run, central, nested scope restore | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Return value from nested A/B/central operations; success, error, timeout, cancellation and panic unwind restore caller; denied nesting never enters unauthorized scope. |
+| CTX-02 | Manual mode / explicit resource selection | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Execute explicit central or tenant operation outside HTTP and with manual selection; missing, unauthorized or conflicting scope denies; restore caller. |
+| CTX-03 | Initialize by tenant/id, current/current-or-fail, reinitialize | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Initialize by record or ID, retrieve current/current-or-fail, refresh same tenant; invalid or stale identity fails, no-op/reinit semantics documented and tested; no implicit authority. |
+| CTX-04 | End, run, central, nested scope restore | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Return value from nested A/B/central operations; success, error, timeout, cancellation and panic unwind restore caller; denied nesting never enters unauthorized scope. |
 | CTX-05 | Run for multiple tenants, custom filter | 3/4 / M | 5 | No | Run all or filtered tenants; define deterministic ordering and fail/continue outcome, isolate each iteration, reject invalid filter; failed tenant cannot contaminate next; foundational single scope in Phase 1. |
 | CTX-06 | Custom bootstrapper and selection per tenant | 3/4 / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Register application lifecycle extension with declared selection/order; only selected resources start, reverse cleanup occurs; reject missing dependencies or invalid ordering rather than silently skip. |
 | CTX-07 | Partial failure and reverse completed bootstrappers | 4/hardening / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Inject failure after one extension completes; completed work unwinds once in reverse order, failing step handles its partial effects; failed cleanup quarantines resource and surfaces error. |
 | CTX-08 | App features register once | 3/4 / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Install enabled application feature once per app instance even with repeated tenant initialization; disabled stays inactive, contradictory config fails boot. |
-| CTX-09 | Tenant/domain lifecycle events | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Observe tenant/domain create/update/delete pre/post notifications with correct identity, payload and order; failed transaction does not emit success, document retries and delivery guarantees. |
+| CTX-09 | Tenant/domain lifecycle events | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Observe tenant/domain create/update/delete pre/post notifications with correct identity, payload and order; failed transaction does not emit success, document retries and delivery guarantees. |
 | CTX-10 | Tenancy lifecycle/bootstrap/revert events | 3/4 / M | 2 | [Yes · review pending](docs/PHASE_2.md) | Observe initialize/bootstrap/end/revert order; error and cleanup events match actual outcome and tenant; event handler failure never leaves ambient scope. |
 | CTX-11 | DB create/migrate/seed/rollback/delete events | 3/4 / M | 3a | No | Observe DB create/migrate/seed/rollback/delete events with correct target and outcome; success once per logical transition (deduplicate retries), failure not success; authorize subscribers. |
 | CTX-12 | Pending, maintenance, storage/symlink events | 4 / M | 5 | No | Observe pending claim, maintenance and storage/link lifecycle notifications; failed step emits accurate failure or no success; retries don't produce contradictory state. |
-| CTX-13 | Async task propagation and same-context sibling isolation | E / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Deterministically interleave sibling A/B futures in same caller, nested future, cancellation and supported spawned tasks; compare identity and memo/log markers; raw unsupported task denies; verify stream/worker propagation when added. |
+| CTX-13 | Async task propagation and same-context sibling isolation | E / M | 1 | [Yes · merged](docs/PHASE_1.md) | Deterministically interleave sibling A/B futures in same caller, nested future, cancellation and supported spawned tasks; compare identity and memo/log markers; raw unsupported task denies; verify stream/worker propagation when added. |
 
 ### Database provisioning, scoping and operations (DB — 30)
 
@@ -207,8 +207,8 @@ The current review stack covers 14 Phase 1 rows and 18 Phase 2 rows. The remaini
 | OPS-12 | Interactive tenant shell (tinker equivalent) | 4 / M | 6 | No | Provide authorized interactive scoped inspection/command equivalent; verify current tenant and prevent unauthorized central/other-tenant access; document restrictions and exit cleanup. |
 | OPS-13 | Maintenance, pending, symlink, token purge and RLS CLI | 4 / M | 5 | No | Run maintenance, pending, storage symlink, token purge and RLS commands; assert filters/privilege, dry-run and confirmation where destructive; errors report exact affected set. |
 | OPS-14 | Central and tenant command/migration selection | 3/4 / M | 5 | No | Select central vs explicit tenant targets for commands/migrations; invalid/empty selector fails, all requires explicit intent, summary and nonzero failures; migrations in 3a. |
-| OPS-15 | Test helpers, testing reset and isolation | 3/4 / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Provide test helper to establish fixture identity, scope and isolated backing resources; repeated/parallel tests get distinct names; clean on failure, no production config; expand and rerun in every subsequent phase. |
-| OPS-16 | Runtime cleanup and safety validation | E / M | 1 | [Yes · review pending](docs/PHASE_1.md) | Cancel scoped request or operation and verify cleanup/lease invalidation; reject unsafe boot configuration and audit redacted denial; add request/job/resource-specific coverage with each phase. |
+| OPS-15 | Test helpers, testing reset and isolation | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Provide test helper to establish fixture identity, scope and isolated backing resources; repeated/parallel tests get distinct names; clean on failure, no production config; expand and rerun in every subsequent phase. |
+| OPS-16 | Runtime cleanup and safety validation | E / M | 1 | [Yes · merged](docs/PHASE_1.md) | Cancel scoped request or operation and verify cleanup/lease invalidation; reject unsafe boot configuration and audit redacted denial; add request/job/resource-specific coverage with each phase. |
 
 ### Synchronization and integration equivalents (FEAT — 20)
 
@@ -237,16 +237,16 @@ The current review stack covers 14 Phase 1 rows and 18 Phase 2 rows. The remaini
 
 ### Coverage check
 
-| Group | IDs | Count | Implemented, awaiting review | Partial | Remaining |
-|---|---|---:|---:|---:|---:|
-| Tenant management and lifecycle | TEN-01–TEN-15 | 15 | 8 | 1 | 6 |
-| Identification and routing | ID-01–ID-15 | 15 | 11 | 1 | 3 |
-| Execution context, events and extension | CTX-01–CTX-13 | 13 | 10 | 0 | 3 |
-| Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 0 | 3 | 27 |
-| Resource isolation and authentication | RES-01–RES-21 | 21 | 0 | 0 | 21 |
-| Queues, console and testing | OPS-01–OPS-16 | 16 | 3 | 0 | 13 |
-| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 0 | 0 | 20 |
-| Total | All original IDs | 130 | 32 | 5 | 93 |
+| Group | IDs | Count | Merged | Awaiting review | Partial | Remaining |
+|---|---|---:|---:|---:|---:|---:|
+| Tenant management and lifecycle | TEN-01–TEN-15 | 15 | 7 | 1 | 1 | 6 |
+| Identification and routing | ID-01–ID-15 | 15 | 0 | 11 | 1 | 3 |
+| Execution context, events and extension | CTX-01–CTX-13 | 13 | 5 | 5 | 0 | 3 |
+| Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 0 | 0 | 3 | 27 |
+| Resource isolation and authentication | RES-01–RES-21 | 21 | 0 | 0 | 0 | 21 |
+| Queues, console and testing | OPS-01–OPS-16 | 16 | 2 | 1 | 0 | 13 |
+| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 0 | 0 | 0 | 20 |
+| Total | All original IDs | 130 | 14 | 18 | 5 | 93 |
 
 Baseline distribution: 83 both, 37 v4, 1 v4/hardening, 1 v4/Rust, 7 Rust-specific, 1 app documentation. Priority: 126 mandatory behavior, 3 optional extensions (DB-23, RES-21, OPS-08; security for exposed functionality remains mandatory), 1 mandatory documentation. Phase allocations: 1 = 14; 2 = 18; 4 = 20; 5 = 40; 6 = 11; 3a = 20; 3b = 7. Counts are counts of specification rows, not completed tests or runtime features.
 

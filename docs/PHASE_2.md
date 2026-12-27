@@ -2,7 +2,7 @@
 
 27 December 2026 · Laravel Rust 0.6.0 · awaiting owner review
 
-This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md). The owner authorized work alongside [Phase 1 review](PHASE_1.md). The earlier gate and the provider integration decision still require sign-off.
+This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md). The owner authorized work alongside [Phase 1 review](PHASE_1.md). The Phase 1 evidence merged in [#17](https://github.com/educonectgh/rust-tenancy-lab/pull/17). The provider decision and formal phase sign-off remain with the owner.
 
 | ID | Behavior exercised | Executable evidence |
 | --- | --- | --- |
@@ -34,6 +34,8 @@ This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md
 - **Storage.** The driver-free contract has no database dependency on a specific engine. The optional Laravel schema builder ran on SQLite. PostgreSQL, MySQL and MariaDB runtime behavior, DDL failure recovery, permissions and cross-tenant isolation remain unverified. No shared-row or production migration claim.
 
 ## Reproduce and review
+
+Local Rust 1.100.1 passed 45 tests with no default features and 91 with SQLite, including compile-fail examples. Formatting, Clippy and documentation passed. The initial SQLite run reported a lock error in the Phase 1 durable read stress test. The isolated test and full suite then passed unchanged. Treat SQLite lock contention as an availability risk. No failure retry or lease bypass was added. The [combined CI run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52070611672) covers [90f1214](https://github.com/educonectgh/rust-tenancy-lab/commit/90f121495a92f1f78d87a6376844b59623c5b5d9).
 
 Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI also runs locked tests on Rust 1.99.0. Check the exact head and results on the linked PRs before accepting.
 
