@@ -13,7 +13,7 @@ An independently designed, Rust-native multi-tenancy package for Laravel Rust. T
 - Progressively support the identified tenancy features and database strategies without imposing a PHP-style architecture.
 - Keep the package maintainable and ready for eventual open-source contribution.
 
-The package pins Laravel Rust 0.6.0. The original research baseline used 0.4.0. The project owner retains control of major architectural decisions, package naming, licensing and publication.
+The package targets the exact Laravel Rust 0.7.0 release. The signed-off Phase 1 and 2 evidence was obtained on 0.6.0; see the [upgrade verification](docs/UPGRADE_070.md) before claiming equivalent evidence. The original research baseline used 0.4.0. The project owner retains control of major architectural decisions, package naming, licensing and publication.
 
 ## Repository layout
 
