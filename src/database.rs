@@ -334,7 +334,7 @@ impl TenantConnection {
             #[cfg(feature = "postgres")]
             if let Some(path) = &self.search_path {
                 self.connection
-                    .query("SELECT pg_catalog.set_config('search_path', ?, true)")
+                    .query("SELECT pg_catalog.set_config('search_path', $1, true)")
                     .bind(path.as_str())
                     .scalar::<String>()
                     .await?
