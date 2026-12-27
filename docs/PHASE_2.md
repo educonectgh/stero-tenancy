@@ -2,7 +2,7 @@
 
 27 December 2026 · Laravel Rust 0.6.0 · awaiting owner review
 
-This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md). The owner authorized work alongside [Phase 1 review](PHASE_1.md). The earlier gate and the provider integration decision still require sign-off.
+This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md). The owner authorized work alongside [Phase 1 review](PHASE_1.md). The Phase 1 evidence merged in [#17](https://github.com/educonectgh/rust-tenancy-lab/pull/17). The provider decision and formal phase sign-off remain with the owner.
 
 | ID | Behavior exercised | Executable evidence |
 | --- | --- | --- |
@@ -38,6 +38,8 @@ The served-router case `served_router_rejects_raw_forwarding_and_scopes_global_m
 The case `shared_directory_fences_reassignment_at_admission_and_through_cleanup` uses two Laravel application instances with independent authorities over a shared in-process directory. A read lock pins observed ownership from atomic admission through lifecycle cleanup. Reassignment after the gateway's last lookup denies the stale admission, an active permit prevents reassignment, and the writer can acquire the lock after cleanup. This evidence applies to the single-process lab directory. See [automatic tests](../tests/automatic.rs).
 
 ## Reproduce and review
+
+Local Rust 1.100.1 passed 45 tests with no default features and 91 with SQLite, including compile-fail examples. Formatting, Clippy and documentation passed. The initial SQLite run reported a lock error in the Phase 1 durable read stress test. The isolated test and full suite then passed unchanged. Treat SQLite lock contention as an availability risk. No failure retry or lease bypass was added. The [combined CI run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52070611672) covers [90f1214](https://github.com/educonectgh/rust-tenancy-lab/commit/90f121495a92f1f78d87a6376844b59623c5b5d9).
 
 Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI runs SQLite and native-schema together on both pinned Rust versions and the driver-free core on Rust 1.100.1. Laravel Rust 0.6.0 requires a database driver when native-schema is enabled. SQLite is the lab's verified schema driver and is included in the default configuration. Check the exact head and results on the linked PRs before accepting.
 

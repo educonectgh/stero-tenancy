@@ -97,7 +97,7 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the Phase 2 provider extension and ordering plan before implementing provider registration, lifecycle integration and request identification. See the [Phase 2 entry gate](../SPEC.md#6-incremental-delivery-and-phase-gates).
+Review the Phase 2 evidence and the [feature completion table](../SPEC.md#coverage-check) against the exact revisions to be merged. Recheck the combined branch after any conflict resolution. Record owner sign-off before choosing the next database strategy.
 
 ## Open decisions
 
