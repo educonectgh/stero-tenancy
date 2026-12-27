@@ -105,7 +105,7 @@ The schema slice uses distinct PostgreSQL schemas and roles in one database. Pac
 
 The SQLite follow-up covers the in-memory portion of DB-07. The catalog uses one private connection per tenant and a trusted central initializer. The regression updates overlapping IDs in independent A/B stores, rejects the other tenant's connection name, and checks each value after reuse. The existing file-backed tests cover physical file ownership. See [SQLite catalog scope](../src/README.md#sqlite-catalogs) and the [isolation tests](../tests/database_isolation.rs).
 
-The crash-recovery fixture gives partial DB-08 evidence. After worker termination, rollback inspection and lease reconciliation, SQLite removes A's WAL/SHM files on clean close while B's open database retains its files and data. Package code does not remove sidecars by filename. A managed cleanup boundary and attachment enforcement evidence remain open. See the [recovery test](../tests/recovery.rs).
+The SQLite recovery fixture gives partial DB-08 evidence. Offline central maintenance can checkpoint a bound file only after retirement, worker exit and lease drain. SQLite removes sidecars on close while another open database retains its files and data. Native attachment enforcement beyond the checked runtime API remains open. See the [recovery tests](../tests/recovery.rs).
 
 Phase 3a acceptance remains open. The remaining work includes authorized provisioning and deletion, MySQL and MariaDB lab runs, credential rotation and aggregate pool limits, native model boundaries, and migration and seeding workflows. See the [Phase 3a exit criteria](../SPEC.md#6-incremental-delivery-and-phase-gates).
 

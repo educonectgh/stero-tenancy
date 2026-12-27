@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
+use laravel::config::database::{ConnectionConfig, Database, Source, SqliteOptions};
 use laravel::db::{Connection, DatabaseManager, FromRow, Transaction, Values, col};
 use same_file::Handle;
 
@@ -56,6 +56,11 @@ enum UpdateCount {
 struct ResourceFence {
     registry: Arc<SqliteRegistry>,
     revision: RegistryRevision,
+}
+
+#[derive(laravel::db::FromRow)]
+struct SqliteCheckpoint {
+    busy: i64,
 }
 
 fn match_durable(fence: Option<&ResourceFence>) -> laravel::Result<Option<Arc<DurableExecution>>> {
@@ -109,6 +114,64 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
         Self::open_durable_sqlite(registry, databases, false).await
+    }
+
+    /// Checkpoint the file bound to a retired tenant and let SQLite clean up
+    /// its sidecars on close. Run from the registry's central scope in an
+    /// offline maintenance process with the catalog bound before retirement.
+    /// Dedicated SQLite files must remain stable and all other users must be
+    /// stopped. The package never deletes database files or sidecars here.
+    pub async fn checkpoint_retired_sqlite(
+        &self,
+        retired: &RegistryRevision,
+    ) -> laravel::Result<()> {
+        let tenant = retired.tenant_id();
+        let name = self.names.get(tenant).ok_or(ScopeError::Conflict)?;
+        let fence = self.fences.get(name).ok_or(ScopeError::Conflict)?;
+        let attempt =
+            fence
+                .registry
+                .verifier()
+                .attempt(crate::audit::Action::Checkpoint, Some(tenant), None);
+        attempt.finish(self.checkpoint_retired_file(name, fence, retired).await)
+    }
+
+    async fn checkpoint_retired_file(
+        &self,
+        name: &str,
+        fence: &ResourceFence,
+        retired: &RegistryRevision,
+    ) -> laravel::Result<()> {
+        let registry = &fence.registry;
+        let _exclusive = registry.lock_stopped_workers()?;
+        let tenant = retired.tenant_id();
+        let record = registry
+            .get(tenant)
+            .await?
+            .ok_or(RegistryError::StaleRevision)?;
+        if record.is_active() || record.revision() != retired {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        if !registry.drain_status(tenant).await?.is_drained() {
+            return Err(RegistryError::DrainPending.into());
+        }
+        let connection = self.manager.connection(name)?;
+        let Source::Sqlite(options) = &connection.configuration().source else {
+            return Err(ScopeError::Conflict.into());
+        };
+        if options.in_memory || options.read_only || registry.is_registry_file(&options.filename)? {
+            return Err(ScopeError::Conflict.into());
+        }
+        registry.verifier().require_central()?;
+        let checkpoint = connection
+            .query("PRAGMA main.wal_checkpoint(TRUNCATE)")
+            .select_one_as::<SqliteCheckpoint>()
+            .await;
+        connection.close().await;
+        if !checkpoint?.is_some_and(|result| result.busy == 0) {
+            return Err(RegistryError::DrainPending.into());
+        }
+        Ok(())
     }
 
     async fn open_durable_sqlite(

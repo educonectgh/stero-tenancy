@@ -63,6 +63,15 @@ pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 }
 
 impl SqliteRegistry {
+    pub(crate) fn lock_stopped_workers(&self) -> laravel::Result<File> {
+        self.authority.require_central()?;
+        let exclusive = checked_file(&self.guard, &self.registry_id)?;
+        exclusive
+            .try_lock()
+            .map_err(|_| RegistryError::DrainPending)?;
+        Ok(exclusive)
+    }
+
     pub(super) fn register_worker(&self) -> laravel::Result<()> {
         let mut guards = WORKERS.lock().map_err(|_| RegistryError::InvalidStore)?;
         if !guards.contains_key(&self.guard) {
@@ -104,10 +113,7 @@ impl SqliteRegistry {
         if review.operator <= 0 || review.evidence <= 0 {
             return Err(RegistryError::InvalidReview.into());
         }
-        let exclusive = checked_file(&self.guard, &self.registry_id)?;
-        exclusive
-            .try_lock()
-            .map_err(|_| RegistryError::DrainPending)?;
+        let _exclusive = self.lock_stopped_workers()?;
         self.transact(async |tx| self.archive(tx, expected, review).await)
             .await
     }

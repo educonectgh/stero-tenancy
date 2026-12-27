@@ -22,6 +22,7 @@ pub enum Action {
     Domains,
     Transfer,
     Reconcile,
+    Checkpoint,
     Secrets,
 }
 
