@@ -2,6 +2,8 @@
 
 **Phase 1 — foundation, pending owner acceptance.** The [evidence index](PHASE_1.md) covers all fourteen functional rows and applicable security checks. The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
 
+The Phase 1 review follow-up covers concurrent writes through the durable SQLite catalog, rejected local tenant lifecycle operations, a typed application profile and canonical identity properties. The evidence index records the exact verification runs for the single-host lab.
+
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
 ## Completed or observed
