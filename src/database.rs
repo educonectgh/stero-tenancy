@@ -1,4 +1,7 @@
-//! Scoped access to explicitly owned SQLite databases through Laravel Rust.
+//! Scoped access to explicitly owned databases through Laravel Rust.
+
+#[cfg(feature = "postgres")]
+mod postgres;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +32,14 @@ pub struct TenantDatabases {
     names: HashMap<TenantId, String>,
     owners: HashMap<String, TenantSnapshot>,
     fences: HashMap<String, ResourceFence>,
+    update_count: UpdateCount,
+}
+
+#[derive(Clone, Copy)]
+enum UpdateCount {
+    SqliteChanges,
+    #[cfg(feature = "postgres")]
+    Native,
 }
 
 #[derive(Clone)]
@@ -113,19 +124,9 @@ impl TenantDatabases {
             if registry.is_registry_file(path)? {
                 return Err(ScopeError::Conflict.into());
             }
-            let record = registry
-                .get(tenant)
-                .await?
-                .ok_or(RegistryError::StaleRevision)?;
-            if !record.is_active() {
-                return Err(RegistryError::StaleRevision.into());
-            }
             fences.insert(
                 name.clone(),
-                ResourceFence {
-                    registry: registry.clone(),
-                    revision: record.revision().clone(),
-                },
+                ResourceFence::current(&registry, tenant).await?,
             );
         }
         registry.verifier().require_central()?;
@@ -178,6 +179,7 @@ impl TenantDatabases {
             names,
             owners,
             fences: HashMap::new(),
+            update_count: UpdateCount::SqliteChanges,
         })
     }
 
@@ -201,6 +203,21 @@ impl TenantDatabases {
             owner: owner.clone(),
             connection: self.manager.connection(name)?,
             fence: fence.cloned(),
+            update_count: self.update_count,
+        })
+    }
+}
+
+impl ResourceFence {
+    async fn current(registry: &Arc<SqliteRegistry>, tenant: &TenantId) -> laravel::Result<Self> {
+        let record = registry
+            .get(tenant)
+            .await?
+            .filter(|record| record.is_active())
+            .ok_or(RegistryError::StaleRevision)?;
+        Ok(Self {
+            registry: registry.clone(),
+            revision: record.revision().clone(),
         })
     }
 }
@@ -211,6 +228,7 @@ pub struct TenantConnection {
     owner: TenantSnapshot,
     connection: Connection,
     fence: Option<ResourceFence>,
+    update_count: UpdateCount,
 }
 
 impl TenantConnection {
@@ -249,9 +267,8 @@ impl TenantConnection {
     /// Set one text column on rows matching an integer `id` and return the row count.
     ///
     /// Use trusted table and column names and a table with a unique `id`. The
-    /// value is bound as data. Requires a catalog opened with
-    /// [`TenantDatabases::sqlite_writable`]. Inside a transaction, the update
-    /// runs in a savepoint and commits with the outer transaction.
+    /// value is bound as data. Requires a writable catalog. Inside a transaction,
+    /// the update runs in a savepoint and commits with the outer transaction.
     pub async fn update_text(
         &self,
         table: &str,
@@ -266,18 +283,22 @@ impl TenantConnection {
                 .filter(col("id").eq(id))
                 .update(Values::new().set(column, value))
                 .await?;
-            // SQLite's driver reports total_changes including trigger writes.
-            // Read the direct update count on this same pinned transaction.
-            if affected == 0 {
-                return Ok(0);
+            match connection.update_count {
+                UpdateCount::SqliteChanges if affected != 0 => {
+                    // total_changes includes triggers. Read the direct update
+                    // count on this same pinned transaction.
+                    let count = connection
+                        .connection
+                        .query("SELECT changes()")
+                        .scalar::<i64>()
+                        .await?
+                        .ok_or(ScopeError::Unavailable)?;
+                    Ok(u64::try_from(count)?)
+                }
+                UpdateCount::SqliteChanges => Ok(0),
+                #[cfg(feature = "postgres")]
+                UpdateCount::Native => Ok(affected),
             }
-            let count = connection
-                .connection
-                .query("SELECT changes()")
-                .scalar::<i64>()
-                .await?
-                .ok_or(ScopeError::Unavailable)?;
-            Ok(u64::try_from(count)?)
         })
         .await
     }

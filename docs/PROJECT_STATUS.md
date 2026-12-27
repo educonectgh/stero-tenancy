@@ -97,7 +97,9 @@ The [source directory](../src/README.md) describes the first responsibilities. E
 
 ## Next step
 
-Review the database strategy, engine order and enforcement design before starting structural database work. See the [Phase 3a entry gate](../SPEC.md#6-incremental-delivery-and-phase-gates).
+The owner approved PostgreSQL database-per-tenant as the first Phase 3a slice. PostgreSQL schema isolation follows, then the remaining SQLite acceptance work, MySQL and MariaDB. Phase 3b owns shared-row enforcement. See the [Phase 3a entry gate](../SPEC.md#6-incremental-delivery-and-phase-gates).
+
+The first slice uses an opt-in native PostgreSQL catalog backed by the existing single-host SQLite lease registry. The real-engine fixture exercises pre-provisioned databases, dedicated runtime roles, active transaction drain and cancellation. See the [supported scope and verification command](../src/README.md#postgresql-database-per-tenant-lab).
 
 ## Open decisions
 
