@@ -103,6 +103,8 @@ impl TenantMetadata {
             "active",
             "status",
             "metadata",
+            "primary_domain",
+            "domains",
         ];
         if properties.keys().any(|key| {
             RESERVED
@@ -246,6 +248,14 @@ impl SqliteRegistry {
         authority: &AuthorityVerifier,
         path: impl AsRef<Path>,
     ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(crate::audit::Action::Initialize, None, None);
+        attempt.finish(Self::try_create_sqlite(authority, path).await)
+    }
+
+    async fn try_create_sqlite(
+        authority: &AuthorityVerifier,
+        path: impl AsRef<Path>,
+    ) -> laravel::Result<Self> {
         within_central(authority, async {
             let registry_id = generation::new_registry_id()?;
             OpenOptions::new().write(true).create_new(true).open(path.as_ref())?;
@@ -320,6 +330,14 @@ impl SqliteRegistry {
         authority: &AuthorityVerifier,
         path: impl AsRef<Path>,
     ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(crate::audit::Action::Open, None, None);
+        attempt.finish(Self::try_open_sqlite(authority, path).await)
+    }
+
+    async fn try_open_sqlite(
+        authority: &AuthorityVerifier,
+        path: impl AsRef<Path>,
+    ) -> laravel::Result<Self> {
         within_central(authority, async {
             let connection = private_connection(path.as_ref())?;
             let registry_id = Box::pin(connection.transaction(async |tx| {
@@ -352,6 +370,17 @@ impl SqliteRegistry {
     /// Allocate a supplied canonical identity without replacing an existing
     /// allocation, including a retired tombstone.
     pub async fn create(
+        &self,
+        id: &TenantId,
+        metadata: &TenantMetadata,
+    ) -> laravel::Result<RegistryRecord> {
+        let attempt = self
+            .authority
+            .attempt(crate::audit::Action::Create, Some(id), None);
+        attempt.finish(self.try_create(id, metadata).await)
+    }
+
+    async fn try_create(
         &self,
         id: &TenantId,
         metadata: &TenantMetadata,
@@ -390,6 +419,22 @@ impl SqliteRegistry {
     /// Allocate a generated identity. Retry only an explicitly confirmed
     /// identity collision; errors or uncertain commits must not be retried.
     pub async fn create_generated<G: TenantIdGenerator>(
+        &self,
+        generator: &G,
+        namespace: Option<&TenantNamespace>,
+        metadata: &TenantMetadata,
+        max_attempts: u8,
+    ) -> laravel::Result<RegistryRecord> {
+        let attempt = self
+            .authority
+            .attempt(crate::audit::Action::Generate, None, None);
+        attempt.finish(
+            self.try_create_generated(generator, namespace, metadata, max_attempts)
+                .await,
+        )
+    }
+
+    async fn try_create_generated<G: TenantIdGenerator>(
         &self,
         generator: &G,
         namespace: Option<&TenantNamespace>,
@@ -479,18 +524,33 @@ impl SqliteRegistry {
         expected: &RegistryRevision,
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
-        self.change(expected, Change::Metadata(metadata)).await
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Metadata,
+            Some(expected.tenant_id()),
+            None,
+        );
+        attempt.finish(self.change(expected, Change::Metadata(metadata)).await)
     }
 
     /// Invalidate an observed active revision (e.g. policy changed).
     pub async fn rotate(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
-        self.change(expected, Change::Rotate).await
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Rotate,
+            Some(expected.tenant_id()),
+            None,
+        );
+        attempt.finish(self.change(expected, Change::Rotate).await)
     }
 
     /// Retire without releasing the identity for reuse. Resource cleanup,
     /// local grant revocation and reactivation are intentionally separate.
     pub async fn retire(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
-        self.change(expected, Change::Retire).await
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Retire,
+            Some(expected.tenant_id()),
+            None,
+        );
+        attempt.finish(self.change(expected, Change::Retire).await)
     }
 
     async fn change(

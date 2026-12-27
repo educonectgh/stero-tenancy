@@ -119,3 +119,7 @@ The trigger regression initially observed two affected rows for one direct updat
 ## Offline reconciliation proposal (SEC-05/12, OPS-16)
 
 [ADR-005](adr/0005-offline-reconciliation.md) supersedes earlier recovery limits only for the trusted single-host SQLite experiment. Fresh v4 files require the guard sidecar. [Process test](../tests/recovery.rs) covers live-worker denial, process death, rollback, revision and incident checks, atomic archival and resumed admission. Unknown business outcomes remain quarantined. External evidence and authorization must come from the application.
+
+## Administrative denial evidence and fixture reset (OPS-15/16, SEC-11)
+
+[Safety tests](../tests/safety.rs) exercise a fresh [synthetic registry helper](../tests/support/isolated.rs), parallel directories, panic cleanup, rejected central file mapping, denial identity, bounded retention and redaction. The package reserves domain columns in top-level metadata. [Audit limits](../src/README.md#reviewable-administrative-denials) include process-local retention and trusted policy references. The diagnostic buffer is separate from the offline recovery journal.

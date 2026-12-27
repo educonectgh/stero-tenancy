@@ -78,6 +78,20 @@ fn active() -> Option<Scope> {
     ACTIVE_SCOPE.try_with(Clone::clone).ok().flatten()
 }
 
+pub(crate) fn actor_for(verifier: &AuthorityVerifier) -> crate::audit::Actor {
+    use crate::audit::Actor;
+    let Some(scope) = active() else {
+        return Actor::Missing;
+    };
+    if !scope.credential.same_authority(verifier) {
+        return Actor::Foreign;
+    }
+    match &scope.credential.mode {
+        Mode::Central(_) => Actor::Central(scope.credential.actor),
+        Mode::Tenant(id, _) => Actor::Tenant(verifier.tag(id)),
+    }
+}
+
 fn current() -> Result<Scope, ScopeError> {
     let scope = active().ok_or(ScopeError::Missing)?;
     scope.check_fresh()?;

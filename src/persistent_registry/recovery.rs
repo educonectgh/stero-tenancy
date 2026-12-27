@@ -86,6 +86,19 @@ impl SqliteRegistry {
         expected: &RegistryRevision,
         review: Reconciliation,
     ) -> laravel::Result<u64> {
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Reconcile,
+            Some(expected.tenant_id()),
+            None,
+        );
+        attempt.finish(self.try_reconcile_stopped_workers(expected, review).await)
+    }
+
+    async fn try_reconcile_stopped_workers(
+        &self,
+        expected: &RegistryRevision,
+        review: Reconciliation,
+    ) -> laravel::Result<u64> {
         self.authority.require_central()?;
         self.verify_store_revision(expected)?;
         if review.operator <= 0 || review.evidence <= 0 {
