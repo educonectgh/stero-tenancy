@@ -30,6 +30,75 @@ fn inspector(dir: &Path, filename: &str) -> laravel::Result<laravel::db::Connect
     manager.connection("inspect")
 }
 
+#[tokio::test]
+async fn sqlite_checkpoint_requires_retirement_and_leaves_other_database_open()
+-> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let id = "school-a".parse()?;
+    issuer.activate(&id)?;
+    let first = inspector(directory.path(), "a.sqlite")?;
+    let other = inspector(directory.path(), "b.sqlite")?;
+    first
+        .query("CREATE TABLE records (id INTEGER PRIMARY KEY)")
+        .statement()
+        .await?;
+    other
+        .query("CREATE TABLE records (id INTEGER PRIMARY KEY)")
+        .statement()
+        .await?;
+    first.close().await;
+    let (catalog, retired) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(
+                &issuer.verifier(),
+                directory.path().join("central.sqlite"),
+            )
+            .await?,
+        );
+        let active = registry.create(&id, &TenantMetadata::default()).await?;
+        let catalog = TenantDatabases::sqlite_durable_writable(
+            registry.clone(),
+            [(id, "a".into(), directory.path().join("a.sqlite"))],
+        )
+        .await?;
+        let error = catalog
+            .checkpoint_retired_sqlite(active.revision())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<RegistryError>(),
+            Some(&RegistryError::StaleRevision)
+        );
+        let retired = registry.retire(active.revision()).await?;
+        Ok::<_, laravel::Error>((catalog, retired))
+    })
+    .await??;
+    assert!(
+        catalog
+            .checkpoint_retired_sqlite(retired.revision())
+            .await
+            .is_err()
+    );
+    run_central(
+        issuer.grant_central()?,
+        catalog.checkpoint_retired_sqlite(retired.revision()),
+    )
+    .await??;
+    assert!(!directory.path().join("a.sqlite-wal").exists());
+    assert!(!directory.path().join("a.sqlite-shm").exists());
+    assert!(directory.path().join("b.sqlite-wal").exists());
+    assert!(directory.path().join("b.sqlite-shm").exists());
+    assert_eq!(
+        other
+            .query("SELECT COUNT(*) FROM records")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    Ok(())
+}
+
 async fn crash_fixture() -> laravel::Result<()> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -102,10 +171,15 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
         .query("INSERT INTO records VALUES (1,'other')")
         .statement()
         .await?;
-    let (registry, record) = run_central(issuer.grant_central()?, async {
-        let r = SqliteRegistry::create_sqlite(&issuer.verifier(), &path).await?;
+    let (registry, record, catalog) = run_central(issuer.grant_central()?, async {
+        let r = Arc::new(SqliteRegistry::create_sqlite(&issuer.verifier(), &path).await?);
         let record = r.create(&id, &TenantMetadata::default()).await?;
-        Ok::<_, laravel::Error>((Arc::new(r), record))
+        let catalog = TenantDatabases::sqlite_durable_writable(
+            r.clone(),
+            [(id.clone(), "a".into(), dir.path().join("a.sqlite"))],
+        )
+        .await?;
+        Ok::<_, laravel::Error>((r, record, catalog))
     })
     .await??;
     let mut worker = Worker(
@@ -140,6 +214,14 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
     );
     let fresh = run_central(issuer.grant_central()?, async {
         let next = registry.rotate(record.revision()).await?;
+        let checkpoint = catalog
+            .checkpoint_retired_sqlite(next.revision())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            checkpoint.downcast_ref::<RegistryError>(),
+            Some(&RegistryError::DrainPending)
+        );
         let denied = registry
             .reconcile_stopped_workers(next.revision(), review)
             .await
