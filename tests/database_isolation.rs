@@ -835,3 +835,513 @@ async fn one_thousand_interleaved_sqlite_effects_stay_with_the_owner() -> larave
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn offline_sqlite_maintenance_checks_targets_and_commits_schema_with_history()
+-> laravel::Result<()> {
+    use rust_tenancy_lab::{
+        database::maintenance::{Change, Migration, Mode, Operation, Seeder, Selection},
+        durable::{DurableAuthority, run_durable_tenant},
+        persistent_registry::{
+            DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded, ReviewedOutcome,
+            SqliteRegistry, TenantMetadata,
+        },
+    };
+
+    let directory = tempfile::tempdir()?;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    let unlisted: TenantId = "unknown".parse()?;
+    let issuer = Authority::new();
+    for tenant in [&a, &b] {
+        issuer.activate(tenant)?;
+    }
+    let paths = [
+        directory.path().join("a.sqlite"),
+        directory.path().join("b.sqlite"),
+    ];
+    for path in &paths {
+        std::fs::File::create_new(path)?;
+    }
+    let (registry, catalog) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(
+                &issuer.verifier(),
+                directory.path().join("central.sqlite"),
+            )
+            .await?,
+        );
+        for tenant in [&a, &b] {
+            registry.create(tenant, &TenantMetadata::default()).await?;
+        }
+        let catalog = TenantDatabases::sqlite_durable_writable(
+            registry.clone(),
+            [
+                (a.clone(), "a".into(), paths[0].clone()),
+                (b.clone(), "b".into(), paths[1].clone()),
+            ],
+        )
+        .await?;
+        Ok::<_, laravel::Error>((registry, catalog))
+    })
+    .await??;
+    let create = Migration {
+        name: "records",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE records").statement().await?;
+                Ok(())
+            })
+        },
+    };
+    let failed_up = Migration {
+        name: "records",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE records (id INTEGER PRIMARY KEY)")
+                    .statement()
+                    .await?;
+                Err(std::io::Error::other("synthetic migration failure").into())
+            })
+        },
+        down: create.down,
+    };
+    let failed_down = Migration {
+        name: "records",
+        up: create.up,
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE records").statement().await?;
+                Err(std::io::Error::other("synthetic rollback failure").into())
+            })
+        },
+    };
+    let seed = Seeder {
+        name: "fixture",
+        run: |tx| {
+            Box::pin(async move {
+                tx.query("INSERT INTO records VALUES (1, 'fixture')")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+    };
+    let failed_id = laravel::str::Uuid::from_u128(1);
+    let applied_id = laravel::str::Uuid::from_u128(2);
+    assert!(registry.database_events(&a).await.is_err());
+    let selected = [a.clone()];
+    assert!(
+        catalog
+            .maintain_sqlite(
+                Selection::Selected(&selected),
+                &[],
+                &[],
+                Operation::Migrate,
+                Mode::Preview
+            )
+            .await
+            .is_err()
+    );
+
+    run_central(issuer.grant_central()?, async {
+        let migrations = [create];
+        let seeders = [seed];
+        let central = registry
+            .maintain_central(&migrations, &seeders, Operation::Migrate, Mode::Apply)
+            .await?;
+        assert_eq!(central.changes, [Change::Migrate("records")]);
+        let central = registry
+            .maintain_central(&migrations, &seeders, Operation::Seed, Mode::Apply)
+            .await?;
+        assert_eq!(central.changes, [Change::Seed("fixture")]);
+        assert!(
+            registry
+                .maintain_central(&migrations, &seeders, Operation::Migrate, Mode::Preview)
+                .await?
+                .changes
+                .is_empty()
+        );
+        for invalid in [
+            vec![],
+            vec![a.clone(), a.clone()],
+            vec![a.clone(), unlisted],
+        ] {
+            assert!(
+                catalog
+                    .maintain_sqlite(
+                        Selection::Selected(&invalid),
+                        &migrations,
+                        &seeders,
+                        Operation::Migrate,
+                        Mode::Apply
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        registry.install_database_events().await?;
+        registry.install_database_events().await?;
+        let record = registry.get(&a).await?.unwrap();
+        let revision = record.revision();
+        assert!(
+            catalog
+                .maintain_sqlite_recorded(
+                    revision,
+                    failed_id,
+                    &[failed_up],
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Apply
+                )
+                .await
+                .is_err()
+        );
+        let reopened = SqliteRegistry::open_sqlite(
+            &issuer.verifier(),
+            directory.path().join("central.sqlite"),
+        )
+        .await?;
+        let events = reopened.database_events(&a).await?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].operation_id, failed_id);
+        assert_eq!(events[0].outcome, DatabaseOutcome::Unconfirmed);
+        assert_eq!(
+            catalog
+                .maintain_sqlite_recorded(
+                    revision,
+                    applied_id,
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Apply
+                )
+                .await
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&DatabaseEventError::PendingReview)
+        );
+        assert_eq!(
+            catalog
+                .maintain_sqlite(
+                    Selection::Selected(&selected),
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Apply
+                )
+                .await
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&DatabaseEventError::PendingReview)
+        );
+        reopened
+            .review_database_event(
+                revision,
+                failed_id,
+                ReviewedOutcome::NoEffect,
+                1.try_into()?,
+            )
+            .await?;
+        let preview = catalog
+            .maintain_sqlite(
+                Selection::AllCatalogTenants,
+                &migrations,
+                &seeders,
+                Operation::Migrate,
+                Mode::Preview,
+            )
+            .await?;
+        assert_eq!(preview.len(), 2);
+        assert!(
+            preview
+                .iter()
+                .all(|report| !report.applied && report.changes == [Change::Migrate("records")])
+        );
+        let result = catalog
+            .maintain_sqlite_recorded(
+                revision,
+                applied_id,
+                &migrations,
+                &seeders,
+                Operation::Migrate,
+                Mode::Apply,
+            )
+            .await?;
+        let Recorded::Completed(report) = result else {
+            panic!("first application must run")
+        };
+        assert_eq!(report.changes, [Change::Migrate("records")]);
+        assert_eq!(
+            catalog
+                .maintain_sqlite_recorded(
+                    revision,
+                    applied_id,
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Apply
+                )
+                .await?,
+            Recorded::AlreadyCompleted
+        );
+        assert_eq!(
+            catalog
+                .maintain_sqlite_recorded(
+                    revision,
+                    applied_id,
+                    &migrations,
+                    &seeders,
+                    Operation::Seed,
+                    Mode::Apply
+                )
+                .await
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&DatabaseEventError::ReusedId)
+        );
+        let events = reopened.database_events(&a).await?;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].outcome, DatabaseOutcome::ReviewedNoEffect);
+        assert_eq!(events[0].review_evidence, Some(1));
+        assert_eq!(events[1].operation, DatabaseOperation::Migrate);
+        assert_eq!(events[1].outcome, DatabaseOutcome::Succeeded);
+        assert!(reopened.database_events(&b).await?.is_empty());
+        let rest = catalog
+            .maintain_sqlite(
+                Selection::AllCatalogTenants,
+                &migrations,
+                &seeders,
+                Operation::Migrate,
+                Mode::Apply,
+            )
+            .await?;
+        assert!(
+            rest.iter()
+                .find(|report| report.tenant == a)
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+        assert_eq!(
+            rest.iter()
+                .find(|report| report.tenant == b)
+                .unwrap()
+                .changes,
+            [Change::Migrate("records")]
+        );
+        let bad_seed = Seeder {
+            name: "fixture",
+            run: |tx| {
+                Box::pin(async move {
+                    tx.query("INSERT INTO records VALUES (1, 'uncommitted')")
+                        .statement()
+                        .await?;
+                    Err(std::io::Error::other("synthetic seed failure").into())
+                })
+            },
+        };
+        assert!(
+            catalog
+                .maintain_sqlite(
+                    Selection::Selected(&selected),
+                    &migrations,
+                    &[bad_seed],
+                    Operation::Seed,
+                    Mode::Apply
+                )
+                .await
+                .is_err()
+        );
+        for expected in [vec![Change::Seed("fixture")], vec![]] {
+            assert_eq!(
+                catalog
+                    .maintain_sqlite(
+                        Selection::Selected(&selected),
+                        &migrations,
+                        &seeders,
+                        Operation::Seed,
+                        Mode::Apply
+                    )
+                    .await?[0]
+                    .changes,
+                expected
+            );
+        }
+        assert!(
+            catalog
+                .maintain_sqlite(
+                    Selection::Selected(&selected),
+                    &migrations,
+                    &seeders,
+                    Operation::Fresh,
+                    Mode::Apply
+                )
+                .await
+                .is_err()
+        );
+        for operation in [Operation::RollbackLast, Operation::Fresh] {
+            assert!(
+                catalog
+                    .maintain_sqlite(
+                        Selection::Selected(&selected),
+                        std::slice::from_ref(&failed_down),
+                        &seeders,
+                        operation,
+                        Mode::ConfirmDestructive
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        let preview = catalog
+            .maintain_sqlite(
+                Selection::Selected(&selected),
+                &migrations,
+                &seeders,
+                Operation::Fresh,
+                Mode::Preview,
+            )
+            .await?;
+        assert_eq!(
+            preview[0].changes,
+            [
+                Change::Rollback("records"),
+                Change::ClearSeedHistory,
+                Change::Migrate("records")
+            ]
+        );
+        for (id, operation, mode) in [
+            (3, Operation::Fresh, Mode::ConfirmDestructive),
+            (4, Operation::Seed, Mode::Apply),
+        ] {
+            assert!(matches!(
+                catalog
+                    .maintain_sqlite_recorded(
+                        revision,
+                        laravel::str::Uuid::from_u128(id),
+                        &migrations,
+                        &seeders,
+                        operation,
+                        mode
+                    )
+                    .await?,
+                Recorded::Completed(_)
+            ));
+        }
+        let b_record = registry.get(&b).await?.unwrap();
+        let rolled_back = catalog
+            .maintain_sqlite_recorded(
+                b_record.revision(),
+                laravel::str::Uuid::from_u128(5),
+                &migrations,
+                &seeders,
+                Operation::RollbackLast,
+                Mode::ConfirmDestructive,
+            )
+            .await?;
+        assert!(matches!(rolled_back, Recorded::Completed(_)));
+        catalog
+            .maintain_sqlite(
+                Selection::Selected(std::slice::from_ref(&b)),
+                &migrations,
+                &seeders,
+                Operation::Migrate,
+                Mode::Apply,
+            )
+            .await?;
+        assert_eq!(
+            reopened.database_events(&b).await?[0].operation,
+            DatabaseOperation::Rollback
+        );
+        assert_eq!(
+            reopened
+                .database_events(&a)
+                .await?
+                .into_iter()
+                .map(|event| event.operation)
+                .collect::<Vec<_>>(),
+            [
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Fresh,
+                DatabaseOperation::Seed
+            ]
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+
+    let authority = DurableAuthority::new(issuer.clone(), registry)?;
+    let grants = run_central(issuer.grant_central()?, async {
+        Ok::<_, laravel::Error>([
+            authority.authorize(authority.observe(&a).await?)?,
+            authority.authorize(authority.observe(&b).await?)?,
+        ])
+    })
+    .await??;
+    for (grant, expected) in grants.into_iter().zip([Some("fixture"), None]) {
+        run_durable_tenant(grant, async {
+            let record = catalog.current()?.find::<Record>("records", 1).await?;
+            assert_eq!(record.as_ref().map(|row| row.marker.as_str()), expected);
+            Ok(())
+        })
+        .await?;
+    }
+    assert!(
+        run_central(
+            issuer.grant_central()?,
+            catalog.maintain_sqlite(
+                Selection::Selected(&selected),
+                &[],
+                &[],
+                Operation::Fresh,
+                Mode::ConfirmDestructive,
+            )
+        )
+        .await?
+        .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_catalog_denies_a_path_replaced_after_registration() -> laravel::Result<()> {
+    let fixture = Fixture::new().await?;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    let path_a = fixture.directory.path().join("database-a.sqlite");
+    let path_b = fixture.directory.path().join("database-b.sqlite");
+    std::fs::rename(&path_a, path_a.with_extension("original"))?;
+    std::fs::hard_link(path_b, path_a)?;
+    run_tenant(grant(&fixture.issuer, &a), async {
+        let handle = fixture.databases.current()?;
+        assert!(handle.find::<Record>("records", 1).await.is_err());
+        assert!(
+            handle
+                .update_text("records", 1, "marker", "wrong")
+                .await
+                .is_err()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    run_tenant(grant(&fixture.issuer, &b), async {
+        assert_eq!(
+            read(&fixture.databases.current()?).await?,
+            "record for school B"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}

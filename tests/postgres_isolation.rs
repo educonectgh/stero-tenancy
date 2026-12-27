@@ -412,3 +412,464 @@ async fn exercise() -> laravel::Result<()> {
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_retired_owner()
+-> laravel::Result<()> {
+    use laravel::str::Uuid;
+    use rust_tenancy_lab::database::{PostgresProvisioner, ProvisioningError, ServerAllocation};
+    use rust_tenancy_lab::persistent_registry::{DatabaseOperation, DatabaseOutcome, Recorded};
+
+    let port = std::env::var("TENANCY_POSTGRES_PORT")?.parse()?;
+    let options = PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .username("postgres")
+        .password("fixture-admin")
+        .database("postgres")
+        .ssl_mode(SslMode::Disable);
+    let admin = native(options.clone())?;
+    for sql in [
+        "CREATE ROLE provision_limited LOGIN PASSWORD 'fixture-limited'",
+        "GRANT CONNECT ON DATABASE postgres TO provision_limited",
+    ] {
+        admin.query(sql).unprepared().await?;
+    }
+
+    admin
+        .query("CREATE DATABASE provision_template")
+        .unprepared()
+        .await?;
+    let template = native(options.clone().database("provision_template"))?;
+    template.query("CREATE TABLE inherited_fixture (marker text NOT NULL); INSERT INTO inherited_fixture VALUES ('template')").unprepared().await?;
+    template.close().await;
+    admin
+        .query("ALTER DATABASE provision_template WITH IS_TEMPLATE true ALLOW_CONNECTIONS false")
+        .unprepared()
+        .await?;
+
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let a = "school-a".parse::<TenantId>()?;
+    let b = "school-b".parse::<TenantId>()?;
+    let (registry, provisioner, a_revision, b_revision) =
+        run_central(issuer.grant_central()?, async {
+            let registry = Arc::new(
+                SqliteRegistry::create_sqlite(
+                    &issuer.verifier(),
+                    directory.path().join("provision.sqlite"),
+                )
+                .await?,
+            );
+            let a_revision = registry
+                .create(&a, &TenantMetadata::default())
+                .await?
+                .revision()
+                .clone();
+            let b_revision = registry
+                .create(&b, &TenantMetadata::default())
+                .await?
+                .revision()
+                .clone();
+            let allocation =
+                |tenant: &TenantId, component: &str, role: &str, token: &str| ServerAllocation {
+                    tenant: tenant.clone(),
+                    database_component: component.into(),
+                    runtime_role: role.into(),
+                    allocation_id: Uuid::parse_str(token).unwrap(),
+                };
+            let a_allocation = || {
+                allocation(
+                    &a,
+                    "a",
+                    "provision_a",
+                    "11111111-1111-4111-8111-111111111111",
+                )
+            };
+            let b_allocation = || {
+                allocation(
+                    &b,
+                    "b",
+                    "provision_b",
+                    "22222222-2222-4222-8222-222222222222",
+                )
+            };
+            let invalid = allocation(
+                &b,
+                "b;bad",
+                "provision_b",
+                "22222222-2222-4222-8222-222222222222",
+            );
+            assert!(
+                PostgresProvisioner::new(
+                    registry.clone(),
+                    options.clone(),
+                    "newtenant_",
+                    "_db",
+                    [a_allocation(), invalid]
+                )
+                .is_err()
+            );
+            let provisioner = PostgresProvisioner::new(
+                registry.clone(),
+                options.clone(),
+                "newtenant_",
+                "_db",
+                [a_allocation(), b_allocation()],
+            )?;
+            let provisioner = provisioner.with_template("provision_template")?;
+            provisioner.prepare_runtime_login(&a_revision).await?;
+            provisioner.prepare_runtime_login(&b_revision).await?;
+            let denied = provisioner.delete_retired(&a_revision).await.unwrap_err();
+            assert_eq!(denied.downcast_ref(), Some(&RegistryError::StaleRevision));
+            let limited = PostgresProvisioner::new(
+                registry.clone(),
+                options
+                    .clone()
+                    .username("provision_limited")
+                    .password("fixture-limited"),
+                "newtenant_",
+                "_db",
+                [a_allocation()],
+            )?;
+            assert_eq!(
+                limited
+                    .create(&a_revision)
+                    .await
+                    .unwrap_err()
+                    .downcast_ref(),
+                Some(&ProvisioningError::CreateUnconfirmed)
+            );
+            registry.install_database_events().await?;
+            let id = Uuid::from_u128(1);
+            assert_eq!(
+                provisioner.create_recorded(&a_revision, id).await?,
+                Recorded::Completed(())
+            );
+            assert_eq!(
+                provisioner.create_recorded(&a_revision, id).await?,
+                Recorded::AlreadyCompleted
+            );
+            let duplicate = provisioner.create(&a_revision).await.unwrap_err();
+            assert_eq!(
+                duplicate.downcast_ref(),
+                Some(&ProvisioningError::CreateUnconfirmed)
+            );
+            provisioner.create(&b_revision).await?;
+            use rust_tenancy_lab::database::maintenance::{
+                Change, Migration, Mode, Operation, Seeder, ServerSelection,
+            };
+            let migrations = [Migration {
+                name: "records",
+                up: |tx| {
+                    Box::pin(async move {
+                        tx.query("CREATE TABLE records (id bigint PRIMARY KEY, marker text)")
+                            .unprepared()
+                            .await?;
+                        Ok(())
+                    })
+                },
+                down: |tx| Box::pin(async move { tx.schema().drop("records").await }),
+            }];
+            let seeders = [Seeder {
+                name: "sample",
+                run: |tx| {
+                    Box::pin(async move {
+                        tx.query("INSERT INTO records VALUES (1, 'provisioned')")
+                            .statement()
+                            .await?;
+                        Ok(())
+                    })
+                },
+            }];
+            let preview = provisioner
+                .maintain(
+                    &a_revision,
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Preview,
+                )
+                .await?;
+            assert!(!preview.applied);
+            assert_eq!(preview.changes, [Change::Migrate("records")]);
+            let batch = provisioner
+                .maintain_selection(
+                    ServerSelection::AllActiveAllocations,
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Preview,
+                )
+                .await?;
+            assert_eq!(
+                batch
+                    .iter()
+                    .map(|report| &report.tenant)
+                    .collect::<Vec<_>>(),
+                [&a, &b]
+            );
+            let unknown = [a_revision.clone(), a_revision.clone()];
+            assert!(
+                provisioner
+                    .maintain_selection(
+                        ServerSelection::Selected(&unknown),
+                        &migrations,
+                        &seeders,
+                        Operation::Migrate,
+                        Mode::Apply
+                    )
+                    .await
+                    .is_err()
+            );
+
+            provisioner
+                .maintain(
+                    &a_revision,
+                    &migrations,
+                    &seeders,
+                    Operation::Migrate,
+                    Mode::Apply,
+                )
+                .await?;
+            provisioner
+                .maintain(
+                    &a_revision,
+                    &migrations,
+                    &seeders,
+                    Operation::Seed,
+                    Mode::Apply,
+                )
+                .await?;
+            assert!(
+                provisioner
+                    .maintain(
+                        &a_revision,
+                        &migrations,
+                        &seeders,
+                        Operation::Seed,
+                        Mode::Apply
+                    )
+                    .await?
+                    .changes
+                    .is_empty()
+            );
+
+            let failing_down = [Migration {
+                name: "records",
+                up: migrations[0].up,
+                down: |tx| {
+                    Box::pin(async move {
+                        tx.schema().drop("records").await?;
+                        Err(std::io::Error::other("synthetic PostgreSQL rollback failure").into())
+                    })
+                },
+            }];
+            assert!(
+                provisioner
+                    .maintain(
+                        &a_revision,
+                        &failing_down,
+                        &seeders,
+                        Operation::Fresh,
+                        Mode::ConfirmDestructive
+                    )
+                    .await
+                    .is_err()
+            );
+            let snapshot = native(options.clone().database("newtenant_a_db"))?;
+            assert_eq!(
+                snapshot
+                    .query("SELECT marker FROM records WHERE id = 1")
+                    .scalar::<String>()
+                    .await?
+                    .as_deref(),
+                Some("provisioned")
+            );
+            snapshot.close().await;
+
+            let fresh = provisioner
+                .maintain(
+                    &a_revision,
+                    &migrations,
+                    &seeders,
+                    Operation::Fresh,
+                    Mode::ConfirmDestructive,
+                )
+                .await?;
+            assert_eq!(
+                fresh.changes,
+                [
+                    Change::Rollback("records"),
+                    Change::ClearSeedHistory,
+                    Change::Migrate("records")
+                ]
+            );
+            provisioner
+                .maintain(
+                    &a_revision,
+                    &migrations,
+                    &seeders,
+                    Operation::Seed,
+                    Mode::Apply,
+                )
+                .await?;
+            assert!(
+                provisioner
+                    .grant_runtime_tables(&a_revision, &["records", "missing_fixture"])
+                    .await
+                    .is_err()
+            );
+            let inspector = native(options.clone().database("newtenant_a_db"))?;
+            assert_eq!(
+                inspector
+                    .query("SELECT has_table_privilege('provision_a', 'public.records', 'SELECT')")
+                    .scalar::<bool>()
+                    .await?,
+                Some(false)
+            );
+            inspector.close().await;
+            provisioner
+                .grant_runtime_tables(&a_revision, &["records", "inherited_fixture"])
+                .await?;
+            provisioner
+                .grant_runtime_tables(&b_revision, &["inherited_fixture"])
+                .await?;
+            for sql in [
+                "ALTER ROLE provision_a LOGIN PASSWORD 'fixture-provision-a'",
+                "ALTER ROLE provision_b LOGIN PASSWORD 'fixture-provision-b'",
+            ] {
+                admin.query(sql).unprepared().await?;
+            }
+            Ok::<_, laravel::Error>((registry, provisioner, a_revision, b_revision))
+        })
+        .await??;
+    assert!(provisioner.delete_retired(&a_revision).await.is_err());
+
+    let a_runtime = options
+        .clone()
+        .database("newtenant_a_db")
+        .username("provision_a")
+        .password("fixture-provision-a");
+    let b_runtime = options
+        .clone()
+        .database("newtenant_b_db")
+        .username("provision_b")
+        .password("fixture-provision-b");
+    let b_connection = native(b_runtime)?;
+    assert_eq!(
+        b_connection
+            .query("SELECT current_database()")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("newtenant_b_db")
+    );
+    let forbidden = native(a_runtime.clone().database("newtenant_b_db"))?;
+    assert!(
+        forbidden
+            .query("SELECT current_database()")
+            .scalar::<String>()
+            .await
+            .is_err()
+    );
+    let a_connection = native(a_runtime)?;
+    assert_eq!(
+        a_connection
+            .query("SELECT marker FROM inherited_fixture")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("template")
+    );
+    assert_eq!(
+        a_connection
+            .query("SELECT marker FROM records WHERE id = 1")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("provisioned")
+    );
+    assert!(
+        b_connection
+            .query("SELECT marker FROM records")
+            .scalar::<String>()
+            .await
+            .is_err()
+    );
+
+    assert_eq!(
+        a_connection
+            .query("SELECT current_database()")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("newtenant_a_db")
+    );
+
+    run_central(issuer.grant_central()?, async {
+        let retired = registry.retire(&a_revision).await?;
+        let denied = provisioner
+            .delete_retired(retired.revision())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.downcast_ref(),
+            Some(&ProvisioningError::DeleteUnconfirmed)
+        );
+        a_connection.close().await;
+        let id = Uuid::from_u128(2);
+        assert_eq!(
+            provisioner
+                .delete_retired_recorded(retired.revision(), id)
+                .await?,
+            Recorded::Completed(())
+        );
+        assert_eq!(
+            provisioner
+                .delete_retired_recorded(retired.revision(), id)
+                .await?,
+            Recorded::AlreadyCompleted
+        );
+        let events = registry.database_events(&a).await?;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].operation, DatabaseOperation::Create);
+        assert_eq!(events[1].operation, DatabaseOperation::Delete);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.outcome == DatabaseOutcome::Succeeded)
+        );
+        assert_eq!(
+            admin
+                .query(
+                    "SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'newtenant_a_db'"
+                )
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        assert_eq!(
+            b_connection
+                .query("SELECT current_database()")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("newtenant_b_db")
+        );
+        assert_eq!(
+            admin
+                .query("SELECT current_database()")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("postgres")
+        );
+        b_connection.close().await;
+        let retired = registry.retire(&b_revision).await?;
+        provisioner.delete_retired(retired.revision()).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}

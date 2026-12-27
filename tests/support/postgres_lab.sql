@@ -135,3 +135,65 @@ SELECT 1::bigint AS id, pg_backend_pid() AS pid,
        set_config('search_path', 'tenant_b', false) AS marker;
 CREATE VIEW tenant_a.backend AS SELECT 1::bigint AS id, pg_backend_pid() AS pid;
 GRANT SELECT ON tenant_a.drift, tenant_a.backend TO schema_a_user;
+
+-- Independent writer/standby routing fixture.
+\connect postgres
+CREATE ROLE replica_a LOGIN PASSWORD 'fixture-replica-a';
+CREATE ROLE replica_b LOGIN PASSWORD 'fixture-replica-b';
+CREATE DATABASE replica_tenant_a;
+CREATE DATABASE replica_tenant_b;
+REVOKE ALL ON DATABASE replica_tenant_a, replica_tenant_b FROM PUBLIC;
+GRANT CONNECT ON DATABASE replica_tenant_a TO replica_a;
+GRANT CONNECT ON DATABASE replica_tenant_b TO replica_b;
+
+\connect replica_tenant_a
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'A');
+CREATE VIEW routing AS SELECT 1::bigint AS id, pg_is_in_recovery() AS standby;
+GRANT SELECT, UPDATE ON records TO replica_a;
+GRANT SELECT ON routing TO replica_a;
+
+\connect replica_tenant_b
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'B');
+CREATE VIEW routing AS SELECT 1::bigint AS id, pg_is_in_recovery() AS standby;
+GRANT SELECT, UPDATE ON records TO replica_b;
+GRANT SELECT ON routing TO replica_b;
+
+\connect postgres
+CREATE ROLE tls_a LOGIN PASSWORD 'fixture-tls-a';
+CREATE ROLE tls_b LOGIN PASSWORD 'fixture-tls-b';
+CREATE DATABASE tls_tenant_a;
+CREATE DATABASE tls_tenant_b;
+REVOKE ALL ON DATABASE tls_tenant_a, tls_tenant_b FROM PUBLIC;
+GRANT CONNECT ON DATABASE tls_tenant_a TO tls_a;
+GRANT CONNECT ON DATABASE tls_tenant_b TO tls_b;
+
+\connect tls_tenant_a
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'tls-A');
+GRANT SELECT ON records TO tls_a;
+
+\connect tls_tenant_b
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'tls-B');
+GRANT SELECT ON records TO tls_b;
+
+\connect postgres
+CREATE ROLE spread_a LOGIN PASSWORD 'fixture-spread-a';
+CREATE ROLE spread_b LOGIN PASSWORD 'fixture-spread-b';
+CREATE DATABASE spread_tenant_a;
+CREATE DATABASE spread_tenant_b;
+REVOKE ALL ON DATABASE spread_tenant_a, spread_tenant_b FROM PUBLIC;
+GRANT CONNECT ON DATABASE spread_tenant_a TO spread_a;
+GRANT CONNECT ON DATABASE spread_tenant_b TO spread_b;
+
+\connect spread_tenant_a
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'A');
+GRANT SELECT, UPDATE ON records TO spread_a;
+
+\connect spread_tenant_b
+CREATE TABLE records (id BIGINT PRIMARY KEY, marker TEXT NOT NULL);
+INSERT INTO records VALUES (1, 'B');
+GRANT SELECT, UPDATE ON records TO spread_b;

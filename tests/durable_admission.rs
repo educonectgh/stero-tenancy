@@ -147,6 +147,13 @@ impl Fixture {
                 .statement()
                 .await
                 .unwrap();
+            conn.query("CREATE TABLE children (id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL, marker TEXT NOT NULL)")
+                .statement().await.unwrap();
+            conn.query("INSERT INTO children VALUES (1, 1, ?)")
+                .bind(marker)
+                .statement()
+                .await
+                .unwrap();
             conn.close().await;
             mappings.push((id.clone(), name.to_owned(), path));
         }
@@ -622,4 +629,202 @@ async fn concurrent_durable_reads_and_writes_preserve_physical_ownership() {
         );
         assert!(f.second.drain(id).await.is_drained());
     }
+}
+
+#[tokio::test]
+async fn explicit_registry_read_is_limited_to_the_admitted_tenant_and_revision() {
+    let fixture = Fixture::new().await;
+    let first = &fixture.first;
+    let second = &fixture.second;
+    let tenant = &fixture.ids[0];
+    assert!(first.registry.read_authorized_tenant().await.is_err());
+    run_durable_tenant(first.grant(tenant).await, async {
+        assert!(first.registry.read_authorized_tenant().await.is_err());
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let grant = run_central(first.issuer.grant_central().unwrap(), async {
+        let authority = first.authority();
+        let candidate = authority.observe(tenant).await.unwrap();
+        authority.authorize_with_registry_read(candidate).unwrap()
+    })
+    .await
+    .unwrap();
+    let (checked, begin_rotation) = oneshot::channel();
+    let (rotated, end_rotation) = oneshot::channel();
+    let (execution, ()) = tokio::join!(
+        run_durable_tenant(grant, async {
+            let read = first.registry.read_authorized_tenant().await?;
+            assert_eq!(read.tenant_id(), tenant);
+            assert_eq!(current_tenant()?, *tenant);
+            assert!(first.registry.get(&fixture.ids[1]).await.is_err());
+            assert!(first.registry.rotate(read.revision()).await.is_err());
+            assert!(second.registry.read_authorized_tenant().await.is_err());
+            checked.send(()).unwrap();
+            end_rotation.await?;
+            let stale = first.registry.read_authorized_tenant().await.unwrap_err();
+            assert_eq!(stale.downcast_ref(), Some(&RegistryError::StaleRevision));
+            Ok(())
+        }),
+        async {
+            begin_rotation.await.unwrap();
+            second.rotate(tenant).await;
+            rotated.send(()).unwrap();
+        },
+    );
+    execution.unwrap();
+}
+
+#[laravel::model::model(table = "records")]
+struct OwnedRecord {
+    pub id: i64,
+    pub marker: String,
+}
+
+#[laravel::model::model(table = "children")]
+struct OwnedChild {
+    pub id: i64,
+    pub record_id: i64,
+    pub marker: String,
+}
+
+#[laravel::model::model(table = "records", connection = "central")]
+struct CentralRecord {
+    pub id: i64,
+    pub marker: String,
+}
+
+#[tokio::test]
+async fn loaded_models_and_relations_keep_the_original_catalog_binding() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let a = &fixture.ids[0];
+    let b = &fixture.ids[1];
+    let catalog = fixture.first.catalog(&fixture.mappings).await;
+    let mut loaded = run_durable_tenant(fixture.first.grant(a).await, async {
+        let conn = catalog.current()?;
+        let mut model = conn.load_model::<OwnedRecord>(1).await?.unwrap();
+        assert_eq!(model.column(OwnedRecord::marker), "A");
+        assert!(conn.load_model::<CentralRecord>(1).await.is_err());
+        let children = model.children(OwnedChild::record_id, 4.try_into()?).await?;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].column(OwnedChild::marker), "A");
+        assert_eq!(
+            model.update_text(OwnedRecord::marker, "A-updated").await?,
+            1
+        );
+        assert_eq!(model.column(OwnedRecord::marker), "A-updated");
+        Ok(model)
+    })
+    .await?;
+
+    run_durable_tenant(fixture.first.grant(b).await, async {
+        assert!(
+            loaded
+                .update_text(OwnedRecord::marker, "cross-tenant")
+                .await
+                .is_err()
+        );
+        assert!(
+            loaded
+                .children(OwnedChild::record_id, 4.try_into()?)
+                .await
+                .is_err()
+        );
+        let own = catalog
+            .current()?
+            .load_model::<OwnedRecord>(1)
+            .await?
+            .unwrap();
+        assert_eq!(own.column(OwnedRecord::marker), "B");
+        let children = own.children(OwnedChild::record_id, 4.try_into()?).await?;
+        assert_eq!(children[0].column(OwnedChild::marker), "B");
+        Ok(())
+    })
+    .await?;
+
+    fixture.second.rotate(a).await;
+    let fresh = fixture.first.catalog(&fixture.mappings).await;
+    run_durable_tenant(fixture.first.grant(a).await, async {
+        assert!(
+            loaded
+                .update_text(OwnedRecord::marker, "stale")
+                .await
+                .is_err()
+        );
+        assert_eq!(read(&fresh.current()?).await?, "A-updated");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn streaming_holds_a_lease_and_stops_delivery_after_registry_rotation() -> laravel::Result<()>
+{
+    let fixture = Fixture::new().await;
+    let a = &fixture.ids[0];
+    let catalog = fixture.first.catalog(&fixture.mappings).await;
+    let holder = run_durable_tenant(fixture.first.grant(a).await, async {
+        let conn = catalog.current()?;
+        conn.insert(
+            "records",
+            [
+                ("id".into(), 2i64.into()),
+                ("marker".into(), "second".into()),
+            ],
+        )
+        .await?;
+        Ok(conn)
+    })
+    .await?;
+    assert!(
+        holder
+            .visit::<Record, _, _>("records", async |_| panic!("unscoped cursor ran"))
+            .await
+            .is_err()
+    );
+    assert!(
+        run_durable_tenant(fixture.first.grant(&fixture.ids[1]).await, async {
+            holder
+                .visit::<Record, _, _>("records", async |_| panic!("foreign cursor ran"))
+                .await
+        })
+        .await
+        .is_err()
+    );
+
+    let (announce, streaming) = oneshot::channel();
+    let (resume, paused) = oneshot::channel();
+    let task = tokio::spawn(run_durable_tenant(
+        fixture.first.grant(a).await,
+        async move {
+            let mut announced = Some(announce);
+            let mut paused = Some(paused);
+            holder
+                .visit::<Record, _, _>("records", |row| {
+                    let announced = announced
+                        .take()
+                        .expect("stale cursor delivered another row");
+                    let paused = paused.take().unwrap();
+                    let connection = holder.clone();
+                    async move {
+                        assert_eq!(row.marker, "A");
+                        assert!(connection.find::<Record>("records", 1).await.is_err());
+                        announced.send(()).unwrap();
+                        paused.await.unwrap();
+                        Ok(())
+                    }
+                })
+                .await
+        },
+    ));
+    streaming.await?;
+    assert_eq!(fixture.second.drain(a).await.operations, 1);
+    fixture.second.rotate(a).await;
+    assert_eq!(fixture.second.drain(a).await.stale, 2);
+    resume.send(()).unwrap();
+    denied(task.await?, RegistryError::StaleRevision);
+    assert_eq!(fixture.second.drain(a).await.operations, 1);
+    Ok(())
 }

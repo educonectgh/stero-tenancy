@@ -84,6 +84,18 @@ jobs:
           POSTGRES_PASSWORD: fixture-admin
         ports:
           - 5432/tcp
+          - 5433/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      secondary:
+        image: postgres:18.7
+        env:
+          POSTGRES_PASSWORD: fixture-admin
+        ports:
+          - 5432/tcp
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -99,10 +111,49 @@ jobs:
         env:
           PGPASSWORD: fixture-admin
           TENANCY_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$TENANCY_POSTGRES_PORT" -U postgres -d postgres -f tests/support/postgres_lab.sql
+          TENANCY_POSTGRES_OTHER_PORT: ${{ job.services.secondary.ports[5432] }}
+        run: |
+          for port in "$TENANCY_POSTGRES_PORT" "$TENANCY_POSTGRES_OTHER_PORT"; do
+            psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d postgres -f tests/support/postgres_lab.sql
+          done
+      - name: Start disposable physical standby
+        env:
+          POSTGRES_FIXTURE: ${{ job.services.postgres.id }}
+        run: docker exec -i --user postgres "$POSTGRES_FIXTURE" sh -s < tests/support/start_postgres_standby.sh
+      - name: Enable TLS with a disposable fixture CA
+        env:
+          POSTGRES_FIXTURE: ${{ job.services.postgres.id }}
+        run: sh tests/support/enable_postgres_tls.sh "$POSTGRES_FIXTURE" "$RUNNER_TEMP/tenancy-postgres-ca.crt"
       - name: Test PostgreSQL isolation and cleanup
         env:
           TENANCY_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: cargo +1.100.1 test --locked --features postgres --test postgres_isolation --test postgres_shared --test postgres_shared_schema
+          TENANCY_POSTGRES_OTHER_PORT: ${{ job.services.secondary.ports[5432] }}
+          TENANCY_POSTGRES_STANDBY_PORT: ${{ job.services.postgres.ports[5433] }}
+        run: |
+          export TENANCY_POSTGRES_CA="$RUNNER_TEMP/tenancy-postgres-ca.crt"
+          cargo +1.100.1 test --locked --features postgres --test postgres_isolation --test postgres_shared --test postgres_shared_schema --test postgres_replica --test postgres_tls
       - name: Lint PostgreSQL configuration
         run: cargo +1.100.1 clippy --locked --features postgres --all-targets -- -D warnings
+
+  mysql:
+    name: ${{ matrix.flavor }} structural isolation (Rust 1.100.1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [mysql, mariadb]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Test structural isolation and physical replication
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+          TENANCY_MYSQL_FLAVOR: ${{ matrix.flavor }}
+        run: sh tests/support/test_mysql_replica.sh "$TENANCY_MYSQL_FLAVOR"
+      - name: Lint with both server drivers
+        if: matrix.flavor == 'mysql'
+        run: cargo +1.100.1 clippy --locked --all-features --all-targets -- -D warnings

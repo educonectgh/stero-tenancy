@@ -3,9 +3,14 @@
 //! Revisions and durable leases fence explicitly admitted tenant work. Registry
 //! records and revisions alone remain observations, not authorization.
 
+mod database_events;
 mod domains;
 mod generation;
 mod leases;
+pub use database_events::{
+    DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
+    ReviewedOutcome,
+};
 mod lifecycle;
 mod recovery;
 pub use leases::DrainStatus;
@@ -241,6 +246,10 @@ impl StoredRecord {
 }
 
 impl SqliteRegistry {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(crate) fn store_id(&self) -> &str {
+        &self.registry_id
+    }
     /// Explicitly initialize a new dedicated file. Never adopt, replace or
     /// migrate an existing path. Run during trusted central bootstrap.
     /// If initialization fails, preserve the file for reconciliation.
@@ -466,23 +475,39 @@ impl SqliteRegistry {
 
     /// Read one allocation, including retired tombstones.
     pub async fn get(&self, id: &TenantId) -> laravel::Result<Option<RegistryRecord>> {
-        self.transact(async |tx| {
-            let row = tx
-                .query(
-                    "SELECT identity, revision, active, metadata FROM tenancy_registry
-                     WHERE identity = ?",
-                )
-                .bind(id.canonical_bytes())
-                .select_one_as::<StoredRecord>()
-                .await?
-                .map(|row| row.validate(&self.registry_id))
-                .transpose()?;
-            if row.as_ref().is_some_and(|row| row.tenant_id() != id) {
-                return Err(RegistryError::CorruptRecord.into());
-            }
-            Ok(row)
-        })
-        .await
+        self.transact(async |tx| self.read_record(tx, id).await)
+            .await
+    }
+
+    /// Read the current execution's own active central record when trusted
+    /// policy explicitly granted registry read access. Tenant scope remains
+    /// active throughout the read. The result is a point-in-time snapshot.
+    pub async fn read_authorized_tenant(&self) -> laravel::Result<RegistryRecord> {
+        crate::scope::current_durable()?
+            .ok_or(crate::ScopeError::Conflict)?
+            .read_registry(self)
+            .await
+    }
+
+    async fn read_record(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+    ) -> laravel::Result<Option<RegistryRecord>> {
+        let row = tx
+            .query(
+                "SELECT identity, revision, active, metadata FROM tenancy_registry
+                 WHERE identity = ?",
+            )
+            .bind(id.canonical_bytes())
+            .select_one_as::<StoredRecord>()
+            .await?
+            .map(|row| row.validate(&self.registry_id))
+            .transpose()?;
+        if row.as_ref().is_some_and(|row| row.tenant_id() != id) {
+            return Err(RegistryError::CorruptRecord.into());
+        }
+        Ok(row)
     }
 
     /// List allocations, including retired tombstones, in binary key order.
@@ -647,7 +672,7 @@ impl SqliteRegistry {
         }
     }
 
-    async fn transact<T, F>(&self, operation: F) -> laravel::Result<T>
+    pub(crate) async fn transact<T, F>(&self, operation: F) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     {

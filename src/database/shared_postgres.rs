@@ -85,6 +85,8 @@ impl SharedPostgresDatabases {
                 .into_iter()
                 .map(|(tenant, name, options)| (tenant, name, options, None)),
             true,
+            None,
+            None,
         )
         .await?;
         Ok(Self {

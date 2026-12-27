@@ -23,6 +23,11 @@ pub enum Action {
     Transfer,
     Reconcile,
     Checkpoint,
+    DatabaseMaintenance,
+    DatabaseProvision,
+    DatabaseDelete,
+    DatabaseLogin,
+    DatabaseGrant,
     Secrets,
 }
 
@@ -150,9 +155,14 @@ impl Drop for Attempt<'_> {
 
 #[cfg(feature = "sqlite")]
 fn registry_denial(error: &laravel::Error) -> bool {
+    use crate::persistent_registry::DatabaseEventError;
+
     error
         .downcast_ref::<crate::persistent_registry::RegistryError>()
         .is_some()
+        || error
+            .downcast_ref::<DatabaseEventError>()
+            .is_some_and(|failure| *failure != DatabaseEventError::CorruptEvent)
 }
 
 #[cfg(not(feature = "sqlite"))]

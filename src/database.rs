@@ -1,7 +1,27 @@
 //! Scoped access to explicitly owned databases through Laravel Rust.
 
+pub mod maintenance;
+mod model;
+pub mod provisioning;
+pub use model::LoadedModel;
+#[cfg(feature = "mysql")]
+mod mysql;
+#[cfg(feature = "mysql")]
+mod mysql_provisioning;
+#[cfg(feature = "mysql")]
+pub use mysql_provisioning::{MySqlProvisioner, MySqlProvisioningError};
 #[cfg(feature = "postgres")]
 mod postgres;
+#[cfg(feature = "postgres")]
+mod postgres_provisioning;
+#[cfg(feature = "postgres")]
+pub use postgres_provisioning::{PostgresProvisioner, ProvisioningError};
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+mod server;
+#[cfg(feature = "mysql")]
+pub use mysql::MySqlFlavor;
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+pub use server::{ReadEndpoint, ServerAllocation, ServerPoolLimits};
 #[cfg(feature = "postgres")]
 mod shared_postgres;
 #[cfg(feature = "postgres")]
@@ -20,7 +40,7 @@ use std::{
 };
 
 use laravel::config::database::{ConnectionConfig, Database, Source, SqliteOptions};
-use laravel::db::{Connection, DatabaseManager, FromRow, Transaction, Values, col};
+use laravel::db::{Connection, DatabaseManager, FromRow, Transaction, Value, Values, col};
 use same_file::Handle;
 
 use crate::{
@@ -40,6 +60,8 @@ pub struct TenantDatabases {
     names: HashMap<TenantId, String>,
     owners: HashMap<String, TenantSnapshot>,
     fences: HashMap<String, ResourceFence>,
+    sqlite_files: HashMap<String, Arc<SqliteFile>>,
+    readers: HashMap<String, Connection>,
     update_count: UpdateCount,
     #[cfg(feature = "postgres")]
     search_paths: HashMap<String, String>,
@@ -48,7 +70,7 @@ pub struct TenantDatabases {
 #[derive(Clone, Copy)]
 enum UpdateCount {
     SqliteChanges,
-    #[cfg(feature = "postgres")]
+    #[cfg(any(feature = "mysql", feature = "postgres"))]
     Native,
 }
 
@@ -56,6 +78,21 @@ enum UpdateCount {
 struct ResourceFence {
     registry: Arc<SqliteRegistry>,
     revision: RegistryRevision,
+}
+
+struct SqliteFile {
+    path: PathBuf,
+    identity: Arc<Handle>,
+}
+
+impl SqliteFile {
+    fn verify(&self) -> laravel::Result<()> {
+        if Handle::from_path(&self.path).is_ok_and(|current| &current == self.identity.as_ref()) {
+            Ok(())
+        } else {
+            Err(ScopeError::Conflict.into())
+        }
+    }
 }
 
 #[derive(laravel::db::FromRow)]
@@ -144,6 +181,7 @@ impl TenantDatabases {
     ) -> laravel::Result<()> {
         let registry = &fence.registry;
         let _exclusive = registry.lock_stopped_workers()?;
+        self.verify_owned_file(name)?;
         let tenant = retired.tenant_id();
         let record = registry
             .get(tenant)
@@ -162,6 +200,7 @@ impl TenantDatabases {
         if options.in_memory || options.read_only || registry.is_registry_file(&options.filename)? {
             return Err(ScopeError::Conflict.into());
         }
+        let connection = self.manager.connect(connection.configuration().clone())?;
         registry.verifier().require_central()?;
         let checkpoint = connection
             .query("PRAGMA main.wal_checkpoint(TRUNCATE)")
@@ -205,7 +244,7 @@ impl TenantDatabases {
         registry.verifier().require_central()?;
         let mut catalog = Self::try_open_sqlite(registry.verifier(), databases, read_only)?;
         catalog.fences = fences;
-        Ok(catalog)
+        catalog.with_runtime_guards()
     }
 
     fn open_sqlite(
@@ -214,7 +253,10 @@ impl TenantDatabases {
         read_only: bool,
     ) -> laravel::Result<Self> {
         let attempt = authority.attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::try_open_sqlite(authority, databases, read_only))
+        attempt.finish(
+            Self::try_open_sqlite(authority, databases, read_only)
+                .and_then(Self::with_runtime_guards),
+        )
     }
 
     fn try_open_sqlite(
@@ -222,10 +264,9 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
-        let mut files = HashSet::new();
         let databases = databases.into_iter().map(|(tenant, name, path)| {
             let path = path.canonicalize()?;
-            if !path.metadata()?.is_file() || !files.insert(Handle::from_path(&path)?) {
+            if !path.metadata()?.is_file() {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     "tenant databases must use distinct SQLite files",
@@ -271,6 +312,9 @@ impl TenantDatabases {
             databases.into_iter().map(|(tenant, name)| {
                 let mut config = ConnectionConfig::sqlite(SqliteOptions::new().in_memory(true));
                 config.max_connections = 1;
+                // Replacing the one physical connection would replace the database.
+                config.idle_timeout = None;
+                config.max_lifetime = None;
                 Ok((tenant, name, config))
             }),
         )?;
@@ -287,7 +331,44 @@ impl TenantDatabases {
                 .await?;
         }
         authority.require_central()?;
-        Ok(catalog)
+        catalog.with_runtime_guards()
+    }
+
+    fn with_runtime_guards(self) -> laravel::Result<Self> {
+        for (name, owner) in &self.owners {
+            let connection = self.manager.connection(name)?;
+            let owner = owner.clone();
+            let fence = self.fences.get(name).cloned();
+            let file = self.sqlite_files.get(name).cloned();
+            let require = move || {
+                require_owner(&owner)?;
+                match_durable(fence.as_ref())?;
+                if let Some(file) = &file {
+                    file.verify()?;
+                }
+                Ok(())
+            };
+            for connection in std::iter::once(connection).chain(self.readers.get(name).cloned()) {
+                let require_query = require.clone();
+                let require_transaction = require.clone();
+                connection.before_executing(move |query| {
+                    require_query()?;
+                    if query.driver == laravel::db::Driver::Sqlite {
+                        require_sqlite_runtime_statement(&query.sql)?;
+                    }
+                    Ok(())
+                });
+                connection.before_starting_transaction(move |_, _| require_transaction());
+            }
+        }
+        Ok(self)
+    }
+
+    fn verify_owned_file(&self, name: &str) -> laravel::Result<()> {
+        self.sqlite_files
+            .get(name)
+            .ok_or(ScopeError::Conflict)?
+            .verify()
     }
 
     fn configure_sqlite(
@@ -297,6 +378,8 @@ impl TenantDatabases {
         let mut config = Database::default();
         let mut names = HashMap::new();
         let mut owners = HashMap::new();
+        let mut sqlite_files = HashMap::new();
+        let mut files = HashSet::new();
         for database in databases {
             let (tenant, name, connection) = database?;
             if name.trim().is_empty() || owners.contains_key(&name) || names.contains_key(&tenant) {
@@ -305,6 +388,25 @@ impl TenantDatabases {
                     "tenant database names and owners must be unique and nonempty",
                 )
                 .into());
+            }
+            if let Source::Sqlite(options) = &connection.source
+                && !options.in_memory
+            {
+                let identity = Arc::new(Handle::from_path(&options.filename)?);
+                if !files.insert(identity.clone()) {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "tenant databases must use distinct SQLite files",
+                    )
+                    .into());
+                }
+                sqlite_files.insert(
+                    name.clone(),
+                    Arc::new(SqliteFile {
+                        path: options.filename.clone(),
+                        identity,
+                    }),
+                );
             }
             config.add_connection(&name, connection);
             names.insert(tenant.clone(), name.clone());
@@ -315,6 +417,8 @@ impl TenantDatabases {
             names,
             owners,
             fences: HashMap::new(),
+            sqlite_files,
+            readers: HashMap::new(),
             update_count: UpdateCount::SqliteChanges,
             #[cfg(feature = "postgres")]
             search_paths: HashMap::new(),
@@ -340,6 +444,7 @@ impl TenantDatabases {
         Ok(TenantConnection {
             owner: owner.clone(),
             connection: self.manager.connection(name)?,
+            reader: self.readers.get(name).cloned(),
             fence: fence.cloned(),
             update_count: self.update_count,
             #[cfg(feature = "postgres")]
@@ -367,6 +472,7 @@ impl ResourceFence {
 pub struct TenantConnection {
     owner: TenantSnapshot,
     connection: Connection,
+    reader: Option<Connection>,
     fence: Option<ResourceFence>,
     update_count: UpdateCount,
     #[cfg(feature = "postgres")]
@@ -374,10 +480,48 @@ pub struct TenantConnection {
 }
 
 impl TenantConnection {
+    fn table(&self, table: &str) -> laravel::Result<laravel::db::Builder> {
+        self.checked_table(table, &self.connection)
+    }
+
+    fn read_table(&self, table: &str) -> laravel::Result<laravel::db::Builder> {
+        let connection = match &self.reader {
+            Some(reader) if !self.connection.in_transaction() => reader,
+            _ => &self.connection,
+        };
+        self.checked_table(table, connection)
+    }
+
+    fn checked_table(
+        &self,
+        table: &str,
+        connection: &Connection,
+    ) -> laravel::Result<laravel::db::Builder> {
+        use laravel::db::Driver;
+
+        let allowed = match table.split_once('.') {
+            None => column_identifier(table),
+            Some((qualifier, table)) => match self.connection.driver() {
+                Driver::Sqlite => qualifier == "main" && column_identifier(table),
+                Driver::Postgres => column_identifier(qualifier) && column_identifier(table),
+                _ => false,
+            },
+        };
+        if !allowed {
+            return Err(
+                Error::new(ErrorKind::InvalidInput, "invalid tenant table identifier").into(),
+            );
+        }
+        Ok(connection.table(table))
+    }
+
     async fn protected<T, F: Future<Output = laravel::Result<T>>>(
         &self,
         operation: F,
     ) -> laravel::Result<T> {
+        if IN_ROW_VISITOR.try_with(|()| ()).is_ok() {
+            return Err(ScopeError::Conflict.into());
+        }
         within_tenant(&self.owner, async {
             if let Some(context) = match_durable(self.fence.as_ref())? {
                 let lease = context.acquire_operation(&self.owner).await?;
@@ -396,18 +540,81 @@ impl TenantConnection {
     /// Read and decode a row by its integer `id` using Laravel's query builder.
     /// The table name is supplied by application code.
     pub async fn find<T: FromRow>(&self, table: &str, id: i64) -> laravel::Result<Option<T>> {
-        let read = async {
-            self.connection
-                .table(table)
+        self.read(async {
+            self.read_table(table)?
                 .filter(col("id").eq(id))
                 .first::<T>()
                 .await
-        };
+        })
+        .await
+    }
+
+    async fn read<T>(&self, read: impl Future<Output = laravel::Result<T>>) -> laravel::Result<T> {
         #[cfg(feature = "postgres")]
         if self.search_path.is_some() {
             return self.transaction(async |_| read.await).await;
         }
         self.protected(read).await
+    }
+
+    /// Consume a Laravel cursor inside one checked execution, with one
+    /// operation lease covering the cursor and all visitor calls. Visit in
+    /// integer ID order. The visitor may await backpressure and must finish
+    /// before the next row. Catalog operations inside the visitor are denied
+    /// because they can deadlock a pinned streaming connection.
+    pub async fn visit<T, F, Fut>(&self, table: &str, mut visitor: F) -> laravel::Result<()>
+    where
+        T: FromRow + Send + 'static,
+        F: FnMut(T) -> Fut + Send,
+        Fut: Future<Output = laravel::Result<()>> + Send,
+    {
+        use laravel::stream::TryStreamExt;
+
+        self.read(Box::pin(async {
+            let execution = match_durable(self.fence.as_ref())?;
+            let mut rows = self.read_table(table)?.order_by("id").cursor::<T>();
+            while let Some(row) = rows.try_next().await? {
+                require_owner(&self.owner)?;
+                if let Some(execution) = &execution {
+                    Box::pin(execution.verify_current()).await?;
+                }
+                IN_ROW_VISITOR.scope((), visitor(row)).await?;
+            }
+            Ok(())
+        }))
+        .await
+    }
+
+    /// Insert one row using trusted table and column names. Values are bound
+    /// as data. The insert joins an enclosing checked transaction if present.
+    pub async fn insert<'value>(
+        &self,
+        table: &str,
+        fields: impl IntoIterator<Item = (String, Value<'value>)>,
+    ) -> laravel::Result<()> {
+        let mut values = Values::new();
+        for (column, value) in fields {
+            validate_column(&column)?;
+            values = values.set(column, value);
+        }
+        self.transaction(async |connection| {
+            connection.table(table)?.insert(values).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Delete by integer `id` from the trusted table and return direct rows affected.
+    pub async fn delete(&self, table: &str, id: i64) -> laravel::Result<u64> {
+        self.transaction(async |connection| {
+            let affected = connection
+                .table(table)?
+                .filter(col("id").eq(id))
+                .delete()
+                .await?;
+            connection.direct_affected_count(affected).await
+        })
+        .await
     }
 
     /// Set one text column on rows matching an integer `id` and return the row count.
@@ -422,31 +629,35 @@ impl TenantConnection {
         column: &str,
         value: &str,
     ) -> laravel::Result<u64> {
+        validate_column(column)?;
         self.transaction(async |connection| {
             let affected = connection
-                .connection
-                .table(table)
+                .table(table)?
                 .filter(col("id").eq(id))
                 .update(Values::new().set(column, value))
                 .await?;
-            match connection.update_count {
-                UpdateCount::SqliteChanges if affected != 0 => {
-                    // total_changes includes triggers. Read the direct update
-                    // count on this same pinned transaction.
-                    let count = connection
-                        .connection
-                        .query("SELECT changes()")
-                        .scalar::<i64>()
-                        .await?
-                        .ok_or(ScopeError::Unavailable)?;
-                    Ok(u64::try_from(count)?)
-                }
-                UpdateCount::SqliteChanges => Ok(0),
-                #[cfg(feature = "postgres")]
-                UpdateCount::Native => Ok(affected),
-            }
+            connection.direct_affected_count(affected).await
         })
         .await
+    }
+
+    async fn direct_affected_count(&self, affected: u64) -> laravel::Result<u64> {
+        match self.update_count {
+            UpdateCount::SqliteChanges if affected != 0 => {
+                // SQLite total_changes includes trigger effects. Read the direct
+                // count on the same pinned transaction.
+                let count = self
+                    .connection
+                    .query("SELECT changes()")
+                    .scalar::<i64>()
+                    .await?
+                    .ok_or(ScopeError::Unavailable)?;
+                Ok(u64::try_from(count)?)
+            }
+            UpdateCount::SqliteChanges => Ok(0),
+            #[cfg(any(feature = "mysql", feature = "postgres"))]
+            UpdateCount::Native => Ok(affected),
+        }
     }
 
     /// Run guarded operations in a native transaction on this connection.
@@ -481,5 +692,130 @@ impl TenantConnection {
             Ok(value)
         }));
         self.protected(transaction).await
+    }
+}
+
+fn column_identifier(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+// This entry executes only the query builder's single statements and its
+// SELECT changes() read. Values are bound separately. Maintenance and initial
+// schema installation use a different entry and an explicit central grant.
+fn require_sqlite_runtime_statement(sql: &str) -> laravel::Result<()> {
+    let verb = sql.split_ascii_whitespace().next().unwrap_or_default();
+    if sql.contains(';')
+        || !["select", "insert", "update", "delete"]
+            .iter()
+            .any(|allowed| verb.eq_ignore_ascii_case(allowed))
+    {
+        return Err(ScopeError::Conflict.into());
+    }
+    Ok(())
+}
+
+fn validate_column(column: &str) -> laravel::Result<()> {
+    if !column_identifier(column) {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid tenant column identifier").into());
+    }
+    Ok(())
+}
+
+tokio::task_local! {
+    static IN_ROW_VISITOR: ();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Authority, run_central, run_tenant};
+
+    #[tokio::test]
+    async fn private_native_entry_rechecks_scope_before_queries_and_transaction_begin()
+    -> laravel::Result<()> {
+        let issuer = Authority::new();
+        let a = "school-a".parse::<TenantId>()?;
+        let b = "school-b".parse::<TenantId>()?;
+        for tenant in [&a, &b] {
+            issuer.activate(tenant)?;
+        }
+        let catalog = run_central(
+            issuer.grant_central()?,
+            TenantDatabases::sqlite_memory(
+                &issuer.verifier(),
+                [(a.clone(), "a".into()), (b.clone(), "b".into())],
+                async |_, _| Ok(()),
+            ),
+        )
+        .await??;
+        let native = catalog.manager.connection("a")?;
+        assert_eq!(native.configuration().max_connections, 1);
+        assert!(native.configuration().idle_timeout.is_none());
+        assert!(native.configuration().max_lifetime.is_none());
+        assert_eq!(
+            native
+                .query("SELECT 1")
+                .scalar::<i64>()
+                .await
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&ScopeError::Missing),
+        );
+        run_tenant(
+            issuer.grant_tenant(issuer.verifier().snapshot_tenant(&a)?)?,
+            async {
+                assert_eq!(native.query("SELECT 1").scalar::<i64>().await?, Some(1));
+                assert_eq!(
+                    native
+                        .query("ATTACH DATABASE ':memory:' AS extra")
+                        .statement()
+                        .await
+                        .unwrap_err()
+                        .downcast_ref(),
+                    Some(&ScopeError::Conflict),
+                );
+                assert!(
+                    native
+                        .query("SELECT 1; ATTACH DATABASE ':memory:' AS extra")
+                        .unprepared()
+                        .await
+                        .is_err()
+                );
+                Ok::<_, laravel::Error>(())
+            },
+        )
+        .await??;
+        run_tenant(
+            issuer.grant_tenant(issuer.verifier().snapshot_tenant(&b)?)?,
+            async {
+                assert_eq!(
+                    native
+                        .query("SELECT 1")
+                        .scalar::<i64>()
+                        .await
+                        .unwrap_err()
+                        .downcast_ref(),
+                    Some(&ScopeError::Conflict)
+                );
+                assert_eq!(
+                    native.begin().await.unwrap_err().downcast_ref(),
+                    Some(&ScopeError::Conflict)
+                );
+            },
+        )
+        .await?;
+        issuer.rotate_tenant(&a)?;
+        run_tenant(
+            issuer.grant_tenant(issuer.verifier().snapshot_tenant(&a)?)?,
+            async {
+                assert!(native.query("SELECT 1").scalar::<i64>().await.is_err());
+                assert!(native.begin().await.is_err());
+            },
+        )
+        .await?;
+        Ok(())
     }
 }
