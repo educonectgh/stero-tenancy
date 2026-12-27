@@ -30,4 +30,5 @@ pub use scope::{
 };
 pub mod identification;
 pub mod lifecycle;
+pub mod provider;
 pub mod secrets;

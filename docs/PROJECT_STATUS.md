@@ -134,3 +134,7 @@ The compatibility default enables the existing SQLite adapter. The Phase 2 contr
 ## Early request boundary (ID-01–05, ID-07–08, ID-10–12)
 
 [Laravel integration tests](../tests/identification.rs) use synthetic host, path, header, query, Origin and external identities. They check conflicts, unavailable or ambiguous mappings, projection limits, policy, stale admission and central separation. [Ingress and deployment boundaries](../src/README.md#early-http-identification) document the Laravel 0.6 proxy filter and original URI behavior. No SQL driver or second ORM is required.
+
+## Provider, features and explicit installation (CTX-08 and OPS-09)
+
+The [public provider](../src/provider.rs) registers early middleware, named app hooks and a separately authorized central installation command. [Installation and upgrade tests](../tests/provider.rs) verify repeated boot, invalid feature declarations, skipped writes, wrong authority, tenant invocation, fresh install and populated V1 upgrade. Native schema execution was exercised on isolated SQLite only. The core contract and command also run without a database driver. [Integration instructions](../src/README.md#install-on-laravel-rust-060).
