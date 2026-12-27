@@ -122,3 +122,7 @@ The trigger regression initially observed two affected rows for one direct updat
 ## Administrative denial evidence and fixture reset (OPS-15/16, SEC-11)
 
 [Safety tests](../tests/safety.rs) exercise a fresh [synthetic registry helper](../tests/support/isolated.rs), parallel directories, panic cleanup, rejected central file mapping, denial identity, bounded retention and redaction. The package reserves domain columns in top-level metadata. [Audit limits](../src/README.md#reviewable-administrative-denials) include process-local retention and trusted policy references. The diagnostic buffer is separate from the offline recovery journal.
+
+## Phase 2 work in parallel with Phase 1 review
+
+The compatibility default enables the existing SQLite adapter. The Phase 2 contracts compile with no default features. [Private attributes](../src/secrets.rs) use Laravel Rust 0.6.0 authenticated encryption with explicit central scope and typed purposes. [Tests](../tests/secrets.rs) cover rotation, tenant and field mismatch, denied access, malformed input and redacted diagnostics (TEN-06). No schema or production credential changes.

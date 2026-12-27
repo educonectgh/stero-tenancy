@@ -224,6 +224,7 @@ impl TenantSnapshot {
         crate::scope::require_owner(self)
     }
 
+    #[cfg(feature = "sqlite")]
     pub(crate) fn issued_by(&self, authority: &AuthorityVerifier) -> bool {
         self.0.same_authority(authority)
     }

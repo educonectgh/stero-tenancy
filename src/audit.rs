@@ -21,6 +21,7 @@ pub enum Action {
     Domains,
     Transfer,
     Reconcile,
+    Secrets,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +111,7 @@ impl Attempt<'_> {
             Err(e) => {
                 if let Some(entry) = &mut self.entry
                     && (e.downcast_ref::<ScopeError>().is_some()
-                        || e.downcast_ref::<crate::persistent_registry::RegistryError>()
-                            .is_some()
+                        || registry_denial(e)
                         || e.downcast_ref::<std::io::Error>()
                             .is_some_and(|err| err.kind() == std::io::ErrorKind::InvalidInput))
                 {
@@ -132,4 +132,15 @@ impl Drop for Attempt<'_> {
             entries.push_back(entry);
         }
     }
+}
+
+fn registry_denial(_error: &laravel::Error) -> bool {
+    #[cfg(feature = "sqlite")]
+    if _error
+        .downcast_ref::<crate::persistent_registry::RegistryError>()
+        .is_some()
+    {
+        return true;
+    }
+    false
 }

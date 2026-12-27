@@ -147,3 +147,13 @@ Under the issuer's central grant, call `DurableAuthority::observe_record(&record
 A local same-tenant entry consumes another current grant and restores the outer scope. It cannot replace a stale parent. End the old scope before changing generations, switching between tenants or refreshing a durable execution. Nested durable admission is rejected. `current_tenant()` returns a result and fails outside a fresh tenant scope. Never convert a missing scope into central access.
 
 Laravel context clones can share mutable values and memo storage. Keep tenancy authority in the package scope. Never put sensitive tenant state in a shared unkeyed memo or grant access from a trace tag. For non-sensitive diagnostics explicitly key by canonical identity. A spawned task starts without package authority even if the application context follows it. Independently authorize each task.
+
+## Storage-independent use
+
+Disable the compatibility default with `default-features = false` on the dependency. The `sqlite` feature adds the Phase 1 persistent registry, durable catalogs and their HTTP adapter. The scope, identification and application contracts require no SQL driver. Enabling an application driver does not activate the package's SQLite adapter.
+
+### Private central attributes
+
+Create `secrets::Vault` with the registry issuer's verifier and dedicated Laravel AES-256-GCM key material. Authorize the target under central scope, then call `seal` with its canonical ID and either `Field::Attributes` or `Field::CredentialReference`. Store only the ciphertext in an application-owned central column. Never put private attributes in plaintext metadata, task payloads or logs. Use a distinct key per trust boundary. The caller controls retention, key custody, field validation, version checks and access policy.
+
+For rotation, supply the new key first and temporarily allow the previous key. Rewrite each value with `rewrap` using the store's compare-and-swap operation, verify all records and remove the previous key. The protected purpose and owner prevent cross-field and cross-tenant substitution. Encryption alone cannot detect replay of an older value for the same owner. Plaintext requires explicit exposure and does not implement serialization.

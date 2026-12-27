@@ -6,11 +6,12 @@ use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 
 use crate::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
-    TenantRegistry,
+    TenantRegistry, lookup_tenant, run_central, run_tenant,
+};
+#[cfg(feature = "sqlite")]
+use crate::{
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
-    lookup_tenant,
     persistent_registry::RegistryError,
-    run_central, run_tenant,
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
@@ -136,12 +137,14 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
 /// Opt-in resolver for durable SQLite admission. Observes the revision before
 /// policy and consumes it only after policy permits the request. Denied
 /// callers receive the same response even if the observation failed.
+#[cfg(feature = "sqlite")]
 pub struct ResolveDurableTenant<A> {
     authority: DurableAuthority,
     authorizer: A,
     key_parser: Box<KeyParser>,
 }
 
+#[cfg(feature = "sqlite")]
 impl<A> ResolveDurableTenant<A> {
     pub fn new(authority: DurableAuthority, authorizer: A) -> Self {
         Self {
@@ -160,12 +163,14 @@ impl<A> ResolveDurableTenant<A> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 enum DurableResolution {
     Denied,
     Failed(laravel::Error),
     Authorized(Box<DurableTenantGrant>),
 }
 
+#[cfg(feature = "sqlite")]
 impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let Some(id) = tenant_parameter(&request, &*self.key_parser) else {
@@ -208,6 +213,7 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn durable_rejection(error: &laravel::Error) -> Response {
     let status = match error.downcast_ref::<ScopeError>() {
         Some(ScopeError::Stale) => StatusCode::NOT_FOUND,

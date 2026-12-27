@@ -5,15 +5,55 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 
+[features]
+default = ["sqlite"]
+sqlite = ["laravel/database-sqlite", "dep:same-file"]
+
 [dependencies]
 getrandom = "=0.4.4"
-laravel = { package = "laravel-rust", version = "=0.6.0", default-features = false, features = ["database-sqlite"] }
-same-file = "1.0.6"
+laravel = { package = "laravel-rust", version = "=0.6.0", default-features = false }
+same-file = { version = "1.0.6", optional = true }
 serde_json = "=1.0.157"
-tokio = { version = "1.54.1", features = ["rt"] }
+tokio = { version = "1.54.1", features = ["rt", "time"] }
 ulid = { version = "=3.0.0", default-features = false }
 uuid = { version = "=1.29.3", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[[test]]
+name = "database_isolation"
+required-features = ["sqlite"]
+
+[[test]]
+name = "domains"
+required-features = ["sqlite"]
+
+[[test]]
+name = "durable_admission"
+required-features = ["sqlite"]
+
+[[test]]
+name = "lifecycle"
+required-features = ["sqlite"]
+
+[[test]]
+name = "native_database_hooks"
+required-features = ["sqlite"]
+
+[[test]]
+name = "persistent_registry"
+required-features = ["sqlite"]
+
+[[test]]
+name = "recovery"
+required-features = ["sqlite"]
+
+[[test]]
+name = "safety"
+required-features = ["sqlite"]
+
+[[test]]
+name = "typed_identity"
+required-features = ["sqlite"]

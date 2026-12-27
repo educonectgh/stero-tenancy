@@ -11,10 +11,11 @@ use std::{
     thread::{self, ThreadId},
 };
 
+#[cfg(feature = "sqlite")]
+use crate::durable::DurableExecution;
 use crate::{
     AuthorityVerifier, CentralGrant, TenantGrant, TenantId,
     authority::{Credential, Mode, TenantSnapshot},
-    durable::DurableExecution,
 };
 
 type Scope = Arc<Execution>;
@@ -23,6 +24,7 @@ struct Execution {
     credential: Credential,
     parent: Option<Scope>,
     open: AtomicBool,
+    #[cfg(feature = "sqlite")]
     durable: Option<Arc<DurableExecution>>,
 }
 
@@ -177,6 +179,7 @@ async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Outpu
         credential,
         parent: parent.clone(),
         open: AtomicBool::new(true),
+        #[cfg(feature = "sqlite")]
         durable: parent.as_ref().and_then(|scope| scope.durable.clone()),
     });
     let _close = CloseScope(scope.clone());
@@ -196,6 +199,7 @@ pub(crate) fn require_owner(owner: &TenantSnapshot) -> Result<(), ScopeError> {
     owner.matches(&current()?.credential)
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) async fn within_tenant<F: Future>(
     owner: &TenantSnapshot,
     operation: F,
@@ -206,12 +210,14 @@ pub(crate) async fn within_tenant<F: Future>(
 }
 
 /// Return the active durable authority only through the owning lexical scope.
+#[cfg(feature = "sqlite")]
 pub(crate) fn current_durable() -> Result<Option<Arc<DurableExecution>>, ScopeError> {
     Ok(current()?.durable.clone())
 }
 
 /// Install the durable execution context in a child scope. The closed flag and
 /// exact parent check prevent retained descendants from reviving admission.
+#[cfg(feature = "sqlite")]
 pub(crate) async fn with_durable_scope<F: Future>(
     context: Arc<DurableExecution>,
     operation: F,
@@ -224,6 +230,7 @@ pub(crate) async fn with_durable_scope<F: Future>(
         credential: parent.credential.clone(),
         parent: Some(parent.clone()),
         open: AtomicBool::new(true),
+        #[cfg(feature = "sqlite")]
         durable: Some(context),
     });
     let _close = CloseScope(scope.clone());
