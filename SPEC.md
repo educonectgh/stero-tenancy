@@ -1,8 +1,10 @@
 # Rust Tenancy — engineering specification
 
 **Status:** Proposed for project-owner review; normative only upon approval.  
-**Specification revision:** 0.2 (2026-12-27)  
-**Original specification snapshot:** [main at 888f5e45255f](https://github.com/educonectgh/rust-tenancy-lab/tree/888f5e45255fb1a2fdff7f355231b739cf2b71f3)  
+**Specification revision:** 0.2 (2026-12-27)
+
+**Original specification snapshot:** [main at 888f5e45255f](https://github.com/educonectgh/rust-tenancy-lab/tree/888f5e45255fb1a2fdff7f355231b739cf2b71f3)
+
 **Authority:** [AGENTS.md](AGENTS.md) governs collaboration and owner decisions; this document defines intended package behavior and acceptance, [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) records actual progress, and the [research report](docs/research/Rust_Tenancy_Technical_Research_Report.md) preserves source evidence and the historical proposed architecture. Accepted ADRs resolve design questions without silently changing requirements. Conflicts require owner review and a specification revision.
 
 ## 1. Purpose, boundaries and baseline
