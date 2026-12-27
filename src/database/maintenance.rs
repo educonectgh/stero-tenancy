@@ -1,0 +1,564 @@
+//! Offline maintenance using transactionally applied native schema and data steps.
+
+use super::*;
+use crate::persistent_registry::{DatabaseOperation, Recorded};
+use laravel::str::Uuid;
+use std::pin::Pin;
+
+/// A trusted schema or data step. Use only the supplied transaction. Native
+/// commit, attachment, other connections and external effects are outside
+/// this contract. Keep the declared operations and names stable after use.
+pub type Step = for<'a, 'b> fn(
+    &'a mut Transaction<'b>,
+) -> Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + 'a>>;
+
+/// A named reversible migration, applied in declaration order.
+pub struct Migration {
+    pub name: &'static str,
+    pub up: Step,
+    pub down: Step,
+}
+
+/// A named seeder, run once until a successful fresh operation
+/// clears its history. Seed data and its history commit together.
+pub struct Seeder {
+    pub name: &'static str,
+    pub run: Step,
+}
+
+/// An empty explicit selection is invalid.
+pub enum Selection<'a> {
+    Selected(&'a [TenantId]),
+    AllCatalogTenants,
+}
+
+/// Server maintenance targets must identify exact registry observations, or
+/// explicitly request every active allocation in the immutable configuration.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub enum ServerSelection<'a> {
+    Selected(&'a [RegistryRevision]),
+    AllActiveAllocations,
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(super) async fn maintain_server_selection<T, F>(
+    registry: &SqliteRegistry,
+    allocations: &HashMap<TenantId, T>,
+    selection: ServerSelection<'_>,
+    maintain: F,
+) -> laravel::Result<Vec<Report>>
+where
+    F: AsyncFn(&RegistryRevision) -> laravel::Result<Report>,
+{
+    registry.verifier().require_central()?;
+    let mut targets = Vec::new();
+    match selection {
+        ServerSelection::Selected(expected) => {
+            if expected.is_empty() {
+                return Err(invalid("select at least one maintenance allocation"));
+            }
+            let mut seen = HashSet::new();
+            for revision in expected {
+                let tenant = revision.tenant_id();
+                if !allocations.contains_key(tenant) || !seen.insert(tenant) {
+                    return Err(invalid("invalid or duplicate maintenance allocation"));
+                }
+                registry.verify_current(revision).await?;
+                targets.push(revision.clone());
+            }
+        }
+        ServerSelection::AllActiveAllocations => {
+            for record in registry.list().await? {
+                if record.is_active() && allocations.contains_key(record.tenant_id()) {
+                    targets.push(record.revision().clone());
+                }
+            }
+        }
+    }
+    targets.sort_by_cached_key(|revision| revision.tenant_id().canonical_bytes());
+    let mut reports = Vec::with_capacity(targets.len());
+    for target in &targets {
+        reports.push(maintain(target).await?);
+    }
+    Ok(reports)
+}
+
+/// Fresh reverses the declared migrations, clears their seed history and
+/// reapplies the manifest in one transaction. Down steps own data removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Migrate,
+    Seed,
+    RollbackLast,
+    Fresh,
+}
+
+impl From<Operation> for DatabaseOperation {
+    fn from(operation: Operation) -> Self {
+        match operation {
+            Operation::Migrate => Self::Migrate,
+            Operation::Seed => Self::Seed,
+            Operation::RollbackLast => Self::Rollback,
+            Operation::Fresh => Self::Fresh,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Preview,
+    Apply,
+    ConfirmDestructive,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Report {
+    pub tenant: TenantId,
+    pub applied: bool,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Migrate(&'static str),
+    Seed(&'static str),
+    Rollback(&'static str),
+    ClearSeedHistory,
+}
+
+#[derive(laravel::db::FromRow)]
+struct History {
+    owner: Vec<u8>,
+    kind: i64,
+    name: String,
+    position: i64,
+}
+
+const LEDGER: &str = "tenancy_lab_maintenance";
+
+impl TenantDatabases {
+    /// Use a fresh maintenance process with all durable workers stopped.
+    /// Exact catalog revisions and a drained registry are required for every
+    /// selected tenant. Each target commits independently. Stop on the first
+    /// error and preview the ledgers before resuming.
+    pub async fn maintain_sqlite(
+        &self,
+        selection: Selection<'_>,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<Vec<Report>> {
+        let registry = &self
+            .fences
+            .values()
+            .next()
+            .ok_or(ScopeError::Conflict)?
+            .registry;
+        let attempt =
+            registry
+                .verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            registry.verifier().require_central()?;
+            let plan = Plan::new(migrations, seeders, operation, mode)?;
+            let mut tenants: Vec<_> = match selection {
+                Selection::Selected(ids) if !ids.is_empty() => {
+                    let unique = ids.iter().collect::<HashSet<_>>();
+                    if unique.len() != ids.len() {
+                        return Err(invalid("duplicate maintenance tenant"));
+                    }
+                    ids.iter().collect()
+                }
+                Selection::Selected(_) => {
+                    return Err(invalid("select at least one maintenance tenant"));
+                }
+                Selection::AllCatalogTenants => self.names.keys().collect(),
+            };
+            tenants.sort_by_cached_key(|tenant| tenant.canonical_bytes());
+            let _exclusive = registry.lock_stopped_workers()?;
+            let mut targets = Vec::new();
+            for tenant in tenants {
+                let (fence, config) = self.sqlite_maintenance_target(tenant)?;
+                registry.verify_current(&fence.revision).await?;
+                if !registry.drain_status(tenant).await?.is_drained() {
+                    return Err(RegistryError::DrainPending.into());
+                }
+                targets.push((fence, config));
+            }
+            let mut reports = Vec::new();
+            for (fence, config) in targets {
+                reports.push(
+                    self.maintain_sqlite_locked(fence, config, &plan, None)
+                        .await?,
+                );
+            }
+            Ok(reports)
+        }
+        .await;
+        attempt.finish(result)
+    }
+
+    /// Maintain one exact SQLite allocation with a durable operation receipt.
+    pub async fn maintain_sqlite_recorded(
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<Recorded<Report>> {
+        let (fence, config) = self.sqlite_maintenance_target(expected.tenant_id())?;
+        if &fence.revision != expected {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        let plan = Plan::new(migrations, seeders, operation, mode)?;
+        plan.require_apply()?;
+        fence
+            .registry
+            .record_database_operation(
+                expected,
+                id,
+                operation.into(),
+                self.maintain_sqlite_locked(fence, config, &plan, Some(id)),
+            )
+            .await
+    }
+
+    fn sqlite_maintenance_target(
+        &self,
+        tenant: &TenantId,
+    ) -> laravel::Result<(&ResourceFence, ConnectionConfig)> {
+        let name = self.names.get(tenant).ok_or(ScopeError::Conflict)?;
+        let fence = self.fences.get(name).ok_or(ScopeError::Conflict)?;
+        fence.registry.verifier().require_central()?;
+        self.verify_owned_file(name)?;
+        let connection = self.manager.connection(name)?;
+        let config = connection.configuration();
+        let Source::Sqlite(options) = &config.source else {
+            return Err(ScopeError::Conflict.into());
+        };
+        if options.in_memory
+            || options.read_only
+            || fence.registry.is_registry_file(&options.filename)?
+        {
+            return Err(ScopeError::Conflict.into());
+        }
+        Ok((fence, config.clone()))
+    }
+
+    async fn maintain_sqlite_locked(
+        &self,
+        fence: &ResourceFence,
+        config: ConnectionConfig,
+        plan: &Plan<'_>,
+        operation_id: Option<Uuid>,
+    ) -> laravel::Result<Report> {
+        let connection = self.manager.connect(config)?;
+        let result = fence
+            .registry
+            .while_drained(
+                &fence.revision,
+                true,
+                operation_id,
+                plan.execute(&fence.registry, fence.revision.tenant_id(), &connection),
+            )
+            .await;
+        connection.close().await;
+        result
+    }
+}
+
+/// Result of a central schema operation on the bound registry store.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CentralReport {
+    pub applied: bool,
+    pub changes: Vec<Change>,
+}
+
+impl SqliteRegistry {
+    /// Maintain application-owned tables in the central SQLite store. Use a
+    /// dedicated central grant and manifest. Reserve the registry and tenancy
+    /// tables; central callbacks may only change application-owned objects.
+    pub async fn maintain_central(
+        &self,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<CentralReport> {
+        let attempt =
+            self.verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            let plan = Plan::new(migrations, seeders, operation, mode)?;
+            let _exclusive = self.lock_stopped_workers()?;
+            self.transact(async |tx| plan.run_steps(tx, &[]).await)
+                .await
+        }
+        .await;
+        attempt.finish(result)
+    }
+}
+
+pub(super) struct Plan<'a> {
+    migrations: &'a [Migration],
+    seeders: &'a [Seeder],
+    operation: Operation,
+    mode: Mode,
+}
+
+impl<'a> Plan<'a> {
+    #[cfg(feature = "mysql")]
+    pub(super) fn is_preview(&self) -> bool {
+        self.mode == Mode::Preview
+    }
+
+    pub(super) fn require_apply(&self) -> laravel::Result<()> {
+        if self.mode == Mode::Preview {
+            return Err(invalid(
+                "database event receipts require an apply operation",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(feature = "mysql")]
+    pub(super) fn preview(&self) -> Self {
+        Self {
+            mode: Mode::Preview,
+            ..*self
+        }
+    }
+    pub(super) fn new(
+        migrations: &'a [Migration],
+        seeders: &'a [Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<Self> {
+        validate_manifest(migrations.iter().map(|migration| migration.name))?;
+        validate_manifest(seeders.iter().map(|seeder| seeder.name))?;
+        if matches!(operation, Operation::RollbackLast | Operation::Fresh) && mode == Mode::Apply {
+            return Err(invalid(
+                "destructive maintenance requires explicit confirmation",
+            ));
+        }
+        Ok(Self {
+            migrations,
+            seeders,
+            operation,
+            mode,
+        })
+    }
+
+    pub(super) async fn execute(
+        &self,
+        registry: &SqliteRegistry,
+        tenant: &TenantId,
+        connection: &Connection,
+    ) -> laravel::Result<Report> {
+        Box::pin(connection.transaction(async |tx| {
+            let owner = tenant.canonical_bytes();
+            let CentralReport { applied, changes } = self.run_steps(tx, &owner).await?;
+            registry.verifier().require_central()?;
+            Ok(Report {
+                tenant: tenant.clone(),
+                applied,
+                changes,
+            })
+        }))
+        .await
+    }
+
+    async fn run_steps(
+        &self,
+        tx: &mut Transaction<'_>,
+        owner: &[u8],
+    ) -> laravel::Result<CentralReport> {
+        let exists = tx.schema().has_table(LEDGER).await?;
+        let history = if exists {
+            tx.query("SELECT owner, kind, name, position FROM tenancy_lab_maintenance ORDER BY kind, position")
+                .select_as::<History>().await?
+        } else {
+            Vec::new()
+        };
+        let changes = plan(
+            owner,
+            &history,
+            self.migrations,
+            self.seeders,
+            self.operation,
+        )?;
+        if self.mode != Mode::Preview && !changes.is_empty() {
+            if !exists {
+                tx.schema()
+                    .create(LEDGER, |table| {
+                        table.binary("owner");
+                        table.big_integer("kind");
+                        table.string("name");
+                        table.big_integer("position");
+                        table.primary(["kind", "name"]);
+                        table.unique(["kind", "position"]);
+                    })
+                    .await?;
+            }
+            apply(tx, owner, self.migrations, self.seeders, &changes).await?;
+        }
+        Ok(CentralReport {
+            applied: self.mode != Mode::Preview,
+            changes,
+        })
+    }
+}
+
+fn invalid(message: &'static str) -> laravel::Error {
+    Error::new(ErrorKind::InvalidInput, message).into()
+}
+
+fn validate_manifest(names: impl Iterator<Item = &'static str>) -> laravel::Result<()> {
+    let mut seen = HashSet::new();
+    for name in names {
+        if !(1..=128).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            || !seen.insert(name)
+        {
+            return Err(invalid("invalid or duplicate maintenance step"));
+        }
+    }
+    Ok(())
+}
+
+fn plan(
+    owner: &[u8],
+    history: &[History],
+    migrations: &[Migration],
+    seeders: &[Seeder],
+    operation: Operation,
+) -> laravel::Result<Vec<Change>> {
+    let mut migrated = 0;
+    let mut seeded = HashSet::new();
+    for row in history {
+        let position = usize::try_from(row.position)?;
+        let valid = match row.kind {
+            0 if position == migrated
+                && migrations
+                    .get(position)
+                    .is_some_and(|step| step.name == row.name) =>
+            {
+                migrated += 1;
+                true
+            }
+            1 if seeders
+                .get(position)
+                .is_some_and(|step| step.name == row.name) =>
+            {
+                seeded.insert(row.name.as_str())
+            }
+            _ => false,
+        };
+        if !valid || row.owner != owner {
+            return Err(invalid(
+                "maintenance history conflicts with the catalog or manifest",
+            ));
+        }
+    }
+
+    let mut changes = Vec::new();
+    match operation {
+        Operation::Migrate => changes.extend(
+            migrations[migrated..]
+                .iter()
+                .map(|step| Change::Migrate(step.name)),
+        ),
+        Operation::Seed => {
+            if migrated != migrations.len() {
+                return Err(invalid("apply pending migrations before seeding"));
+            }
+            changes.extend(
+                seeders
+                    .iter()
+                    .filter(|step| !seeded.contains(step.name))
+                    .map(|step| Change::Seed(step.name)),
+            );
+        }
+        Operation::RollbackLast | Operation::Fresh => {
+            let retain = if operation == Operation::Fresh {
+                0
+            } else {
+                migrated.saturating_sub(1)
+            };
+            changes.extend(
+                migrations[retain..migrated]
+                    .iter()
+                    .rev()
+                    .map(|step| Change::Rollback(step.name)),
+            );
+            if operation == Operation::Fresh && !seeded.is_empty() {
+                changes.push(Change::ClearSeedHistory);
+            }
+            if operation == Operation::Fresh {
+                changes.extend(migrations.iter().map(|step| Change::Migrate(step.name)));
+            }
+        }
+    }
+    Ok(changes)
+}
+
+async fn apply(
+    tx: &mut Transaction<'_>,
+    owner: &[u8],
+    migrations: &[Migration],
+    seeders: &[Seeder],
+    changes: &[Change],
+) -> laravel::Result<()> {
+    for change in changes {
+        let (kind, name, position, run) = match *change {
+            Change::Migrate(name) => {
+                let (position, step) = migrations
+                    .iter()
+                    .enumerate()
+                    .find(|(_, step)| step.name == name)
+                    .ok_or(ScopeError::Conflict)?;
+                (0i64, name, position, step.up)
+            }
+            Change::Seed(name) => {
+                let (position, step) = seeders
+                    .iter()
+                    .enumerate()
+                    .find(|(_, step)| step.name == name)
+                    .ok_or(ScopeError::Conflict)?;
+                (1, name, position, step.run)
+            }
+            Change::Rollback(name) => {
+                let step = migrations
+                    .iter()
+                    .find(|step| step.name == name)
+                    .ok_or(ScopeError::Conflict)?;
+                (step.down)(tx).await?;
+                laravel::db::query!(
+                    tx,
+                    "DELETE FROM tenancy_lab_maintenance WHERE kind = 0 AND name = {name}"
+                )
+                .statement()
+                .await?;
+                continue;
+            }
+            Change::ClearSeedHistory => {
+                tx.query("DELETE FROM tenancy_lab_maintenance WHERE kind = 1")
+                    .statement()
+                    .await?;
+                continue;
+            }
+        };
+        run(tx).await?;
+        let position = i64::try_from(position)?;
+        laravel::db::query!(tx,
+            "INSERT INTO tenancy_lab_maintenance (owner, kind, name, position) VALUES ({owner}, {kind}, {name}, {position})",
+        )
+        .statement()
+        .await?;
+    }
+    Ok(())
+}

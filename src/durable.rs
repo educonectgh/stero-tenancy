@@ -91,12 +91,34 @@ impl DurableAuthority {
     /// central scope. Never authorize an observation on the basis of ID alone.
     /// Consumption independently validates the durable revision atomically.
     pub fn authorize(&self, candidate: DurableCandidate) -> Result<DurableTenantGrant, ScopeError> {
+        self.authorize_candidate(candidate, false)
+    }
+
+    /// Authorize this execution and explicitly allow it to read its own
+    /// active row through [`SqliteRegistry::read_authorized_tenant`].
+    /// The application must authorize both permissions in central scope.
+    pub fn authorize_with_registry_read(
+        &self,
+        candidate: DurableCandidate,
+    ) -> Result<DurableTenantGrant, ScopeError> {
+        self.authorize_candidate(candidate, true)
+    }
+
+    fn authorize_candidate(
+        &self,
+        candidate: DurableCandidate,
+        registry_read: bool,
+    ) -> Result<DurableTenantGrant, ScopeError> {
         self.registry.verifier().require_central()?;
         if !Arc::ptr_eq(&self.registry, &candidate.registry) {
             return Err(ScopeError::Conflict);
         }
         let grant = self.authority.grant_tenant(candidate.owner.clone())?;
-        Ok(DurableTenantGrant { candidate, grant })
+        Ok(DurableTenantGrant {
+            candidate,
+            grant,
+            registry_read,
+        })
     }
 
     pub(crate) fn grant_central(&self) -> Result<CentralGrant, ScopeError> {
@@ -128,6 +150,7 @@ impl DurableCandidate {
 pub struct DurableTenantGrant {
     candidate: DurableCandidate,
     grant: TenantGrant,
+    registry_read: bool,
 }
 
 /// Consume a trusted grant. A registry transaction validates the observed
@@ -139,7 +162,11 @@ pub async fn run_durable_tenant<T, F>(grant: DurableTenantGrant, operation: F) -
 where
     F: Future<Output = laravel::Result<T>>,
 {
-    let DurableTenantGrant { candidate, grant } = grant;
+    let DurableTenantGrant {
+        candidate,
+        grant,
+        registry_read,
+    } = grant;
     let DurableCandidate {
         registry,
         owner,
@@ -155,6 +182,8 @@ where
         let context = Arc::new(DurableExecution {
             registry: registry.clone(),
             lease,
+            owner: owner.clone(),
+            registry_read,
         });
         let output = with_durable_scope(context.clone(), operation).await?;
         // Scope is closed before releasing the execution lease. Descendants
@@ -170,6 +199,8 @@ where
 pub(crate) struct DurableExecution {
     registry: Arc<SqliteRegistry>,
     lease: Lease,
+    owner: TenantSnapshot,
+    registry_read: bool,
 }
 
 impl DurableExecution {
@@ -179,6 +210,23 @@ impl DurableExecution {
         revision: &RegistryRevision,
     ) -> bool {
         Arc::ptr_eq(&self.registry, registry) && self.lease.revision() == revision
+    }
+
+    pub(crate) async fn read_registry(
+        &self,
+        registry: &SqliteRegistry,
+    ) -> laravel::Result<crate::persistent_registry::RegistryRecord> {
+        if !self.registry_read || !std::ptr::eq(self.registry.as_ref(), registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        registry.read_for_execution(&self.owner, &self.lease).await
+    }
+
+    pub(crate) async fn verify_current(&self) -> laravel::Result<()> {
+        self.registry
+            .read_for_execution(&self.owner, &self.lease)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {

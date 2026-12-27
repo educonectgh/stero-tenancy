@@ -95,7 +95,7 @@ Schema v3 adds a primary column and alias rows under one normalized lookup. Cent
 
 The [source directory](../src/README.md) describes the first responsibilities. Each stage is developed with relevant normal and adversarial tests. The original [P0 experiment plan](P0_EXPERIMENT_PLAN.md) remains a reference, not a mandatory separate gate.
 
-## Next step
+## Phase 3a structural database lab
 
 The owner approved PostgreSQL database-per-tenant as the first Phase 3a slice. PostgreSQL schema isolation follows, then the remaining SQLite acceptance work, MySQL and MariaDB. Phase 3b owns shared-row enforcement. See the [Phase 3a entry gate](../SPEC.md#6-incremental-delivery-and-phase-gates).
 
@@ -105,9 +105,9 @@ The schema slice uses distinct PostgreSQL schemas and roles in one database. Pac
 
 The SQLite follow-up covers the in-memory portion of DB-07. The catalog uses one private connection per tenant and a trusted central initializer. The regression updates overlapping IDs in independent A/B stores, rejects the other tenant's connection name, and checks each value after reuse. The existing file-backed tests cover physical file ownership. See [SQLite catalog scope](../src/README.md#sqlite-catalogs) and the [isolation tests](../tests/database_isolation.rs).
 
-The SQLite recovery fixture gives partial DB-08 evidence. Offline central maintenance can checkpoint a bound file only after retirement, worker exit and lease drain. SQLite removes sidecars on close while another open database retains its files and data. Native attachment enforcement beyond the checked runtime API remains open. See the [recovery tests](../tests/recovery.rs).
+The [SQLite recovery suite](../tests/recovery.rs) checks retired-file checkpointing and sidecar cleanup under an offline worker lock. The checked SQLite runtime entry rejects attachment statements and batches, including those submitted through the native query-start hook.
 
-Phase 3a acceptance remains open. The remaining work includes authorized provisioning and deletion, MySQL and MariaDB lab runs, credential rotation and aggregate pool limits, native model boundaries, and migration and seeding workflows. See the [Phase 3a exit criteria](../SPEC.md#6-incremental-delivery-and-phase-gates).
+All 20 structural database rows have local acceptance evidence for the declared lab. The [Phase 3a review index](PHASE_3A.md) records the executed configurations, supported boundaries and final review gate.
 
 ## Open decisions
 

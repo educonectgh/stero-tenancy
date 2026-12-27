@@ -31,3 +31,10 @@ Run `cargo test --locked --test persistent_registry` for the durable central ada
 
 
 - `postgres_shared_schema.rs`: validated ownership manifest, real generated RLS policies on ordinary tables, custom owners, parent/child row and batch join controls, read-only global lookup, scoped validation and synchronized unique race; malformed manifests, missing policy/FK, raw inconsistent owner and orphan negatives. Start with a fresh disposable PostgreSQL 18.7 service provisioned by the fixture SQL (generated policies are installed by the test). Run `cargo +1.100.1 test --locked --features postgres --test postgres_isolation --test postgres_shared --test postgres_shared_schema`. Run `cargo +1.100.1 clippy --locked --features postgres --all-targets -- -D warnings` and keep all other CI gates. Never run the fixture against an existing or production database.
+
+
+- `mysql_isolation.rs` runs separately against MySQL 9.7.4 and MariaDB 12.3.4. Use a fresh disposable server with the fixture root password, set `TENANCY_MYSQL_FLAVOR` to `mysql` or `mariadb` and `TENANCY_MYSQL_PORT` to the host port. Run `cargo test --locked --features mysql --test mysql_isolation -- --nocapture`. The suite creates and changes fixture accounts and databases. Never point it at a shared or production service.
+
+
+- The PostgreSQL CI fixture starts a physical standby using `tests/support/start_postgres_standby.sh` and another isolated writer initialized with the same synthetic SQL. For the replica suite set `TENANCY_POSTGRES_PORT`, `TENANCY_POSTGRES_STANDBY_PORT` and `TENANCY_POSTGRES_OTHER_PORT`. Generate a fixture CA with `tests/support/enable_postgres_tls.sh`, export its path as `TENANCY_POSTGRES_CA`, and run `cargo test --locked --features postgres --test postgres_replica --test postgres_tls` against fresh fixtures.
+- Run `sh tests/support/test_mysql_replica.sh mysql` and `sh tests/support/test_mysql_replica.sh mariadb` for the actual binary-log replication fixtures. Set `TENANCY_CONTAINER_ENGINE=podman` to use Podman. The helper creates and removes its own disposable containers and network.

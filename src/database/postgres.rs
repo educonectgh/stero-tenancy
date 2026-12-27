@@ -1,3 +1,4 @@
+use super::server::{valid_host, verified_transport};
 use super::*;
 use laravel::config::database::PostgresOptions;
 
@@ -22,6 +23,58 @@ impl TenantDatabases {
                     .into_iter()
                     .map(|(tenant, name, options)| (tenant, name, options, None)),
                 false,
+                None,
+                None,
+            )
+            .await,
+        )
+    }
+
+    /// Bind PostgreSQL databases across validated writer endpoints with explicit
+    /// per-server and aggregate budgets. Keep login names and databases distinct.
+    pub async fn postgres_durable_with_limits(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        limits: ServerPoolLimits,
+    ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                databases
+                    .into_iter()
+                    .map(|(tenant, name, options)| (tenant, name, options, None)),
+                false,
+                Some(limits),
+                None,
+            )
+            .await,
+        )
+    }
+
+    /// Route ordinary reads to a PostgreSQL physical standby and keep all
+    /// mutations and transactions on the writer. A reader failure is returned
+    /// to the caller. Supply a standby of the same trusted cluster.
+    pub async fn postgres_durable_with_reader(
+        registry: Arc<SqliteRegistry>,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        reader: ReadEndpoint,
+        limits: ServerPoolLimits,
+    ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                databases
+                    .into_iter()
+                    .map(|(tenant, name, options)| (tenant, name, options, None)),
+                false,
+                Some(limits),
+                Some(&reader),
             )
             .await,
         )
@@ -46,6 +99,8 @@ impl TenantDatabases {
                     .into_iter()
                     .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
                 true,
+                None,
+                None,
             )
             .await,
         )
@@ -55,13 +110,11 @@ impl TenantDatabases {
         registry: &Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions, Option<String>)>,
         shared: bool,
+        limits: Option<ServerPoolLimits>,
+        reader: Option<&ReadEndpoint>,
     ) -> laravel::Result<Self> {
-        let authority = registry.verifier();
-        authority.require_central()?;
-        let mut config = Database::default();
-        let mut names = HashMap::new();
-        let mut owners = HashMap::new();
-        let mut fences = HashMap::new();
+        registry.verifier().require_central()?;
+        let mut bindings = Vec::new();
         let mut database_names = HashSet::new();
         let mut shared_database = None;
         let mut roles = HashSet::new();
@@ -70,7 +123,7 @@ impl TenantDatabases {
         let mut search_paths = HashMap::new();
 
         for (tenant, name, options, schema) in databases {
-            let endpoint = (options.host.clone(), options.port);
+            let endpoint = (options.host.to_ascii_lowercase(), options.port);
             let database = options.database.as_deref().unwrap_or_default();
             let valid_database = if shared {
                 shared_database
@@ -80,26 +133,27 @@ impl TenantDatabases {
             } else {
                 database_names.insert(database.to_owned())
             };
-            if name.trim().is_empty()
-                || owners.contains_key(&name)
-                || names.contains_key(&tenant)
-                || !identifier(database)
+            if !identifier(database)
                 || !identifier(&options.username)
-                || options.host.is_empty()
+                || !valid_host(&options.host)
+                || !verified_transport(&options.host, options.ssl_mode)
+                || options.ssl_client_cert.is_some() != options.ssl_client_key.is_some()
                 || options
-                    .host
-                    .chars()
-                    .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')))
+                    .password
+                    .as_ref()
+                    .is_some_and(|password| password.is_empty() || password.contains('\0'))
+                || (options.password.is_none() && options.ssl_client_cert.is_none())
                 || options.port == 0
                 || options.socket.is_some()
                 || options.options.is_some()
-                || server.get_or_insert(endpoint.clone()) != &endpoint
+                || (shared || reader.is_some() || limits.is_none())
+                    && server.get_or_insert(endpoint.clone()) != &endpoint
                 || !valid_database
                 || !roles.insert(options.username.clone())
             {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
-                    "expected unique tenants and roles with valid database placement on one PostgreSQL server",
+                    "expected unique tenants and roles with valid PostgreSQL database placement",
                 )
                 .into());
             }
@@ -117,26 +171,20 @@ impl TenantDatabases {
                 }
                 search_paths.insert(name.clone(), format!("pg_catalog, \"{schema}\", pg_temp"));
             }
-            let mut connection = ConnectionConfig::postgres(options);
-            connection.max_connections = 2;
-            config.add_connection(&name, connection);
-            fences.insert(
-                name.clone(),
-                ResourceFence::current(registry, &tenant).await?,
-            );
-            owners.insert(name.clone(), authority.snapshot_tenant(&tenant)?);
-            names.insert(tenant, name);
+            let read_config = reader.map(|reader| {
+                let (host, port) = reader.address(&options.host, options.port, options.ssl_mode)?;
+                Ok::<_, laravel::Error>(ConnectionConfig::postgres(options.clone().host(host).port(port))
+                    .initialize("SELECT 1 / CASE WHEN pg_catalog.pg_is_in_recovery() THEN 1 ELSE 0 END"))
+            }).transpose()?;
+            bindings.push((
+                tenant,
+                name,
+                ConnectionConfig::postgres(options),
+                read_config,
+            ));
         }
 
-        authority.require_central()?;
-        Ok(Self {
-            manager: DatabaseManager::new(&config, "."),
-            names,
-            owners,
-            fences,
-            update_count: UpdateCount::Native,
-            search_paths,
-        })
+        Self::open_server(registry, bindings, limits, search_paths).await
     }
 }
 
