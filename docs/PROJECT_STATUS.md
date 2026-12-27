@@ -132,3 +132,7 @@ The compatibility default enables the existing SQLite adapter. The Phase 2 contr
 ## Execution lifecycle (CTX-06/07/10 and synchronous TEN-10 foundation)
 
 [Bootstrap tests](../tests/bootstrap.rs) exercise selection, invalid dependency order, partial startup, cancellation, observer failure, reverse cleanup and quarantine. The [pipeline](../src/lifecycle.rs) runs inside the authorized local tenant boundary. Activation and cleanup own no SQL API. Queued lifecycle work and asynchronous resource shutdown are outside this increment.
+
+## Early request boundary (ID-01–05, ID-07–08, ID-10–12)
+
+[Laravel integration tests](../tests/identification.rs) use synthetic host, path, header, query, Origin and external identities. They check conflicts, unavailable or ambiguous mappings, projection limits, policy, stale admission and central separation. [Ingress and deployment boundaries](../src/README.md#early-http-identification) document the Laravel 0.6 proxy filter and original URI behavior. No SQL driver or second ORM is required.
