@@ -118,10 +118,7 @@ impl SharedSchema {
                         parent: Some(parent),
                         ..
                     })) => {
-                        if !matches!(
-                            declarations.get(&parent.table),
-                            Some(Ownership::Tenant(_))
-                        ) {
+                        if !matches!(declarations.get(&parent.table), Some(Ownership::Tenant(_))) {
                             return Err(invalid());
                         }
                         current = &parent.table;
@@ -195,5 +192,9 @@ impl SharedSchema {
 }
 
 fn invalid() -> laravel::Error {
-    Error::new(ErrorKind::InvalidInput, "invalid shared table ownership manifest").into()
+    Error::new(
+        ErrorKind::InvalidInput,
+        "invalid shared table ownership manifest",
+    )
+    .into()
 }

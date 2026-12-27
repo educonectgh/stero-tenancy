@@ -260,10 +260,7 @@ impl SharedPostgresConnection {
                 .is_some_and(|parent| column == parent.foreign_key.as_str())
     }
 
-    fn fields(
-        owned: &OwnedTable,
-        entries: &[(&str, Value<'_>)],
-    ) -> laravel::Result<Values> {
+    fn fields(owned: &OwnedTable, entries: &[(&str, Value<'_>)]) -> laravel::Result<Values> {
         let mut seen = HashSet::new();
         let mut values = Values::new();
         for (column, value) in entries {
@@ -392,7 +389,10 @@ impl SharedPostgresConnection {
             return Err(ScopeError::Conflict.into());
         }
         let values = self.creation_values(owned, id, supplied_owner, None, entries)?;
-        let columns = entries.iter().map(|(column, _)| *column).collect::<Vec<_>>();
+        let columns = entries
+            .iter()
+            .map(|(column, _)| *column)
+            .collect::<Vec<_>>();
         self.transaction(async |connection| {
             connection.verify_table(table).await?;
             connection
@@ -484,7 +484,9 @@ impl SharedPostgresConnection {
         self.transaction(async |connection| {
             connection.verify_table(table).await?;
             connection.verify_unique(table, owned, column).await?;
-            let mut query = connection.scoped(table, owned).filter(col(column).eq(value));
+            let mut query = connection
+                .scoped(table, owned)
+                .filter(col(column).eq(value));
             if let Some(id) = except_id {
                 query = query.filter(col("id").ne(id));
             }
@@ -527,8 +529,7 @@ impl SharedPostgresConnection {
                     format!("public.{parent_table} as parent_row"),
                     col(format!("child_row.{}", child.owner))
                         .eq(col(format!("parent_row.{}", parent.owner)))
-                        & col(format!("child_row.{}", link.foreign_key))
-                            .eq(col("parent_row.id")),
+                        & col(format!("child_row.{}", link.foreign_key)).eq(col("parent_row.id")),
                 )
                 .filter(col(format!("child_row.{}", child.owner)).eq(connection.role.as_str()))
                 .filter(col(format!("parent_row.{}", parent.owner)).eq(connection.role.as_str()))

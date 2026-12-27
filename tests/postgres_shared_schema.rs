@@ -47,7 +47,12 @@ async fn grant(
 fn schema() -> laravel::Result<SharedSchema> {
     SharedSchema::new([
         SharedTable::direct("shared_parents", "account_role"),
-        SharedTable::child("shared_children", "scope_role", "shared_parents", "parent_id"),
+        SharedTable::child(
+            "shared_children",
+            "scope_role",
+            "shared_parents",
+            "parent_id",
+        ),
         SharedTable::child(
             "shared_broken_children",
             "scope_role",
@@ -71,8 +76,7 @@ fn ownership_manifest_rejects_unrelated_and_cyclic_declarations() {
         .is_err()
     );
     assert!(
-        SharedSchema::new([SharedTable::child("child", "owner", "absent", "parent_id")])
-            .is_err()
+        SharedSchema::new([SharedTable::child("child", "owner", "absent", "parent_id")]).is_err()
     );
     assert!(
         SharedSchema::new([
@@ -88,9 +92,7 @@ fn ownership_manifest_rejects_unrelated_and_cyclic_declarations() {
         ])
         .is_err()
     );
-    assert!(
-        SharedSchema::new([SharedTable::child("a", "owner", "a", "parent_id")]).is_err()
-    );
+    assert!(SharedSchema::new([SharedTable::child("a", "owner", "a", "parent_id")]).is_err());
 }
 
 #[tokio::test]
@@ -207,7 +209,13 @@ async fn exercise() -> laravel::Result<()> {
                 .await?;
             assert_eq!(
                 connection
-                    .insert("shared_children", 1, None, Some(1), &[("marker", marker.into())])
+                    .insert(
+                        "shared_children",
+                        1,
+                        None,
+                        Some(1),
+                        &[("marker", marker.into())]
+                    )
                     .await?,
                 1
             );
@@ -273,7 +281,11 @@ async fn exercise() -> laravel::Result<()> {
         assert!(handle_b.find::<Marker>("shared_parents", 1).await.is_err());
         assert!(!handle_a.exists_id("shared_parents", 3).await?);
         assert!(handle_a.exists_id("shared_parents", 2).await?);
-        assert!(!handle_a.is_unique_text("shared_parents", "name", "same", None).await?);
+        assert!(
+            !handle_a
+                .is_unique_text("shared_parents", "name", "same", None)
+                .await?
+        );
         assert!(
             handle_a
                 .is_unique_text("shared_parents", "name", "same", Some(1))
@@ -466,7 +478,10 @@ async fn exercise() -> laravel::Result<()> {
         })
         .await;
         assert_eq!(
-            rejected.err().expect("invalid schema must fail closed").downcast_ref::<ScopeError>(),
+            rejected
+                .err()
+                .expect("invalid schema must fail closed")
+                .downcast_ref::<ScopeError>(),
             Some(&ScopeError::Conflict)
         );
     }

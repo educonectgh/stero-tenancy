@@ -24,3 +24,7 @@ Generated migration statements enable and force RLS, install a restrictive and a
 ## Checks
 
 Run the synthetic suite as described in [tests/README.md](../tests/README.md), with a freshly provisioned disposable service. See [shared-row tests](../tests/postgres_shared.rs) and [manifest and schema tests](../tests/postgres_shared_schema.rs). The local editing environment lacked the Rust and PostgreSQL toolchain; do not treat source review or successful previous CI as new executed evidence. Preserve all mandatory checks. Hold Phase 3 sign-off until exact results and all remaining 3a/security/operational acceptance rows have been reviewed.
+
+## First execution evidence
+
+[Package CI run 83](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52106080311) on `78f7b1785af0790bd1f28dd9c6674d7acf929648` passed both pinned SQLite/native-schema suites, driver-free tests/lint and the PostgreSQL 17.7 job including PostgreSQL Clippy. The PostgreSQL logs record one passing separate-database test, one passing legacy shared-row test and two passing strict manifest/schema tests, including the generated real policies and concurrent validation test. The overall run failed solely on rustfmt. The follow-up applies the precise reported formatting changes; a new exact-head CI run is required. No production execution or owner acceptance asserted.
