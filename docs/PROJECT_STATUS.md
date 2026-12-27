@@ -103,6 +103,12 @@ The first slice uses an opt-in native PostgreSQL catalog backed by the existing 
 
 The schema slice uses distinct PostgreSQL schemas and roles in one database. Package CI pins PostgreSQL 18.7 for the schema tests and the database-per-tenant regression. See the [schema lab scope](../src/README.md#postgresql-schema-per-tenant-lab).
 
+The SQLite follow-up covers the in-memory portion of DB-07. The catalog uses one private connection per tenant and a trusted central initializer. The regression updates overlapping IDs in independent A/B stores, rejects the other tenant's connection name, and checks each value after reuse. The existing file-backed tests cover physical file ownership. See [SQLite catalog scope](../src/README.md#sqlite-catalogs) and the [isolation tests](../tests/database_isolation.rs).
+
+The crash-recovery fixture gives partial DB-08 evidence. After worker termination, rollback inspection and lease reconciliation, SQLite removes A's WAL/SHM files on clean close while B's open database retains its files and data. Package code does not remove sidecars by filename. A managed cleanup boundary and attachment enforcement evidence remain open. See the [recovery test](../tests/recovery.rs).
+
+Phase 3a acceptance remains open. The remaining work includes authorized provisioning and deletion, MySQL and MariaDB lab runs, credential rotation and aggregate pool limits, native model boundaries, and migration and seeding workflows. See the [Phase 3a exit criteria](../SPEC.md#6-incremental-delivery-and-phase-gates).
+
 ## Open decisions
 
 Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the current SQLite operations and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
