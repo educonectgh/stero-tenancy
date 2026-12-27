@@ -7,9 +7,11 @@ mod domains;
 mod generation;
 mod leases;
 mod lifecycle;
+mod recovery;
 pub use leases::DrainStatus;
 pub(crate) use leases::Lease;
 pub use lifecycle::{DomainOwner, Mutation, Stage, TenantMutation};
+pub use recovery::Reconciliation;
 
 use std::{error::Error, fmt, fs::OpenOptions, path::Path};
 
@@ -24,7 +26,7 @@ pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
 const MAX_METADATA_BYTES: usize = 65_536;
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
@@ -43,6 +45,7 @@ pub enum RegistryError {
     CollisionLimit,
     DrainPending,
     InvalidLease,
+    InvalidReview,
 }
 
 impl fmt::Display for RegistryError {
@@ -62,6 +65,7 @@ impl fmt::Display for RegistryError {
             Self::GenerationUnavailable => "tenant identity generation is unavailable",
             Self::CollisionLimit => "tenant identity generation collision limit exceeded",
             Self::DrainPending => "previous tenant revision has outstanding leases",
+            Self::InvalidReview => "reconciliation references must be positive",
             Self::InvalidLease => "durable tenant lease is missing or invalid",
         })
     }
@@ -190,6 +194,7 @@ pub struct SqliteRegistry {
     connection: Connection,
     registry_id: String,
     registry_file: same_file::Handle,
+    guard: std::path::PathBuf,
     observer: Option<lifecycle::Observer>,
 }
 
@@ -250,7 +255,7 @@ impl SqliteRegistry {
                     "CREATE TABLE tenancy_registry_meta (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                         registry_id TEXT NOT NULL,
-                        schema_version INTEGER NOT NULL CHECK (schema_version = 3)
+                        schema_version INTEGER NOT NULL CHECK (schema_version = 4)
                     )",
                 )
                 .statement()
@@ -270,6 +275,7 @@ impl SqliteRegistry {
                 .statement()
                 .await?;
                 domains::install(tx).await?;
+                recovery::install(tx).await?;
                 tx.query(
                     "CREATE TABLE tenancy_registry_leases (
                         lease_id TEXT PRIMARY KEY NOT NULL,
@@ -299,6 +305,7 @@ impl SqliteRegistry {
             .await?;
             Ok(Self {
                 authority: authority.clone(),
+                guard: recovery::guard(path.as_ref(), &registry_id, true)?,
                 connection,
                 registry_id,
                 observer: None,
@@ -323,6 +330,7 @@ impl SqliteRegistry {
             .await?;
             Ok(Self {
                 authority: authority.clone(),
+                guard: recovery::guard(path.as_ref(), &registry_id, false)?,
                 connection,
                 registry_id,
                 observer: None,
@@ -337,7 +345,8 @@ impl SqliteRegistry {
     }
 
     pub(crate) fn is_registry_file(&self, path: &Path) -> laravel::Result<bool> {
-        Ok(self.registry_file == same_file::Handle::from_path(path)?)
+        let file = same_file::Handle::from_path(path)?;
+        Ok(self.registry_file == file || same_file::Handle::from_path(&self.guard)? == file)
     }
 
     /// Allocate a supplied canonical identity without replacing an existing

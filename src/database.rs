@@ -271,7 +271,7 @@ impl TenantConnection {
     /// already-dispatched native root commit. An error or cancellation around
     /// finalization is not proof that no write occurred. Do not retry blindly
     /// or reassign a live database. Durable catalogs retain an operation lease
-    /// until acknowledged completion; audited recovery remains future work.
+    /// until acknowledged completion or offline reconciliation.
     pub async fn transaction<T, F>(&self, operation: F) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&Self) -> laravel::Result<T>,
