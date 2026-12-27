@@ -60,3 +60,51 @@ GRANT SELECT ON missing_policy TO shared_a_user, shared_b_user;
 CREATE TABLE missing_rls (LIKE shared_records INCLUDING ALL);
 INSERT INTO missing_rls VALUES ('shared_b_user', 1, 'unchecked');
 GRANT SELECT ON missing_rls TO shared_b_user;
+
+-- Phase 3b declared model fixtures. The integration test installs the generated
+-- policies as the synthetic fixture administrator, before runtime access.
+CREATE TABLE shared_parents (
+    account_role text NOT NULL,
+    id bigint NOT NULL,
+    name text NOT NULL,
+    marker text NOT NULL,
+    PRIMARY KEY (account_role, id),
+    UNIQUE (account_role, name)
+);
+CREATE TABLE shared_children (
+    scope_role text NOT NULL,
+    id bigint NOT NULL,
+    parent_id bigint NOT NULL,
+    marker text NOT NULL,
+    PRIMARY KEY (scope_role, id),
+    FOREIGN KEY (scope_role, parent_id) REFERENCES shared_parents (account_role, id)
+);
+CREATE TABLE shared_broken_children (
+    scope_role text NOT NULL,
+    id bigint NOT NULL,
+    parent_id bigint NOT NULL,
+    marker text NOT NULL,
+    PRIMARY KEY (scope_role, id)
+);
+CREATE TABLE shared_unpoliced (
+    account_role text NOT NULL,
+    id bigint NOT NULL,
+    marker text NOT NULL,
+    PRIMARY KEY (account_role, id)
+);
+CREATE TABLE shared_global (
+    id bigint PRIMARY KEY,
+    marker text NOT NULL
+);
+INSERT INTO shared_global VALUES (1, 'public lookup');
+ALTER TABLE shared_parents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared_parents FORCE ROW LEVEL SECURITY;
+ALTER TABLE shared_children ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared_children FORCE ROW LEVEL SECURITY;
+ALTER TABLE shared_broken_children ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared_broken_children FORCE ROW LEVEL SECURITY;
+ALTER TABLE shared_unpoliced ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shared_unpoliced FORCE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON shared_parents, shared_children,
+    shared_broken_children, shared_unpoliced TO shared_a_user, shared_b_user;
+GRANT SELECT ON shared_global TO shared_a_user, shared_b_user;

@@ -5,7 +5,11 @@ mod postgres;
 #[cfg(feature = "postgres")]
 mod shared_postgres;
 #[cfg(feature = "postgres")]
+mod shared_schema;
+#[cfg(feature = "postgres")]
 pub use shared_postgres::{SharedPostgresConnection, SharedPostgresDatabases};
+#[cfg(feature = "postgres")]
+pub use shared_schema::{SharedSchema, SharedTable};
 
 use std::{
     collections::{HashMap, HashSet},
