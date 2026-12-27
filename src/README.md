@@ -91,6 +91,18 @@ Missing or invalid identifiers, unknown tenants and denied requests receive a `4
 
 ## Tenant database access
 
+### PostgreSQL database-per-tenant lab
+
+Enable `postgres` to use `TenantDatabases::postgres_durable`. It uses Laravel's native PostgreSQL driver with the SQLite central registry for durable leases. Under the registry issuer's central grant, supply one typed `PostgresOptions` per active tenant. This slice accepts a single TCP endpoint with distinct database names and login roles. The application supplies trusted options and keeps the mapping stable across catalogs. For a remote server, configure certificate verification and the appropriate trust roots.
+
+An administrator provisions each database and schema separately and grants its runtime role only the required table privileges and connection rights. Remove public connection rights to protected and maintenance databases. Use dedicated runtime logins without elevated roles or cross-tenant memberships. The lab fixture is an example of these grants. [Fixture SQL](../tests/support/postgres_lab.sql)
+
+Use `DurableAuthority` and `run_durable_tenant` with the same registry handle. The catalog holds its own native manager, limits each tenant pool to two connections and exposes the same checked `find`, `update_text` and transaction callback API as SQLite. The durable lease spans native finalization. Rotation denies new operations from the old revision, and cancellation preserves an uncertain lease. Inspect actual effects and drain state before maintenance. The SQLite-specific offline reconciliation procedure's tenant file assumptions do not establish recovery for PostgreSQL.
+
+Run `cargo test --locked --features postgres --test postgres_isolation` with `TENANCY_POSTGRES_PORT` pointing to a disposable PostgreSQL 17.7 service initialized with the fixture SQL. The test reads and writes overlapping keys, checks the server's cross-database connection restrictions, rejects a failed checkout, and observes transaction rollback independently while the stale lease remains quarantined. This is partial evidence for DB-01/05/13/21/22 and SEC-02/05/07. Provisioning and deletion APIs, aggregate pool limits, credential rotation, replicas, raw native handles and production recovery remain later work.
+
+### SQLite catalogs
+
 Build one `database::TenantDatabases` catalog from trusted configuration with a tenant ID, connection name and existing SQLite file for each active tenant. The two local-only constructors take `&AuthorityVerifier` as their first argument and bind each entry to the current incarnation. The catalog rejects two entries within that catalog that refer to the same physical file, including through hard links. Trusted bootstrap must not register the same physical database for different owners across catalogs or authorities. Keep file paths stable for the lifetime of the catalog and keep the files out of the application's ordinary Laravel database configuration. Share the catalog with route handlers that run after `ResolveTenant`.
 
 `current()` selects the active tenant's connection. `connection(name)` checks the explicit name against the active tenant. Both return a `TenantConnection` that rechecks issuer, generation and scope at execution, including when retained between requests. Reusing a handle in a fresh authorized scope of the same generation is supported; a retired or rotated entry is stale, and a foreign authority cannot access it. Use `find::<Record>("records", id)` with a Laravel `db::FromRow` type to read by integer ID. `transaction` runs a callback with the same checked read handle in a native transaction. Nested calls use native savepoints.

@@ -9,6 +9,7 @@ publish = false
 default = ["sqlite"]
 native-schema = ["laravel/database"]
 sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file"]
+postgres = ["sqlite", "laravel/database-postgres"]
 
 [dependencies]
 getrandom = "=0.4.4"
@@ -59,3 +60,7 @@ required-features = ["sqlite"]
 [[test]]
 name = "typed_identity"
 required-features = ["sqlite"]
+
+[[test]]
+name = "postgres_isolation"
+required-features = ["postgres"]
