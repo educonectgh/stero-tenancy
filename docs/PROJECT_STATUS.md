@@ -101,6 +101,8 @@ The owner approved PostgreSQL database-per-tenant as the first Phase 3a slice. P
 
 The first slice uses an opt-in native PostgreSQL catalog backed by the existing single-host SQLite lease registry. The real-engine fixture exercises pre-provisioned databases, dedicated runtime roles, active transaction drain and cancellation. See the [supported scope and verification command](../src/README.md#postgresql-database-per-tenant-lab).
 
+The schema slice uses distinct PostgreSQL schemas and roles in one database. Package CI pins PostgreSQL 18.7 for the schema tests and the database-per-tenant regression. See the [schema lab scope](../src/README.md#postgresql-schema-per-tenant-lab).
+
 ## Open decisions
 
 Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the current SQLite operations and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
