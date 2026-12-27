@@ -21,6 +21,19 @@ pub struct DurableAuthority {
 }
 
 impl DurableAuthority {
+    pub(crate) fn registry(&self) -> &Arc<SqliteRegistry> {
+        &self.registry
+    }
+
+    pub(crate) async fn dispatch_revision(&self) -> laravel::Result<RegistryRevision> {
+        let execution = current_durable()?.ok_or(ScopeError::Missing)?;
+        if !Arc::ptr_eq(&execution.registry, &self.registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        execution.verify_current().await?;
+        Ok(execution.lease.revision().clone())
+    }
+
     pub fn new(authority: Authority, registry: Arc<SqliteRegistry>) -> Result<Self, ScopeError> {
         if !authority.verifier().same(registry.verifier()) {
             return Err(ScopeError::Conflict);

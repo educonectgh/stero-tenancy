@@ -168,3 +168,19 @@ The shared PostgreSQL catalog started after [PR #27](https://github.com/educonec
 ## Laravel Rust 0.7.0 upgrade candidate
 
 Owner approved the upgrade on 27 December 2026. Prior sign-off and Phase 3b first-slice results are evidence on 0.6.0, not 0.7.0. [Exact upstream comparison and candidate verification](UPGRADE_070.md). The manifest and candidate lock target 0.7.0; all existing checks remain required.
+
+## Phase 4 queue experiment
+
+The [synthetic A/B test](../tests/durable_admission/queue.rs) runs one Laravel Rust 0.7.0 worker on a central SQLite queue. Its authenticated envelope carries tenant ID, registry revision and model ID. Both tenants retry against the same model ID in separate databases. A's terminal failure hook restores A's scope, and B succeeds on retry. A job queued before registry rotation and a job whose stored envelope was replaced fail with zero tenant model reads, including in their failure hooks.
+
+The queue fixture applies Laravel Rust's native queue migration. Successful batches and chains preserve tenant scope through retries. Batch `then`, `catch`, and `finally` callbacks and chain `catch` callbacks independently authenticate their own envelopes and enter the tenant scope. Stale and tampered batch members, chain continuations, and callbacks make zero tenant model reads. A rejected chain continuation also prevents the remaining job from running.
+
+A separate single-worker test queues A work, switches the caller to B before consumption, and confirms A and B each read their own record. An explicitly authorized central job reads the central queue in central scope. B's central submission is denied, and a valid tenant envelope submitted through the raw transport as a central job fails with zero protected reads. This supplies fixture evidence for OPS-01 and OPS-02.
+
+The worker timeout fixture records requeue and lease state before the next job. A timeout after a tenant read settles leaves zero leases, and A's requeued attempt succeeds after B runs. A timeout during active admission clears task-local scope and retains the unsettled execution lease. B still runs, and after A's registry revision rotates, its stale retry performs zero model reads. This provides timeout and requeue evidence for OPS-03. Recovery of abandoned leases and concurrent worker coverage are separate from this fixture.
+
+The [worker boundary proof](../tests/durable_admission/worker_boundary.rs) uses Laravel's public custom driver interface to reject an ordinary model-bearing job at reservation. The unguarded control restores its model on execution and terminal failure. With the guard, Laravel records a failed job with zero restoration calls, and the same worker retries and completes a valid ID-only job. The proof covers standalone jobs on a synthetic transport. Production enforcement and embedded workflow callbacks remain open.
+
+The [standalone queue API](../src/queue.rs) now captures the active durable tenant revision, requires issuer-matched central authorization, and binds authenticated envelopes to a registry and queue. The public driver guard checks reservations before native restoration. A shared registry claim rejects duplicate dispatches and allows only a guarded retry of a settled handler error. The integration test covers tenant and central dispatch, raw injection, tampering, retries, replay after restart, and old-key overlap, cutoff, and revocation. It uses synthetic keys and a test transport. Real backend integration and multi-worker deployment evidence remain open. [Setup and operational limits](../src/README.md#standalone-id-only-queue)
+
+Run `cargo test --locked --test durable_admission queue::`.

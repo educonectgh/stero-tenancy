@@ -828,3 +828,6 @@ async fn streaming_holds_a_lease_and_stops_delivery_after_registry_rotation() ->
     assert_eq!(fixture.second.drain(a).await.operations, 1);
     Ok(())
 }
+
+#[path = "durable_admission/queue.rs"]
+mod queue;

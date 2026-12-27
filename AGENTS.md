@@ -8,6 +8,8 @@ Achieve functional parity with identified Stancl Tenancy v3 and v4 behavior whil
 
 ## Practical workflow
 
+Never use Python to edit files. Use `apply_patch` for manual edits and the project's native tools for formatting or generation.
+
 1. Read the [current status](docs/PROJECT_STATUS.md), [source responsibilities](src/README.md) and relevant [research](docs/research/README.md). Review actual repository and CI state.
 2. Design the next small feature and define meaningful acceptance criteria; verify uncertain framework behavior against primary sources.
 3. Implement and test the actual feature incrementally when requested. Use a focused optional experiment only if a material uncertainty or security risk requires it.

@@ -2982,6 +2982,7 @@ dependencies = [
  "getrandom 0.4.4",
  "laravel-rust",
  "same-file",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

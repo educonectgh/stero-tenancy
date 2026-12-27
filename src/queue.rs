@@ -1,0 +1,377 @@
+//! Standalone, ID-only jobs on a dedicated Laravel queue connection.
+
+mod driver;
+mod replay;
+
+use std::{
+    collections::HashMap,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use laravel::{
+    container::Inject,
+    crypt::Encrypter,
+    queue::{Attempt, Driver, JobId, Queueable, dispatch, job},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ScopeError, TenantId,
+    durable::{DurableAuthority, run_durable_tenant},
+    run_central,
+};
+
+pub use driver::{GuardedDriver, GuardedReservation};
+
+const MAX_SEALED_BYTES: usize = 32 * 1024;
+const MAX_IDS: usize = 16;
+
+fn rejected() -> laravel::Error {
+    io::Error::other("ID-only queue job rejected").into()
+}
+
+fn now() -> laravel::Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+fn random_id() -> laravel::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string())
+}
+
+/// Dedicated queue keys supplied by the application's secret store.
+/// Distribute the new verification key to all consumers before switching producers.
+pub struct QueueKeys {
+    active: String,
+    keys: HashMap<String, (Encrypter, Option<i64>)>,
+}
+
+impl QueueKeys {
+    pub fn new(active_id: String, key: Encrypter) -> laravel::Result<Self> {
+        let mut keys = Self {
+            active: active_id.clone(),
+            keys: HashMap::new(),
+        };
+        keys.insert(active_id, key, None)?;
+        Ok(keys)
+    }
+
+    /// Accept an old (or pre-staged new) key only until this UTC Unix second.
+    /// Omit revoked keys on every worker and restart those workers to cut off admission.
+    pub fn accept_until(
+        mut self,
+        id: String,
+        key: Encrypter,
+        unix_second: i64,
+    ) -> laravel::Result<Self> {
+        self.insert(id, key, Some(unix_second))?;
+        Ok(self)
+    }
+
+    fn insert(&mut self, id: String, key: Encrypter, expires: Option<i64>) -> laravel::Result<()> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || self.keys.contains_key(&id)
+        {
+            return Err(rejected());
+        }
+        self.keys.insert(id, (key, expires));
+        Ok(())
+    }
+
+    fn open(&self, id: &str, seal: &str, time: i64) -> Option<Envelope> {
+        let (key, expires) = self.keys.get(id)?;
+        if expires.is_some_and(|until| time >= until) || seal.len() > MAX_SEALED_BYTES {
+            return None;
+        }
+        let envelope: Envelope = key.decrypt(seal).ok()?;
+        (envelope.key == id && time < envelope.expires).then_some(envelope)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JobScope {
+    Tenant,
+    Central,
+}
+
+/// Values available only after this delivery passes admission.
+pub struct JobInput {
+    pub dispatch_id: String,
+    pub ids: Vec<TenantId>,
+}
+
+type Handler = Arc<
+    dyn Fn(JobInput) -> Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> + Send + Sync,
+>;
+
+struct Operation {
+    scope: JobScope,
+    run: Handler,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Target {
+    Tenant { id: Vec<u8>, revision: i64 },
+    Central,
+}
+
+impl Target {
+    fn scope(&self) -> JobScope {
+        match self {
+            Self::Tenant { .. } => JobScope::Tenant,
+            Self::Central => JobScope::Central,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    version: u8,
+    dispatch: String,
+    store: String,
+    connection: String,
+    queue: String,
+    key: String,
+    expires: i64,
+    target: Target,
+    operation: String,
+    ids: Vec<Vec<u8>>,
+}
+
+/// Trusted queue configuration. Bind the same service to the Laravel container
+/// and to the guard on the dedicated connection. Register only operations the
+/// application authorizes its dispatch call sites to request. Handlers must
+/// enforce any application-specific policy and make retried effects idempotent.
+pub struct IdQueue {
+    authority: DurableAuthority,
+    keys: QueueKeys,
+    connection: String,
+    queue: String,
+    operations: HashMap<String, Operation>,
+}
+
+impl IdQueue {
+    pub fn new(
+        authority: DurableAuthority,
+        keys: QueueKeys,
+        connection: String,
+        queue: String,
+    ) -> laravel::Result<Self> {
+        if connection.is_empty() || connection == "sync" || queue.is_empty() {
+            return Err(rejected());
+        }
+        Ok(Self {
+            authority,
+            keys,
+            connection,
+            queue,
+            operations: HashMap::new(),
+        })
+    }
+
+    pub fn register<F, Fut>(
+        &mut self,
+        name: &str,
+        scope: JobScope,
+        handler: F,
+    ) -> laravel::Result<()>
+    where
+        F: Fn(JobInput) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        if name.is_empty() || name.len() > 128 || self.operations.contains_key(name) {
+            return Err(rejected());
+        }
+        self.operations.insert(
+            name.to_owned(),
+            Operation {
+                scope,
+                run: Arc::new(move |input| Box::pin(handler(input))),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn guard<D: Driver>(self: &Arc<Self>, driver: D) -> GuardedDriver<D> {
+        GuardedDriver {
+            service: self.clone(),
+            driver,
+        }
+    }
+
+    pub async fn dispatch_tenant(
+        &self,
+        operation: &str,
+        ids: &[TenantId],
+        lifetime: Duration,
+    ) -> laravel::Result<JobId> {
+        let revision = self.authority.dispatch_revision().await?;
+        self.send(
+            Target::Tenant {
+                id: revision.tenant_id().canonical_bytes(),
+                revision: revision.number(),
+            },
+            operation,
+            ids,
+            lifetime,
+        )
+        .await
+    }
+
+    pub async fn dispatch_central(
+        &self,
+        operation: &str,
+        ids: &[TenantId],
+        lifetime: Duration,
+    ) -> laravel::Result<JobId> {
+        self.authority.registry().verifier().require_central()?;
+        self.send(Target::Central, operation, ids, lifetime).await
+    }
+
+    async fn send(
+        &self,
+        target: Target,
+        operation: &str,
+        ids: &[TenantId],
+        lifetime: Duration,
+    ) -> laravel::Result<JobId> {
+        self.operation(operation, target.scope())?;
+        let expires = now()?
+            .checked_add(lifetime.as_secs().try_into()?)
+            .ok_or_else(rejected)?;
+        if lifetime.as_secs() == 0 || ids.len() > MAX_IDS {
+            return Err(rejected());
+        }
+        let envelope = Envelope {
+            version: 1,
+            dispatch: random_id()?,
+            store: self.authority.registry().store_id().to_owned(),
+            connection: self.connection.clone(),
+            queue: self.queue.clone(),
+            key: self.keys.active.clone(),
+            expires,
+            target,
+            operation: operation.to_owned(),
+            ids: ids.iter().map(TenantId::canonical_bytes).collect(),
+        };
+        let sealed = self.keys.keys[&envelope.key].0.encrypt(&envelope)?;
+        if sealed.len() > MAX_SEALED_BYTES {
+            return Err(rejected());
+        }
+        dispatch(EnvelopeJob {
+            key: envelope.key,
+            sealed,
+            receipt: String::new(),
+        })
+        .on_connection(&self.connection)
+        .on_queue(&self.queue)
+        .await?
+        .ok_or_else(rejected)
+    }
+
+    fn operation(&self, name: &str, scope: JobScope) -> laravel::Result<&Operation> {
+        self.operations
+            .get(name)
+            .filter(|op| op.scope == scope)
+            .ok_or_else(rejected)
+    }
+
+    fn open(&self, key: &str, seal: &str, time: i64) -> laravel::Result<Envelope> {
+        let envelope = self.keys.open(key, seal, time).ok_or_else(rejected)?;
+        if envelope.version != 1
+            || envelope.store != self.authority.registry().store_id()
+            || envelope.connection != self.connection
+            || envelope.queue != self.queue
+            || envelope.ids.len() > MAX_IDS
+        {
+            return Err(rejected());
+        }
+        self.operation(&envelope.operation, envelope.target.scope())?;
+        Ok(envelope)
+    }
+
+    async fn execute(
+        &self,
+        job: EnvelopeJob,
+        native: JobId,
+        attempt: u32,
+    ) -> laravel::Result<laravel::Result<()>> {
+        let envelope = self.open(&job.key, &job.sealed, now()?)?;
+        // A missing or reused receipt must fail even on an unguarded worker.
+        self.begin(&envelope.dispatch, native, attempt, &job.receipt)
+            .await?;
+        let operation = self.operation(&envelope.operation, envelope.target.scope())?;
+        let input = JobInput {
+            dispatch_id: envelope.dispatch.clone(),
+            ids: envelope
+                .ids
+                .iter()
+                .map(|id| TenantId::from_canonical_bytes(id))
+                .collect::<Result<_, _>>()?,
+        };
+        let outcome = match envelope.target {
+            Target::Central => {
+                run_central(self.authority.grant_central()?, async {
+                    (operation.run)(input).await
+                })
+                .await?
+            }
+            Target::Tenant { id, revision } => {
+                let id = TenantId::from_canonical_bytes(&id)?;
+                let grant = run_central(self.authority.grant_central()?, async {
+                    let candidate = self.authority.observe(&id).await?;
+                    if candidate.revision().number() != revision {
+                        return Err(rejected());
+                    }
+                    Ok(self.authority.authorize(candidate)?)
+                })
+                .await??;
+                // Preserve the distinction between a handler error and an
+                // admission/lease failure. Only the former is retryable.
+                run_durable_tenant(grant, async { Ok((operation.run)(input).await) }).await?
+            }
+        };
+        if outcome.is_err() {
+            self.mark_retryable(&envelope.dispatch, native, attempt, &job.receipt)
+                .await?;
+        }
+        // Application errors may contain secrets. Do not persist them on the queue.
+        Ok(outcome.map_err(|_| io::Error::other("ID-only queue handler failed").into()))
+    }
+}
+
+#[derive(Queueable)]
+struct EnvelopeJob {
+    key: String,
+    sealed: String,
+    receipt: String,
+}
+
+#[job(name = "rust-tenancy.id-only.v1", tries = 2)]
+impl EnvelopeJob {
+    async fn handle(self, attempt: &Attempt, queue: Inject<Arc<IdQueue>>) -> laravel::Result<()> {
+        if crate::current_tenant() != Err(ScopeError::Missing) {
+            attempt.fail(rejected());
+            return Ok(());
+        }
+        match queue.execute(self, attempt.id(), attempt.number()).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                attempt.fail(rejected());
+                Ok(())
+            }
+        }
+    }
+}

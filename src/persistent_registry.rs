@@ -246,7 +246,6 @@ impl StoredRecord {
 }
 
 impl SqliteRegistry {
-    #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(crate) fn store_id(&self) -> &str {
         &self.registry_id
     }

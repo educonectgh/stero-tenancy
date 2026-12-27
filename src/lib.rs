@@ -31,4 +31,6 @@ pub use scope::{
 pub mod identification;
 pub mod lifecycle;
 pub mod provider;
+#[cfg(feature = "sqlite")]
+pub mod queue;
 pub mod secrets;
