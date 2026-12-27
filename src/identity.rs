@@ -167,6 +167,7 @@ impl TenantId {
     }
     /// Strictly decode the registry's versioned key. Reject unknown versions,
     /// noncanonical values, invalid lengths and any trailing data.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn from_canonical_bytes(mut bytes: &[u8]) -> Result<Self, InvalidTenantId> {
         fn byte(bytes: &mut &[u8]) -> Result<u8, InvalidTenantId> {
             let (head, tail) = bytes.split_first().ok_or(InvalidTenantId)?;
@@ -278,6 +279,7 @@ impl fmt::Display for InvalidTenantId {
 
 impl Error for InvalidTenantId {}
 
+#[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod tests {
     use super::*;

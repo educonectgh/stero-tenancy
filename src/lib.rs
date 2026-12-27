@@ -10,9 +10,12 @@ mod model;
 mod registry;
 mod scope;
 
+#[cfg(feature = "sqlite")]
 pub mod database;
+#[cfg(feature = "sqlite")]
 pub mod durable;
 pub mod http;
+#[cfg(feature = "sqlite")]
 pub mod persistent_registry;
 
 pub use authority::{Authority, AuthorityVerifier, CentralGrant, TenantGrant, TenantSnapshot};
@@ -25,3 +28,4 @@ pub use registry::{BoundRegistry, LookupError, TenantRegistry, lookup_tenant};
 pub use scope::{
     ScopeError, current_tenant, require_central, require_tenant, run_central, run_tenant,
 };
+pub mod secrets;
