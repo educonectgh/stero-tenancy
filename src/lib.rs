@@ -28,4 +28,5 @@ pub use registry::{BoundRegistry, LookupError, TenantRegistry, lookup_tenant};
 pub use scope::{
     ScopeError, current_tenant, require_central, require_tenant, run_central, run_tenant,
 };
+pub mod lifecycle;
 pub mod secrets;

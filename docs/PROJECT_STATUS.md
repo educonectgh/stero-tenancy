@@ -126,3 +126,7 @@ The trigger regression initially observed two affected rows for one direct updat
 ## Phase 2 work in parallel with Phase 1 review
 
 The compatibility default enables the existing SQLite adapter. The Phase 2 contracts compile with no default features. [Private attributes](../src/secrets.rs) use Laravel Rust 0.6.0 authenticated encryption with explicit central scope and typed purposes. [Tests](../tests/secrets.rs) cover rotation, tenant and field mismatch, denied access, malformed input and redacted diagnostics (TEN-06). No schema or production credential changes.
+
+## Execution lifecycle (CTX-06/07/10 and synchronous TEN-10 foundation)
+
+[Bootstrap tests](../tests/bootstrap.rs) exercise selection, invalid dependency order, partial startup, cancellation, observer failure, reverse cleanup and quarantine. The [pipeline](../src/lifecycle.rs) runs inside the authorized local tenant boundary. Activation and cleanup own no SQL API. Queued lifecycle work and asynchronous resource shutdown are outside this increment.
