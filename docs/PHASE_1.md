@@ -1,8 +1,12 @@
 # Phase 1 foundation evidence
 
-27 December 2026 · private laboratory · awaiting owner review
+27 December 2026 · private laboratory
 
-The [specification](../SPEC.md) assigns fourteen functional rows to the foundation. The table identifies the implementation and the checks to review on the combined branch. It covers explicit, authorized execution and the exposed SQLite adapter only. Review and acceptance remain with the owner.
+## Owner sign-off
+
+On 27 December 2026 the project owner approved Phase 1 for the single-host Linux/SQLite lab at `01b771eef3f3f8b3b19f7652aec240230a625e81`. The owner accepted the use of trusted, stable local files, the registry startup validation limits, and the offline reconciliation procedure. Reconciliation requires stopping all participating durable worker processes, verifying earlier effects, and recording the operator and evidence references before archiving old leases. See the [offline reconciliation ADR](adr/0005-offline-reconciliation.md) and the [post-merge results](#post-merge-verification).
+
+The [specification](../SPEC.md) assigns fourteen functional rows to the foundation. The table identifies the implementation and checks for explicit, authorized execution and the exposed SQLite adapter.
 
 All rows below are mandatory Phase 1 requirements. The result applies to the SQLite lab configuration and locked test command recorded below. Run an individual listed case with `cargo test --locked <case> -- --exact`. Doctests run as part of the full suite.
 
@@ -57,4 +61,12 @@ The combined Phase 1 baseline on `main`, commit `9a21035b43387a297da13f8e5b30cf0
 
 Registry open checks metadata and the guard file. Damage to other current-version tables can surface on first use. This lab does not guarantee full schema integrity checks at startup.
 
-Before sign-off, review the [ADRs](adr/), trusted file and operator assumptions, callback guarantees and residual risks. No online lease expiry, automatic uncertain-write replay, domain HTTP routing, shared-database enforcement, production migration or release is included. Recheck the merged tree before starting Phase 2.
+## Post-merge verification
+
+The locked commands above passed on `main` at `01b771eef3f3f8b3b19f7652aec240230a625e81` following [PR #24](https://github.com/educonectgh/rust-tenancy-lab/pull/24). [Package CI run 52071845178](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52071845178)
+
+| Job | Result |
+| --- | --- |
+| [Rust 1.99.0 locked tests](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52071845178/job/161008259240) | 75 passed, 0 failed |
+| [Rust 1.100.1 locked tests](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52071845178/job/161008259246) | 75 passed, 0 failed |
+| [Rust 1.100.1 formatting and Clippy](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52071845178/job/161008258929) | Passed |
