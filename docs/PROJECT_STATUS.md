@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 3a signed off on 27 December 2026 for the structural database lab.** The [owner decision and exact-commit CI](PHASE_3A.md#owner-sign-off) cover all 20 requirements for SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. The implementation is on the feature branch pending merge.
+
 **Phase 2 signed off on 27 December 2026 for the driver-free and SQLite lab configurations on Linux.** The [owner decision and evidence](PHASE_2.md#owner-sign-off) cover all 18 requirements and the exact [post-merge CI results](PHASE_2.md#post-merge-verification).
 
 **Phase 1 foundation signed off on 27 December 2026 for the single-host Linux/SQLite lab.** The [owner decision and evidence index](PHASE_1.md#owner-sign-off) cover all fourteen functional rows, applicable security checks, and the [post-merge CI results](PHASE_1.md#post-merge-verification). The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
@@ -107,7 +109,7 @@ The SQLite follow-up covers the in-memory portion of DB-07. The catalog uses one
 
 The [SQLite recovery suite](../tests/recovery.rs) checks retired-file checkpointing and sidecar cleanup under an offline worker lock. The checked SQLite runtime entry rejects attachment statements and batches, including those submitted through the native query-start hook.
 
-All 20 structural database rows have local acceptance evidence for the declared lab. The [Phase 3a review index](PHASE_3A.md) records the executed configurations, supported boundaries and final review gate.
+The [Phase 3a evidence index](PHASE_3A.md) records the executed configurations, supported boundaries and operating constraints.
 
 ## Open decisions
 

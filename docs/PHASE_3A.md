@@ -2,6 +2,12 @@
 
 The declared lab uses Laravel Rust 0.7.0, a single-host durable SQLite registry, private Laravel runtime catalogs, and disposable SQLite, PostgreSQL 18.7, MySQL 9.7.4 and MariaDB 12.3.4 data stores. Application policy authenticates callers and authorizes each operation independently of tenant identity. The application controls allocation mappings, credential custody and server grants.
 
+## Owner sign-off
+
+On 27 December 2026, the project owner signed off all 20 Phase 3a requirements for the declared Linux lab. The reviewed implementation is commit `52f9a64338447434de1725b2a5d173016bd77aad`. All seven Package CI jobs passed on that exact commit, including both pinned Rust versions, the three server engines, the driver-free suite, and formatting and lint. [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52155452292)
+
+The approval covers the checked runtime and offline operations described below. Production deployment, data migration, and Phase 3b acceptance require separate decisions.
+
 | Requirement | Acceptance evidence for the declared lab |
 | --- | --- |
 | TEN-09 | Typed [PostgreSQL](../src/database/postgres.rs) and [MySQL-family](../src/database/mysql.rs) options, exact allocation names, credentials and endpoint validation. The [PostgreSQL provisioning test](../tests/postgres_isolation.rs) exercises a disabled audited template, and the [endpoint tests](../tests/postgres_replica.rs) run distinct writers. |
@@ -46,4 +52,4 @@ See [fixture commands](../tests/README.md) for local reproduction and [Package C
 - SEC-07 relies on private native handles, exact per-server budgets, physical replica tests and cursor/transaction checks. Raw native commits and arbitrary native model or stream objects stay outside the supported runtime API. Management owns server-wide quotas and replication topology.
 - SEC-11 relies on central operator authorization, verified physical allocation markers, separate admin credentials, explicit destructive intent and redacted audit records. Interrupted MySQL DDL is reconciled against actual schema and history before clearing the admin marker or unlocking the role.
 
-Local test evidence is scoped to the configurations above. Exact-commit hosted CI and the project's owner acceptance decision remain the final [Phase 3a gate](../SPEC.md#6-incremental-delivery-and-phase-gates).
+The recorded approval and exact-commit hosted CI satisfy the [Phase 3a gate](../SPEC.md#6-incremental-delivery-and-phase-gates) for the declared lab. Post-merge CI will verify the integrated result.
