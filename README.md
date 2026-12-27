@@ -2,7 +2,7 @@
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
-**Phase 2 is in review.** See the [18 requirements and executable evidence](docs/PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command. The [feature tracker](SPEC.md#coverage-check) records implementation status.
+**Phase 2 is signed off for the driver-free and SQLite lab configurations on Linux.** The evidence covers the HTTP boundary, lifecycle, provider and central installation command. See the [owner decision and verification results](docs/PHASE_2.md#owner-sign-off) and [feature tracker](SPEC.md#coverage-check).
 
 **Phase 1 is signed off for the single-host Linux/SQLite lab.** The foundation covers typed identity, explicit execution, domain ownership, lifecycle notifications, revision checks, guarded SQLite operations and offline reconciliation. This remains a private, experimental package. See the [owner decision and test evidence](docs/PHASE_1.md#owner-sign-off) and [operational limits](docs/adr/0005-offline-reconciliation.md).
 
