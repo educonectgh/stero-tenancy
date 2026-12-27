@@ -39,15 +39,14 @@ The case `shared_directory_fences_reassignment_at_admission_and_through_cleanup`
 
 ## Reproduce and review
 
-Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI runs the default SQLite configuration on both pinned Rust versions, plus driver-free core and native-schema without a driver on Rust 1.100.1. Default SQLite includes native-schema and exercises its actual DDL. Check the exact head and results on the linked PRs before accepting.
+Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI runs SQLite and native-schema together on both pinned Rust versions and the driver-free core on Rust 1.100.1. Laravel Rust 0.6.0 requires a database driver when native-schema is enabled. SQLite is the lab's verified schema driver and is included in the default configuration. Check the exact head and results on the linked PRs before accepting.
 
 ```sh
 cargo fmt --check
 cargo tree --locked --no-default-features -e normal
 cargo test --locked --no-default-features
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
-cargo test --locked --no-default-features --features native-schema
-cargo clippy --locked --no-default-features --features native-schema --all-targets -- -D warnings
+cargo test --locked --no-default-features --features sqlite,native-schema
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-default-features --no-deps
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
