@@ -134,13 +134,14 @@ impl Drop for Attempt<'_> {
     }
 }
 
-fn registry_denial(_error: &laravel::Error) -> bool {
-    #[cfg(feature = "sqlite")]
-    if _error
+#[cfg(feature = "sqlite")]
+fn registry_denial(error: &laravel::Error) -> bool {
+    error
         .downcast_ref::<crate::persistent_registry::RegistryError>()
         .is_some()
-    {
-        return true;
-    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn registry_denial(_: &laravel::Error) -> bool {
     false
 }
