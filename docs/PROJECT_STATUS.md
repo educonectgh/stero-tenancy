@@ -154,3 +154,7 @@ The [automatic application](../tests/automatic.rs) uses the provider, Laravel ro
 The owner requested that shared-row work proceed on main after [PR #27](https://github.com/educonectgh/rust-tenancy-lab/pull/27) merged at `08573ea`. The repository still records that PR as the first structural PostgreSQL slice; this does not close the unverified Phase 3a rows. The [proposed role boundary](adr/0006-shared-postgres-role-boundary.md) is for owner review.
 
 The initial shared catalog keeps the native PostgreSQL manager private, binds dedicated roles to canonical tenant IDs, and checks a transaction-local marker, scoped predicates and forced RLS. The [synthetic fixture](../tests/support/postgres_lab.sql) and [integration tests](../tests/postgres_shared.rs) target partial DB-14/19, repeat DB-21 and SEC-06/07. These test definitions are not executed evidence. DB-15–18 and DB-20, full raw-path/role and schema coverage, non-PostgreSQL shared modes and production review remain open.
+
+## Laravel Rust 0.7.0 upgrade candidate
+
+Owner approved the upgrade on 27 December 2026. Prior sign-off and Phase 3b first-slice results are evidence on 0.6.0, not 0.7.0. [Exact upstream comparison and candidate verification](UPGRADE_070.md). The manifest and candidate lock target 0.7.0; all existing checks remain required.

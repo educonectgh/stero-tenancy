@@ -13,7 +13,7 @@ postgres = ["sqlite", "laravel/database-postgres"]
 
 [dependencies]
 getrandom = "=0.4.4"
-laravel = { package = "laravel-rust", version = "=0.6.0", default-features = false }
+laravel = { package = "laravel-rust", version = "=0.7.0", default-features = false }
 same-file = { version = "1.0.6", optional = true }
 serde_json = "=1.0.157"
 tokio = { version = "1.54.1", features = ["rt", "time"] }
