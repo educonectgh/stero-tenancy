@@ -283,6 +283,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canonical_keys_round_trip_without_namespace_or_kind_collisions() {
+        let mut encodings = std::collections::HashSet::new();
+        let namespaces = [None, Some("district-a"), Some("district-b")];
+        for value in 0..256_i64 {
+            for key in [
+                TenantId::from_key(value.to_string().as_str()).unwrap(),
+                TenantId::from_key(&value).unwrap(),
+                TenantId::from_key(&(value as u64)).unwrap(),
+            ] {
+                for namespace in namespaces {
+                    let id = match namespace {
+                        Some(name) => key.clone().with_namespace(&name.parse().unwrap()).unwrap(),
+                        None => key.clone(),
+                    };
+                    let encoded = id.canonical_bytes();
+                    assert_eq!(TenantId::from_canonical_bytes(&encoded), Ok(id));
+                    for end in 0..encoded.len() {
+                        assert_eq!(
+                            TenantId::from_canonical_bytes(&encoded[..end]),
+                            Err(InvalidTenantId)
+                        );
+                    }
+                    assert!(encodings.insert(encoded));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn durable_decoder_refuses_noncanonical_and_malformed_keys() {
         let id = TenantId::from_key(&42_i64).unwrap();
         let encoded = id.canonical_bytes();

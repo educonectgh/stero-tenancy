@@ -16,6 +16,7 @@ pub enum Action {
     Create,
     Generate,
     Metadata,
+    Activate,
     Rotate,
     Retire,
     Domains,
@@ -104,6 +105,18 @@ pub(crate) struct Attempt<'a> {
     entry: Option<AuditEntry>,
 }
 impl Attempt<'_> {
+    pub(crate) fn finish_scope<T>(
+        mut self,
+        result: Result<T, ScopeError>,
+    ) -> Result<T, ScopeError> {
+        if result.is_ok() {
+            self.entry = None;
+        } else if let Some(entry) = &mut self.entry {
+            entry.outcome = Outcome::Denied;
+        }
+        result
+    }
+
     pub(crate) fn finish<T>(mut self, result: laravel::Result<T>) -> laravel::Result<T> {
         match &result {
             Ok(_) => self.entry = None,
