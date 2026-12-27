@@ -2,7 +2,7 @@
 mod isolated;
 use isolated::Isolated;
 use rust_tenancy_lab::{
-    Authority,
+    Authority, ScopeError,
     audit::{Action, Actor, Outcome},
     current_tenant,
     database::TenantDatabases,
@@ -104,5 +104,38 @@ async fn rejected_admin_and_boot_paths_retain_only_opaque_evidence() -> laravel:
         assert!(f.registry.retire(revision).await.is_err());
     }
     assert_eq!(f.issuer.audit_entries()?.len(), 256);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_local_mutations_record_redacted_actor_and_target() -> laravel::Result<()> {
+    let issuer = Authority::new();
+    let active = "private-active-school".parse()?;
+    let missing = "private-missing-school".parse()?;
+    let actor = NonZeroU64::new(19).unwrap();
+
+    issuer.activate(&active)?;
+    run_central(issuer.grant_central_for(actor)?, async {
+        assert_eq!(issuer.activate(&active), Err(ScopeError::Conflict));
+        assert_eq!(issuer.retire(&missing), Err(ScopeError::Stale));
+        assert_eq!(issuer.rotate_tenant(&missing), Err(ScopeError::Stale));
+        issuer.rotate_tenant(&active)
+    })
+    .await??;
+
+    let entries = issuer.audit_entries()?;
+    assert_eq!(entries.len(), 3);
+    for (entry, (action, target)) in entries.iter().zip([
+        (Action::Activate, &active),
+        (Action::Retire, &missing),
+        (Action::Rotate, &missing),
+    ]) {
+        assert_eq!(entry.actor, Actor::Central(Some(actor)));
+        assert_eq!(entry.action, action);
+        assert_eq!(entry.target, Some(issuer.audit_tag(target)));
+        assert_eq!(entry.destination, None);
+        assert_eq!(entry.outcome, Outcome::Denied);
+    }
+    assert!(!format!("{entries:?}").contains("private-"));
     Ok(())
 }
