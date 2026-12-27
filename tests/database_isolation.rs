@@ -629,3 +629,55 @@ async fn typed_tenants_with_equal_payloads_cannot_share_database_ownership() -> 
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn updates_join_the_outer_transaction_and_leave_one_committed_effect() -> laravel::Result<()>
+{
+    let fixture = Fixture::new().await?;
+    let path = fixture.directory.path().join("database-a.sqlite");
+    let inspector = DatabaseManager::new(&Database::default(), fixture.directory.path());
+    inspector.add_connection(
+        "inspect",
+        ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+    );
+    let raw = inspector.connection("inspect")?;
+    raw.query("CREATE TABLE effects (marker TEXT NOT NULL)")
+        .statement()
+        .await?;
+    raw.query(
+        "CREATE TRIGGER track_update AFTER UPDATE ON records
+        BEGIN INSERT INTO effects VALUES (NEW.marker); END",
+    )
+    .statement()
+    .await?;
+    let a: TenantId = "school-a".parse()?;
+    run_tenant(grant(&fixture.issuer, &a), async {
+        let handle = fixture.databases.current()?;
+        let failed: laravel::Result<()> = handle
+            .transaction(async |tx| {
+                assert_eq!(tx.update_text("records", 1, "marker", "discard").await?, 1);
+                assert_eq!(read(tx).await?, "discard");
+                Err(ScopeError::Conflict.into())
+            })
+            .await;
+        assert_scope(failed, ScopeError::Conflict);
+        assert_eq!(read(&handle).await?, "record for school A");
+        assert_eq!(handle.update_text("records", 1, "marker", "keep").await?, 1);
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    assert_eq!(
+        raw.query("SELECT COUNT(*) FROM effects")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        raw.query("SELECT marker FROM effects")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("keep")
+    );
+    Ok(())
+}

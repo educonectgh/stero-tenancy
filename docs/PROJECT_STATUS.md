@@ -101,3 +101,13 @@ Review the stacked execution, typed-identity, durable registry and admission/fen
 Final crate name, license and publication; concrete public API and crate topology; database enforcement beyond the current SQLite operations and supported engines (including SQL Server); queue restoration strategy; migration and release policy.
 
 Update this document following meaningful design changes or tested capabilities. Do not mark unimplemented or untested functionality as feature parity.
+
+## Laravel Rust 0.6.0 compatibility (26 December 2026)
+
+The package now pins 0.6.0 with only database-sqlite enabled. The original 0.4.0 research and earlier results above are historical. See the [upgrade guide](https://github.com/laravel/rust-framework/blob/v0.6.0/docs/upgrade.md) for changed table naming, authentication defaults, queue dispatch and retry behavior. This adapter uses explicit tables, connection names and application policy.
+
+[Native query execution](https://github.com/laravel/rust-framework/blob/90557bbd313caab511cdeb703aea88b7e91d4214/crates/database/src/db/query.rs#L1107-L1147) can retry a pooled query once after a lost connection. Explicit and joined transaction sources are excluded. Root begin can reconnect before entering the callback. Registry mutations use transaction handles and tenant text writes join the named connection's native transaction. Keep all mutations inside this boundary. Never replay a callback after an uncertain commit. Reads can reconnect and require stable, trusted physical mappings throughout admission.
+
+The [effect-count regression](../tests/database_isolation.rs) checks rollback of a nested update and its trigger, followed by one committed effect. This tests transaction participation. The disconnect analysis is source inspection, without transport fault injection. See locked package CI for both pinned Rust versions.
+
+The trigger regression initially observed two affected rows for one direct update. The pinned [SQLite driver](https://github.com/laravel/rust-framework/blob/90557bbd313caab511cdeb703aea88b7e91d4214/crates/database/src/db/driver/sqlite.rs#L606-L614) uses total_changes, including trigger effects. The SQLite adapter now reads changes() within the same transaction to report only direct rows.
