@@ -18,6 +18,171 @@ struct Record {
     marker: String,
 }
 
+#[derive(db::FromRow)]
+struct Backend {
+    pid: i32,
+}
+
+#[derive(db::FromRow)]
+struct Drift {
+    pid: i32,
+    marker: String,
+}
+
+#[tokio::test]
+async fn postgres_schema_catalog_fences_roles_and_reestablishes_search_path_on_reuse()
+-> laravel::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(60), exercise_schemas()).await?
+}
+
+async fn exercise_schemas() -> laravel::Result<()> {
+    let port = std::env::var("TENANCY_POSTGRES_PORT")?.parse()?;
+    let a: TenantId = "school-a".parse()?;
+    let b: TenantId = "school-b".parse()?;
+    let a_options = PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .username("schema_a_user")
+        .password("fixture-schema-a")
+        .database("tenancy_schemas")
+        .ssl_mode(SslMode::Disable);
+    let b_options = a_options
+        .clone()
+        .username("schema_b_user")
+        .password("fixture-schema-b");
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    issuer.activate(&a)?;
+    issuer.activate(&b)?;
+    let (registry, catalog) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(
+                &issuer.verifier(),
+                directory.path().join("schema_registry.sqlite"),
+            )
+            .await?,
+        );
+        for tenant in [&a, &b] {
+            registry.create(tenant, &TenantMetadata::default()).await?;
+        }
+        for schema in ["tenant_a", "tenant_b, public", "pg_catalog"] {
+            assert!(
+                TenantDatabases::postgres_schema_durable(
+                    registry.clone(),
+                    [
+                        (a.clone(), "a".into(), a_options.clone(), "tenant_a".into()),
+                        (b.clone(), "b".into(), b_options.clone(), schema.into()),
+                    ],
+                )
+                .await
+                .is_err()
+            );
+        }
+        let catalog = TenantDatabases::postgres_schema_durable(
+            registry.clone(),
+            [
+                (a.clone(), "a".into(), a_options.clone(), "tenant_a".into()),
+                (b.clone(), "b".into(), b_options.clone(), "tenant_b".into()),
+            ],
+        )
+        .await?;
+        Ok::<_, laravel::Error>((registry, catalog))
+    })
+    .await??;
+    let durable = DurableAuthority::new(issuer.clone(), registry)?;
+    assert!(catalog.current().is_err());
+
+    run_durable_tenant(grant(&issuer, &durable, &a).await?, async {
+        assert!(catalog.connection("b").is_err());
+        let conn = catalog.current()?;
+        let drift = conn.find::<Drift>("drift", 1).await?.unwrap();
+        assert_eq!(drift.marker, "tenant_b");
+        let reused = conn.find::<Backend>("backend", 1).await?.unwrap();
+        assert_eq!(drift.pid, reused.pid);
+        assert_eq!(
+            conn.find::<Record>("records", 1).await?.unwrap().marker,
+            "schema-A"
+        );
+        assert_eq!(
+            conn.update_text("records", 1, "marker", "A-saved").await?,
+            1
+        );
+        assert_eq!(
+            conn.find::<Record>("tenant_a.records", 1)
+                .await?
+                .unwrap()
+                .marker,
+            "A-saved"
+        );
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
+        assert!(catalog.connection("a").is_err());
+        let conn = catalog.current()?;
+        assert_eq!(
+            conn.find::<Record>("records", 1).await?.unwrap().marker,
+            "schema-B"
+        );
+        assert_eq!(
+            conn.update_text("tenant_b.records", 1, "marker", "B-saved")
+                .await?,
+            1
+        );
+        assert_eq!(
+            conn.find::<Record>("records", 1).await?.unwrap().marker,
+            "B-saved"
+        );
+        Ok(())
+    })
+    .await?;
+
+    for (role, other, denied_read, denied_write, own_read, expected) in [
+        (
+            a_options,
+            "tenant_b",
+            "SELECT marker FROM tenant_b.records",
+            "UPDATE tenant_b.records SET marker = 'denied'",
+            "SELECT marker FROM tenant_a.records WHERE id = 1",
+            "A-saved",
+        ),
+        (
+            b_options,
+            "tenant_a",
+            "SELECT marker FROM tenant_a.records",
+            "UPDATE tenant_a.records SET marker = 'denied'",
+            "SELECT marker FROM tenant_b.records WHERE id = 1",
+            "B-saved",
+        ),
+    ] {
+        let inspector = native(role.options(format!("-c search_path={other}")))?;
+        assert!(
+            inspector
+                .query(denied_read)
+                .scalar::<String>()
+                .await
+                .is_err()
+        );
+        assert!(inspector.query(denied_write).statement().await.is_err());
+        assert!(
+            inspector
+                .query("SELECT marker FROM records")
+                .scalar::<String>()
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            inspector
+                .query(own_read)
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
 fn native(options: PostgresOptions) -> laravel::Result<Connection> {
     let manager = DatabaseManager::new(&Database::default(), ".");
     manager.add_connection("inspect", ConnectionConfig::postgres(options));
