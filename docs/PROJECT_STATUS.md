@@ -160,3 +160,11 @@ The initial shared catalog keeps the native PostgreSQL manager private, binds de
 ## Laravel Rust 0.7.0 upgrade candidate
 
 Owner approved the upgrade on 27 December 2026. Prior sign-off and Phase 3b first-slice results are evidence on 0.6.0, not 0.7.0. [Exact upstream comparison and candidate verification](UPGRADE_070.md). The manifest and candidate lock target 0.7.0; all existing checks remain required.
+
+
+## Phase 3b completion candidate on Laravel Rust 0.7.0
+
+PR #28 passed all five CI jobs including PostgreSQL 17.7, and the exact PR #29 upgrade commit passed Package CI. The [Phase 3b review index](PHASE_3B.md) describes the remaining DB-14–20 implementation and negative controls, with explicit scope and open evidence. The new manifest, policies and operations are candidate evidence only until exact-head CI and review. The upgrade and logical completion are stacked for review; no Phase 3 exit or production approval is claimed.
+
+
+First candidate execution: [CI run 83](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52106080311) at `78f7b1785af0790bd1f28dd9c6674d7acf929648` passed all test suites and PostgreSQL lint, but rustfmt failed. Applied the runner's exact formatting changes in a follow-up; require fresh exact-head CI before review sign-off.
