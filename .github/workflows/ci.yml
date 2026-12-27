@@ -103,6 +103,6 @@ jobs:
       - name: Test PostgreSQL isolation and cleanup
         env:
           TENANCY_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: cargo +1.100.1 test --locked --features postgres --test postgres_isolation
+        run: cargo +1.100.1 test --locked --features postgres --test postgres_isolation --test postgres_shared
       - name: Lint PostgreSQL configuration
         run: cargo +1.100.1 clippy --locked --features postgres --all-targets -- -D warnings

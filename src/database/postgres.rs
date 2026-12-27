@@ -15,12 +15,13 @@ impl TenantDatabases {
         let attempt = registry
             .verifier()
             .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::open_postgres(&registry, databases).await)
+        attempt.finish(Self::open_postgres(&registry, databases, false).await)
     }
 
-    async fn open_postgres(
+    pub(super) async fn open_postgres(
         registry: &Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        shared: bool,
     ) -> laravel::Result<Self> {
         let authority = registry.verifier();
         authority.require_central()?;
@@ -29,12 +30,21 @@ impl TenantDatabases {
         let mut owners = HashMap::new();
         let mut fences = HashMap::new();
         let mut database_names = HashSet::new();
+        let mut shared_database = None;
         let mut roles = HashSet::new();
         let mut server = None;
 
         for (tenant, name, options) in databases {
             let endpoint = (options.host.clone(), options.port);
             let database = options.database.as_deref().unwrap_or_default();
+            let valid_database = if shared {
+                shared_database
+                    .get_or_insert_with(|| database.to_owned())
+                    .as_str()
+                    == database
+            } else {
+                database_names.insert(database.to_owned())
+            };
             if name.trim().is_empty()
                 || owners.contains_key(&name)
                 || names.contains_key(&tenant)
@@ -49,12 +59,12 @@ impl TenantDatabases {
                 || options.socket.is_some()
                 || options.options.is_some()
                 || server.get_or_insert(endpoint.clone()) != &endpoint
-                || !database_names.insert(database.to_owned())
+                || !valid_database
                 || !roles.insert(options.username.clone())
             {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
-                    "expected distinct tenants, databases and runtime roles on one PostgreSQL server",
+                    "expected unique tenants and roles with valid database placement on one PostgreSQL server",
                 )
                 .into());
             }
@@ -80,7 +90,7 @@ impl TenantDatabases {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     (1..=63).contains(&value.len())
         && value
             .bytes()
