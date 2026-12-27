@@ -49,6 +49,30 @@ async fn reopen(issuer: &Authority, path: &Path) -> SqliteRegistry {
     .unwrap()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct SchoolProfile {
+    grades: Vec<u8>,
+    enabled: bool,
+}
+
+impl SchoolProfile {
+    fn metadata(&self, name: &str) -> TenantMetadata {
+        TenantMetadata::new(json!({
+            "name": name,
+            "profile": {"grades": self.grades, "enabled": self.enabled},
+        }))
+        .unwrap()
+    }
+
+    fn from_metadata(metadata: &TenantMetadata) -> Self {
+        let profile = &metadata.properties()["profile"];
+        Self {
+            grades: serde_json::from_value(profile["grades"].clone()).unwrap(),
+            enabled: serde_json::from_value(profile["enabled"].clone()).unwrap(),
+        }
+    }
+}
+
 #[tokio::test]
 async fn typed_records_metadata_and_retirement_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -75,12 +99,16 @@ async fn typed_records_metadata_and_retirement_survive_reopen() {
         TenantId::from_key("School-A").unwrap(),
         TenantId::from_key("school-a").unwrap(),
     ];
-    let original = TenantMetadata::new(json!({
-        "name": "Synthetic school 'A'",
-        "profile": {"grades": [1, 2], "enabled": true}
-    }))
-    .unwrap();
-    let updated = TenantMetadata::new(json!({"name": "fixture update", "count": 42})).unwrap();
+    let original_profile = SchoolProfile {
+        grades: vec![1, 2],
+        enabled: true,
+    };
+    let updated_profile = SchoolProfile {
+        grades: vec![3, 4],
+        enabled: false,
+    };
+    let original = original_profile.metadata("Synthetic school 'A'");
+    let updated = updated_profile.metadata("fixture update");
     let old = run_central(first.grant_central().unwrap(), async {
         for id in &ids {
             let created = registry.create(id, &original).await.unwrap();
@@ -127,6 +155,10 @@ async fn typed_records_metadata_and_retirement_survive_reopen() {
                 assert!(!record.is_active());
                 assert_eq!(record.revision(), &old);
                 assert_eq!(record.metadata(), &updated);
+                assert_eq!(
+                    SchoolProfile::from_metadata(record.metadata()),
+                    updated_profile
+                );
                 record_error(
                     reopened.verify_current(&old).await,
                     RegistryError::StaleRevision,
@@ -139,6 +171,10 @@ async fn typed_records_metadata_and_retirement_survive_reopen() {
                 assert!(record.is_active());
                 assert_eq!(record.revision().number(), 1);
                 assert_eq!(record.metadata(), &original);
+                assert_eq!(
+                    SchoolProfile::from_metadata(record.metadata()),
+                    original_profile
+                );
             }
         }
         let bound = BoundRegistry::new(&second.verifier(), reopened);
