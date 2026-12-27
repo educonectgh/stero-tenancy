@@ -15,12 +15,45 @@ impl TenantDatabases {
         let attempt = registry
             .verifier()
             .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::open_postgres(&registry, databases, false).await)
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                databases
+                    .into_iter()
+                    .map(|(tenant, name, options)| (tenant, name, options, None)),
+                false,
+            )
+            .await,
+        )
+    }
+
+    /// Bind tenants to distinct pre-provisioned schemas and roles in one database.
+    ///
+    /// The administrator must restrict every runtime role to its own schema,
+    /// prevent temporary object creation, and keep role grants and ownership
+    /// stable for the lifetime of the catalog.
+    pub async fn postgres_schema_durable(
+        registry: Arc<SqliteRegistry>,
+        schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,
+    ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                schemas
+                    .into_iter()
+                    .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
+                true,
+            )
+            .await,
+        )
     }
 
     pub(super) async fn open_postgres(
         registry: &Arc<SqliteRegistry>,
-        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions, Option<String>)>,
         shared: bool,
     ) -> laravel::Result<Self> {
         let authority = registry.verifier();
@@ -33,8 +66,10 @@ impl TenantDatabases {
         let mut shared_database = None;
         let mut roles = HashSet::new();
         let mut server = None;
+        let mut schema_names = HashSet::new();
+        let mut search_paths = HashMap::new();
 
-        for (tenant, name, options) in databases {
+        for (tenant, name, options, schema) in databases {
             let endpoint = (options.host.clone(), options.port);
             let database = options.database.as_deref().unwrap_or_default();
             let valid_database = if shared {
@@ -68,6 +103,20 @@ impl TenantDatabases {
                 )
                 .into());
             }
+            if let Some(schema) = schema {
+                if !identifier(&schema)
+                    || schema.starts_with("pg_")
+                    || matches!(schema.as_str(), "public" | "information_schema")
+                    || !schema_names.insert(schema.clone())
+                {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "expected distinct tenant schemas in one PostgreSQL database",
+                    )
+                    .into());
+                }
+                search_paths.insert(name.clone(), format!("pg_catalog, \"{schema}\", pg_temp"));
+            }
             let mut connection = ConnectionConfig::postgres(options);
             connection.max_connections = 2;
             config.add_connection(&name, connection);
@@ -86,6 +135,7 @@ impl TenantDatabases {
             owners,
             fences,
             update_count: UpdateCount::Native,
+            search_paths,
         })
     }
 }
