@@ -1,8 +1,10 @@
 # Project status
 
-**Phase 2 is ready for implementation review.** See the [18 requirements and executable evidence](PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command. Review the provider integration and remaining security gates before extending resource strategies.
+**Phase 2 is in review.** See the [18 requirements and executable evidence](PHASE_2.md) for the driver-independent HTTP boundary, lifecycle, provider and central installation command.
 
-**Phase 1 foundation merged in [#17](https://github.com/educonectgh/rust-tenancy-lab/pull/17).** The [evidence index](PHASE_1.md) covers all fourteen functional rows and applicable security checks. The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
+**Phase 1 foundation signed off on 27 December 2026 for the single-host Linux/SQLite lab.** The [owner decision and evidence index](PHASE_1.md#owner-sign-off) cover all fourteen functional rows, applicable security checks, and the [post-merge CI results](PHASE_1.md#post-merge-verification). The package uses Laravel Rust 0.6.0 and fresh SQLite schema v4. Earlier milestones below retain the original versions and limitations for traceability.
+
+The Phase 1 review follow-up covers concurrent writes through the durable SQLite catalog, rejected local tenant lifecycle operations, a typed application profile and canonical identity properties. The evidence index records the exact verification runs for the single-host lab.
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 

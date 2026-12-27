@@ -12,7 +12,7 @@ use rust_tenancy_lab::{
     provider::*, require_central,
 };
 use std::sync::{Arc, Mutex};
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, OwnedRwLockReadGuard, RwLock};
 
 #[derive(Clone, Default)]
 struct Trace(Arc<Mutex<Vec<(&'static str, String)>>>);
@@ -39,6 +39,49 @@ struct Permit(Trace, TenantId);
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0.log("release", &self.1);
+    }
+}
+
+#[derive(Clone)]
+struct LabDirectory {
+    binding: Arc<RwLock<Observation>>,
+    before_admit: Option<(Arc<Barrier>, Arc<Barrier>)>,
+    trace: Trace,
+}
+
+struct LabPermit {
+    _binding: OwnedRwLockReadGuard<Observation>,
+    _trace: Permit,
+}
+
+impl Directory for LabDirectory {
+    type Permit = LabPermit;
+
+    async fn find(&self, hint: &Hint, _: &[&str]) -> Result<Vec<Observation>, Failure> {
+        require_central().unwrap();
+        if *hint != Hint::Column("id", "a".into()) {
+            return Ok(Vec::new());
+        }
+        let owner = self.binding.read().await.clone();
+        self.trace.log("lookup", &owner.id);
+        Ok(vec![owner])
+    }
+
+    async fn admit(&self, hints: &[Hint], owner: &Observation) -> Result<LabPermit, Failure> {
+        require_central().unwrap();
+        if let Some((arrived, proceed)) = &self.before_admit {
+            arrived.wait().await;
+            proceed.wait().await;
+        }
+        let binding = self.binding.clone().read_owned().await;
+        if hints != [Hint::Column("id", "a".into())] || *binding != *owner {
+            return Err(Failure::Rejected);
+        }
+        self.trace.log("admit", &owner.id);
+        Ok(LabPermit {
+            _binding: binding,
+            _trace: Permit(self.trace.clone(), owner.id.clone()),
+        })
     }
 }
 impl Directory for Trace {
@@ -154,22 +197,53 @@ async fn handler(s: Inject<Service>, Valid(form): Valid<Form>) -> String {
     format!("owner-{}-{}", s.0.as_str(), form.value)
 }
 fn application(trace: Trace, pair: Option<Arc<Barrier>>) -> Application {
+    application_with_directory(trace.clone(), pair, trace, None)
+}
+
+struct TenantGlobal(Trace);
+impl Middleware for TenantGlobal {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        self.0.scoped("global");
+        Ok(next.run(request).await)
+    }
+}
+
+fn application_with_directory(
+    trace: Trace,
+    pair: Option<Arc<Barrier>>,
+    directory: impl Directory,
+    cleanup_binding: Option<Arc<RwLock<Observation>>>,
+) -> Application {
     let issuer = support::authority(&["a", "b", "fail", "wait"]);
-    let pipeline = Pipeline::new(issuer.verifier(), vec![Box::new(trace.clone())]).unwrap();
+    let pipeline = Pipeline::new(issuer.verifier(), vec![Box::new(trace.clone())])
+        .unwrap()
+        .listen(move |_, event| {
+            if let Some(binding) = &cleanup_binding
+                && event == Event::Ended
+            {
+                assert!(
+                    binding.try_write().is_err(),
+                    "permit released before cleanup"
+                );
+            }
+            Ok(())
+        });
     let config = Config {
         entries: vec!["entry.test".into()],
         routes: vec![Route::new("/records/{key}", Mode::Tenant, Host::Entry)],
         ..Default::default()
     };
-    let gateway = Gateway::new(issuer, trace.clone(), trace.clone(), config, pipeline).unwrap();
+    let gateway = Gateway::new(issuer, directory, trace.clone(), config, pipeline).unwrap();
     let service = trace.clone();
+    let global = trace.clone();
     Application::configure()
         .replace_env(Env::default())
         .with_providers(move |p| {
             p.add(TenancyProvider::new(gateway, NoInstall));
         })
-        .with_middleware(|mw, _| {
+        .with_middleware(move |mw, _| {
             mw.trust_hosts(["entry.test"]);
+            mw.append(TenantGlobal(global));
         })
         .with_services(move |services| {
             services.bind(move |_| {
@@ -186,6 +260,141 @@ fn application(trace: Trace, pair: Option<Arc<Barrier>>) -> Application {
             });
         })
         .create()
+}
+
+async fn served_request(
+    router: laravel::axum::Router,
+    key: &str,
+    forwarded: bool,
+) -> laravel::axum::http::StatusCode {
+    use laravel::axum::{body::Body, http};
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("/records/{key}"))
+        .header("host", "entry.test")
+        .header("accept", "application/json")
+        .header("content-type", "application/json")
+        .header("x-fixture", key)
+        .header("x-action", key);
+    if forwarded {
+        request = request.header("x-forwarded-host", "other.test");
+    }
+    let request = request.body(Body::from(r#"{"value":"ok"}"#)).unwrap();
+    tower::ServiceExt::oneshot(router, request)
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn served_router_rejects_raw_forwarding_and_scopes_global_middleware() {
+    let trace = Trace::default();
+    let router = strict_router(application(trace.clone(), None))
+        .await
+        .unwrap();
+    assert_eq!(served_request(router.clone(), "a", true).await, 400);
+    assert!(trace.take("a").is_empty());
+
+    assert_eq!(served_request(router.clone(), "a", false).await, 200);
+    let events = trace.take("a");
+    assert!(events.starts_with(&[
+        "lookup",
+        "membership",
+        "lookup",
+        "admit",
+        "start",
+        "global",
+        "route",
+        "binding",
+    ]));
+    assert!(events.ends_with(&["handler", "return", "revert", "release"]));
+
+    assert_eq!(served_request(router, "fail", false).await, 503);
+    assert_eq!(
+        trace.take("fail"),
+        [
+            "lookup",
+            "membership",
+            "lookup",
+            "admit",
+            "start",
+            "revert",
+            "release"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn shared_directory_fences_reassignment_at_admission_and_through_cleanup() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let trace = Trace::default();
+        let arrived = Arc::new(Barrier::new(2));
+        let proceed = Arc::new(Barrier::new(2));
+        let handler = Arc::new(Barrier::new(2));
+        let owner = Observation {
+            id: "a".parse().unwrap(),
+            revision: 1,
+            related: Default::default(),
+        };
+        let second = LabDirectory {
+            binding: Arc::new(RwLock::new(owner.clone())),
+            before_admit: None,
+            trace: trace.clone(),
+        };
+        let first = LabDirectory {
+            before_admit: Some((arrived.clone(), proceed.clone())),
+            ..second.clone()
+        };
+        let app_a = strict_router(application_with_directory(trace.clone(), None, first, None))
+            .await
+            .unwrap();
+        let app_b = strict_router(application_with_directory(
+            trace.clone(),
+            Some(handler.clone()),
+            second.clone(),
+            Some(second.binding.clone()),
+        ))
+        .await
+        .unwrap();
+
+        let stale = tokio::spawn(served_request(app_a, "a", false));
+        arrived.wait().await;
+        let replacement = Observation {
+            id: "b".parse().unwrap(),
+            revision: 2,
+            related: Default::default(),
+        };
+        *second.binding.write().await = replacement;
+        proceed.wait().await;
+        assert_eq!(stale.await.unwrap(), 404);
+        assert_eq!(trace.take("a"), ["lookup", "membership", "lookup"]);
+
+        *second.binding.write().await = Observation {
+            revision: 3,
+            ..owner
+        };
+        let admitted = tokio::spawn(served_request(app_b, "a", false));
+        while !trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(event, _)| *event == "handler")
+        {
+            tokio::task::yield_now().await;
+        }
+        assert!(second.binding.try_write().is_err());
+        handler.wait().await;
+        assert_eq!(admitted.await.unwrap(), 200);
+        assert!(
+            trace
+                .take("a")
+                .ends_with(&["handler", "return", "revert", "release"])
+        );
+        assert!(second.binding.try_write().is_ok());
+    })
+    .await
+    .expect("directory admission test should complete");
 }
 #[tokio::test]
 async fn admission_precedes_route_binding_service_authorization_and_validation() {
@@ -211,6 +420,7 @@ async fn admission_precedes_route_binding_service_authorization_and_validation()
             "lookup",
             "admit",
             "start",
+            "global",
             "route",
             "binding"
         ]),

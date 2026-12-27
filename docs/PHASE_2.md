@@ -33,17 +33,23 @@ This is the review index for the 18 Phase 2 requirements in [SPEC.md](../SPEC.md
 - **Deferred acceptance.** TEN-10 has synchronous lifecycle evidence only. ID-15 has routing and failure configuration evidence only. Session ordering, cookie identity, impersonation, queues, cloned routes and future resource adapters need their own tests in the assigned phases. Review the provider, durable admission assumptions and security gates before any Phase 3 strategy.
 - **Storage.** The driver-free contract has no database dependency on a specific engine. The optional Laravel schema builder ran on SQLite. PostgreSQL, MySQL and MariaDB runtime behavior, DDL failure recovery, permissions and cross-tenant isolation remain unverified. No shared-row or production migration claim.
 
+The served-router case `served_router_rejects_raw_forwarding_and_scopes_global_middleware` uses the real provider, `strict_router` and an appended global middleware. It checks raw header rejection before lookup or policy, tenant scope through route execution, and failed startup before downstream work.
+
+The case `shared_directory_fences_reassignment_at_admission_and_through_cleanup` uses two Laravel application instances with independent authorities over a shared in-process directory. A read lock pins observed ownership from atomic admission through lifecycle cleanup. Reassignment after the gateway's last lookup denies the stale admission, an active permit prevents reassignment, and the writer can acquire the lock after cleanup. This evidence applies to the single-process lab directory. See [automatic tests](../tests/automatic.rs).
+
 ## Reproduce and review
 
 Local Rust 1.100.1 passed 45 tests with no default features and 91 with SQLite, including compile-fail examples. Formatting, Clippy and documentation passed. The initial SQLite run reported a lock error in the Phase 1 durable read stress test. The isolated test and full suite then passed unchanged. Treat SQLite lock contention as an availability risk. No failure retry or lease bypass was added. The [combined CI run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52070611672) covers [90f1214](https://github.com/educonectgh/rust-tenancy-lab/commit/90f121495a92f1f78d87a6376844b59623c5b5d9).
 
-Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI also runs locked tests on Rust 1.99.0. Check the exact head and results on the linked PRs before accepting.
+Use the committed [lockfile](../Cargo.lock) and Rust 1.100.1 on Linux. Package CI runs the default SQLite configuration on both pinned Rust versions, plus driver-free core and native-schema without a driver on Rust 1.100.1. Default SQLite includes native-schema and exercises its actual DDL. Check the exact head and results on the linked PRs before accepting.
 
 ```sh
 cargo fmt --check
 cargo tree --locked --no-default-features -e normal
 cargo test --locked --no-default-features
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo test --locked --no-default-features --features native-schema
+cargo clippy --locked --no-default-features --features native-schema --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-default-features --no-deps
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
