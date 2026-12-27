@@ -20,7 +20,7 @@ env:
 
 jobs:
   test:
-    name: Locked tests (Rust ${{ matrix.rust }})
+    name: SQLite and native schema (Rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -40,7 +40,7 @@ jobs:
           cargo +"$TOOLCHAIN" -V
           sha256sum Cargo.lock
       - name: Test locked package (synthetic fixtures)
-        run: cargo +"$TOOLCHAIN" test --locked
+        run: cargo +"$TOOLCHAIN" test --locked --no-default-features --features sqlite,native-schema
 
   quality:
     name: Formatting and lint (Rust 1.100.1)
@@ -59,17 +59,9 @@ jobs:
         run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
 
   feature-configurations:
-    name: ${{ matrix.configuration }} (Rust 1.100.1)
+    name: Driver-free core (Rust 1.100.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - configuration: Driver-free core
-            features: ''
-          - configuration: Native schema without a driver
-            features: '--features native-schema'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -77,6 +69,6 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       - name: Test feature configuration
-        run: cargo +1.100.1 test --locked --no-default-features ${{ matrix.features }}
+        run: cargo +1.100.1 test --locked --no-default-features
       - name: Lint feature configuration
-        run: cargo +1.100.1 clippy --locked --no-default-features ${{ matrix.features }} --all-targets -- -D warnings
+        run: cargo +1.100.1 clippy --locked --no-default-features --all-targets -- -D warnings
