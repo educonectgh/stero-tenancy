@@ -538,14 +538,34 @@ async fn unavailable_lease_store_never_falls_back_to_local_admission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_durable_reads_check_markers_and_drain_both_owners() {
+async fn concurrent_durable_reads_and_writes_preserve_physical_ownership() {
     let f = Fixture::new().await;
     let catalog = f.first.catalog(&f.mappings).await;
+    const OPERATIONS: usize = 1000;
+    let inspector = DatabaseManager::new(&Database::default(), f.directory.path());
+    for (_, name, path) in &f.mappings {
+        inspector.add_connection(
+            name,
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+        );
+        inspector
+            .connection(name)
+            .unwrap()
+            .query(
+                "WITH RECURSIVE ids(id) AS (SELECT 2 UNION ALL SELECT id + 1 FROM ids WHERE id < ?)
+             INSERT INTO records SELECT id, 'initial' FROM ids",
+            )
+            .bind((OPERATIONS / 2 + 1) as i64)
+            .statement()
+            .await
+            .unwrap();
+    }
     let mut tasks = tokio::task::JoinSet::new();
-    let gate = Arc::new(tokio::sync::Barrier::new(1000));
-    for index in 0..1000 {
+    let gate = Arc::new(tokio::sync::Barrier::new(OPERATIONS));
+    for index in 0..OPERATIONS {
         let tenant = f.ids[index % 2].clone();
         let expected = ["A", "B"][index % 2];
+        let row = (index / 2 + 2) as i64;
         let grant = f.first.grant(&tenant).await;
         let catalog = catalog.clone();
         let gate = gate.clone();
@@ -556,6 +576,13 @@ async fn concurrent_durable_reads_check_markers_and_drain_both_owners() {
                 let connection = catalog.current()?;
                 tokio::task::yield_now().await;
                 assert_eq!(read(&connection).await?, expected);
+                let marker = format!("{expected}-{row}");
+                assert_eq!(
+                    connection
+                        .update_text("records", row, "marker", &marker)
+                        .await?,
+                    1
+                );
                 assert_eq!(current_tenant()?, tenant);
                 Ok(())
             })
@@ -569,7 +596,30 @@ async fn concurrent_durable_reads_check_markers_and_drain_both_owners() {
     })
     .await
     .expect("durable requests must drain");
-    for id in &f.ids {
+    for ((id, name, _), marker) in f.mappings.iter().zip(["A", "B"]) {
+        let connection = inspector.connection(name).unwrap();
+        let correct = connection
+            .query("SELECT COUNT(*) FROM records WHERE id > 1 AND marker = ? || '-' || id")
+            .bind(marker)
+            .scalar::<i64>()
+            .await
+            .unwrap();
+        assert_eq!(correct, Some((OPERATIONS / 2) as i64));
+        let total = connection
+            .query("SELECT COUNT(*) FROM records")
+            .scalar::<i64>()
+            .await
+            .unwrap();
+        assert_eq!(total, Some((OPERATIONS / 2 + 1) as i64));
+        assert_eq!(
+            connection
+                .query("SELECT marker FROM records WHERE id = 1")
+                .scalar::<String>()
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(marker)
+        );
         assert!(f.second.drain(id).await.is_drained());
     }
 }

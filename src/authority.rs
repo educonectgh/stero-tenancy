@@ -92,37 +92,55 @@ impl Authority {
     /// Activate a previously inactive identity with a never-reused generation.
     /// Duplicate active identities are rejected.
     pub fn activate(&self, tenant: &TenantId) -> Result<(), ScopeError> {
-        let mut state = self.verifier.lock()?;
-        if state.active.contains_key(tenant) {
-            return Err(ScopeError::Conflict);
-        }
-        let generation = state.next_generation()?;
-        state.active.insert(tenant.clone(), generation);
-        Ok(())
+        let attempt = self
+            .verifier
+            .attempt(crate::audit::Action::Activate, Some(tenant), None);
+        let result = (|| {
+            let mut state = self.verifier.lock()?;
+            if state.active.contains_key(tenant) {
+                return Err(ScopeError::Conflict);
+            }
+            let generation = state.next_generation()?;
+            state.active.insert(tenant.clone(), generation);
+            Ok(())
+        })();
+        attempt.finish_scope(result)
     }
 
     /// Deny new admissions for this incarnation. Existing external effects are
     /// not undone; destructive cleanup/reassignment requires a separate drain.
     pub fn retire(&self, tenant: &TenantId) -> Result<(), ScopeError> {
-        self.verifier
-            .lock()?
-            .active
-            .remove(tenant)
-            .map(|_| ())
-            .ok_or(ScopeError::Stale)
+        let attempt = self
+            .verifier
+            .attempt(crate::audit::Action::Retire, Some(tenant), None);
+        let result = (|| {
+            self.verifier
+                .lock()?
+                .active
+                .remove(tenant)
+                .map(|_| ())
+                .ok_or(ScopeError::Stale)
+        })();
+        attempt.finish_scope(result)
     }
 
     /// Invalidate all grants and resource snapshots of an active tenant, for
     /// example after a policy or credential change. Build new resource catalogs
     /// before serving the new generation; do not reassign live resources.
     pub fn rotate_tenant(&self, tenant: &TenantId) -> Result<(), ScopeError> {
-        let mut state = self.verifier.lock()?;
-        if !state.active.contains_key(tenant) {
-            return Err(ScopeError::Stale);
-        }
-        let generation = state.next_generation()?;
-        state.active.insert(tenant.clone(), generation);
-        Ok(())
+        let attempt = self
+            .verifier
+            .attempt(crate::audit::Action::Rotate, Some(tenant), None);
+        let result = (|| {
+            let mut state = self.verifier.lock()?;
+            if !state.active.contains_key(tenant) {
+                return Err(ScopeError::Stale);
+            }
+            let generation = state.next_generation()?;
+            state.active.insert(tenant.clone(), generation);
+            Ok(())
+        })();
+        attempt.finish_scope(result)
     }
 
     /// Invalidate previously issued central grants and scopes.
