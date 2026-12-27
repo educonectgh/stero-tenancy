@@ -1,10 +1,10 @@
-# Phase 3b — shared PostgreSQL completion candidate
+# Phase 3b shared PostgreSQL acceptance
 
-## Scope and review gate
+## Owner sign-off
 
-Laravel Rust is pinned to 0.7.0. PR #28 (commit 2c21a2d364b1f46753397255619ab5b12f5fa5cf) passed the five package CI jobs, including PostgreSQL 17.7; [CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52104761887). PR #29's upgrade (25f3645ae430542bc3a345a56ba5b1cdaf386d75) passed [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52105463252). Those passes do not prove this new candidate. The current change adds the remaining explicitly declared shared-row APIs and tests; exact-head CI and owner review are mandatory before marking any acceptance row verified.
+On 27 December 2026, the project owner signed off DB-14 through DB-20 for the shared PostgreSQL 18.7 lab on Laravel Rust 0.7.0. The reviewed baseline is main at `c54b6e1b4c81e0e5315b631159ba366b36e466e0`. The approval covers the dedicated runtime role model, the checked shared-row catalog, and row-level security (RLS) for the declared fixtures. [Role boundary](adr/0006-shared-postgres-role-boundary.md) · [Phase 3a sign-off](PHASE_3A.md#owner-sign-off)
 
-| Requirement | Candidate implementation and verification |
+| Requirement | Accepted behavior and verification |
 | --- | --- |
 | DB-14 | Existing verified direct-row controls; typed CRUD and compound upsert on declared tables, scoped predicates plus RLS. |
 | DB-15 | Direct child read; batch eager read through a compound owner/parent join; generated ancestor RLS; non-deferrable validated compound foreign key. Raw wrong-owner and orphan writes denied. |
@@ -13,18 +13,18 @@ Laravel Rust is pinned to 0.7.0. PR #28 (commit 2c21a2d364b1f46753397255619ab5b1
 | DB-18 | Scoped id existence, scoped text uniqueness, self exclusion, matching non-null compound unique constraint, synchronized duplicate-write race. |
 | DB-19 | Existing synthetic raw CRUD, role, marker, cancellation and rollback controls repeated on 0.7.0; generated policies add restrictive defense against additional permissive policies. |
 | DB-20 | Validated manifest, deterministic administrator migration DDL, direct/indirect policies and negative controls for missing policies, malformed and cyclic relationships, missing compound FK. |
-| DB-21 / SEC-06/07 | Reuse durable tenant admission, private native connection, transaction finalization, cancellation quarantine and scope checks; rerun the existing PostgreSQL and other package suites. |
+| DB-21 / SEC-06/07 | The shared suite verifies durable admission, private native connections, transaction finalization, cancellation quarantine and scope checks. |
 
 ## Boundaries
 
-The supported lab candidate is PostgreSQL 18.7 ordinary public-schema tables (integer local id, text owner identifying a dedicated restricted PostgreSQL login); a secondary row has its own owner column and non-null compound foreign key. No raw SQL, arbitrary joins, generic ORM eager loading, owner reassignment, child upsert, or tenant-wide unscoped capability escapes the checked handle. Global lookups are explicitly read-only. Global classification is a trusted central configuration choice, not a permission supplied by a request. Runtime roles and privileges must be provisioned securely; no production role or data is used. Do not use an arbitrary tenant-controlled table or column declaration.
+The lab covers ordinary tables in PostgreSQL 18.7’s public schema with integer local IDs and text owner columns tied to dedicated restricted logins. Secondary rows carry their own owner and a non-null compound foreign key. The checked catalog supports declared relations and read-only global tables. Raw CRUD checks exercise the database policies directly under constrained synthetic roles. The catalog keeps native connections and transaction handles private.
 
-Generated migration statements enable and force RLS, install a restrictive and a permissive policy with both USING and WITH CHECK, and use the authenticated role and transaction-local marker. The adapter checks policy names, shape, constraints and role properties; it does not attest arbitrary administrator-edited SQL policy expressions, triggers, functions, complete grants or physical schema semantics. Apply audited generated DDL and restrict DDL to the trusted migration principal. An explicit legacy constructor remains for existing direct-row audited schemas; use the strict manifest for new models. Non-PostgreSQL shared modes, production operations, credential rotation and distributed/crash recovery remain outside this slice.
+Apply the generated DDL as a separate trusted migration principal. The policies enable and force RLS and tie the transaction-local marker to the authenticated role. Administrators audit the actual policy expressions, grants, triggers, functions, and schema semantics. Production deployment, other shared-database engines, credential rotation, and distributed or crash recovery require separate evidence.
 
-## Checks
+## Verification
 
-Run the synthetic suite as described in [tests/README.md](../tests/README.md), with a freshly provisioned disposable service. See [shared-row tests](../tests/postgres_shared.rs) and [manifest and schema tests](../tests/postgres_shared_schema.rs). The local editing environment lacked the Rust and PostgreSQL toolchain; do not treat source review or successful previous CI as new executed evidence. Preserve all mandatory checks. Hold Phase 3 sign-off until exact results and all remaining 3a/security/operational acceptance rows have been reviewed.
+All seven Package CI jobs passed on the reviewed main commit. The PostgreSQL 18.7 job ran both shared-row test binaries on Laravel Rust 0.7.0, covering bound roles, missing and wrong scope, policy generation, and the ownership manifest. [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52161730493) · [Shared-row tests](../tests/postgres_shared.rs) · [Ownership manifest tests](../tests/postgres_shared_schema.rs)
 
-## First execution evidence
+## Earlier CI evidence
 
-[Package CI run 83](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52106080311) on `78f7b1785af0790bd1f28dd9c6674d7acf929648` passed both pinned SQLite/native-schema suites, driver-free tests/lint and the PostgreSQL 17.7 job including PostgreSQL Clippy. The PostgreSQL logs record one passing separate-database test, one passing legacy shared-row test and two passing strict manifest/schema tests, including the generated real policies and concurrent validation test. The overall run failed solely on rustfmt. The follow-up applies the precise reported formatting changes; a new exact-head CI run is required. No production execution or owner acceptance asserted.
+[Package CI run 83](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52106080311) on `78f7b1785af0790bd1f28dd9c6674d7acf929648` passed both pinned SQLite/native-schema suites, driver-free tests/lint and the PostgreSQL 17.7 job including PostgreSQL Clippy. The PostgreSQL logs record one passing separate-database test, one passing legacy shared-row test and two passing strict manifest/schema tests, including the generated real policies and concurrent validation test. The overall run failed solely on rustfmt. This candidate run preceded the successful verification on main.
