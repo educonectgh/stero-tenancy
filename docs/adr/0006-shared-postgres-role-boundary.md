@@ -1,6 +1,6 @@
 # ADR-006: Shared PostgreSQL rows with role-bound admission
 
-Status: proposed for owner review (27 December 2026).
+**Accepted on 27 December 2026 for the shared PostgreSQL 18.7 lab.** The original proposal and its follow-up below provide the design history. [Owner sign-off and verification](../PHASE_3B.md#owner-sign-off)
 
 ## Context
 

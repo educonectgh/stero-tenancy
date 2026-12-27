@@ -1,6 +1,8 @@
 # Project status
 
-**Phase 3a signed off on 27 December 2026 for the structural database lab.** The [owner decision and exact-commit CI](PHASE_3A.md#owner-sign-off) cover all 20 requirements for SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. The implementation is on the feature branch pending merge.
+**Phase 3b signed off on 27 December 2026 for the shared PostgreSQL 18.7 lab.** The [owner decision and CI evidence](PHASE_3B.md#owner-sign-off) cover DB-14 through DB-20 on Laravel Rust 0.7.0.
+
+**Phase 3a signed off on 27 December 2026 for the structural database lab.** The [owner decision and exact-commit CI](PHASE_3A.md#owner-sign-off) cover all 20 requirements for SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. The implementation merged in PR #34, and [Package CI passed on main](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52161730493).
 
 **Phase 2 signed off on 27 December 2026 for the driver-free and SQLite lab configurations on Linux.** The [owner decision and evidence](PHASE_2.md#owner-sign-off) cover all 18 requirements and the exact [post-merge CI results](PHASE_2.md#post-merge-verification).
 
@@ -159,20 +161,10 @@ The [public provider](../src/provider.rs) registers early middleware, named app 
 
 The [automatic application](../tests/automatic.rs) uses the provider, Laravel route binding, a transient injected service and native request authorization and validation. The driver-free run passed 45 tests including compile-fail controls and 500 pairs of synchronized A/B requests. Cancellation reverted the partial activation before permit release. The [Phase 2 review index](PHASE_2.md) records the obligations of application adapters and the follow-up security gates.
 
-## Phase 3b first shared-row candidate
+## Phase 3b shared-row implementation
 
-The owner requested that shared-row work proceed on main after [PR #27](https://github.com/educonectgh/rust-tenancy-lab/pull/27) merged at `08573ea`. The repository still records that PR as the first structural PostgreSQL slice; this does not close the unverified Phase 3a rows. The [proposed role boundary](adr/0006-shared-postgres-role-boundary.md) is for owner review.
-
-The initial shared catalog keeps the native PostgreSQL manager private, binds dedicated roles to canonical tenant IDs, and checks a transaction-local marker, scoped predicates and forced RLS. The [synthetic fixture](../tests/support/postgres_lab.sql) and [integration tests](../tests/postgres_shared.rs) target partial DB-14/19, repeat DB-21 and SEC-06/07. These test definitions are not executed evidence. DB-15–18 and DB-20, full raw-path/role and schema coverage, non-PostgreSQL shared modes and production review remain open.
+The shared PostgreSQL catalog started after [PR #27](https://github.com/educonectgh/rust-tenancy-lab/pull/27). It binds dedicated roles to canonical tenant IDs and uses forced RLS, scoped predicates, and a transaction-local marker. [PR #30](https://github.com/educonectgh/rust-tenancy-lab/pull/30) merged the completion work for declared ownership and checked row operations. The [acceptance evidence](PHASE_3B.md) records the final lab scope and tests.
 
 ## Laravel Rust 0.7.0 upgrade candidate
 
 Owner approved the upgrade on 27 December 2026. Prior sign-off and Phase 3b first-slice results are evidence on 0.6.0, not 0.7.0. [Exact upstream comparison and candidate verification](UPGRADE_070.md). The manifest and candidate lock target 0.7.0; all existing checks remain required.
-
-
-## Phase 3b completion candidate on Laravel Rust 0.7.0
-
-PR #28 passed all five CI jobs including PostgreSQL 17.7, and the exact PR #29 upgrade commit passed Package CI. The [Phase 3b review index](PHASE_3B.md) describes the remaining DB-14–20 implementation and negative controls, with explicit scope and open evidence. The new manifest, policies and operations are candidate evidence only until exact-head CI and review. The upgrade and logical completion are stacked for review; no Phase 3 exit or production approval is claimed.
-
-
-First candidate execution: [CI run 83](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52106080311) at `78f7b1785af0790bd1f28dd9c6674d7acf929648` passed all test suites and PostgreSQL lint, but rustfmt failed. Applied the runner's exact formatting changes in a follow-up; require fresh exact-head CI before review sign-off.

@@ -2,6 +2,8 @@
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
+**Phase 3b is signed off for the shared PostgreSQL 18.7 lab.** The approval covers DB-14 through DB-20. [Owner decision and verification](docs/PHASE_3B.md#owner-sign-off)
+
 **Phase 3a is signed off for the structural database lab.** The approval covers SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. [Owner decision and verification](docs/PHASE_3A.md#owner-sign-off)
 
 **Phase 2 is signed off for the driver-free and SQLite lab configurations on Linux.** The evidence covers the HTTP boundary, lifecycle, provider and central installation command. See the [owner decision and verification results](docs/PHASE_2.md#owner-sign-off) and [feature tracker](SPEC.md#coverage-check).
