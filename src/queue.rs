@@ -271,6 +271,12 @@ impl IdQueue {
         attempt: u32,
     ) -> Result<(), ListenerError> {
         let result = self.listeners(operation, input.clone()).await;
+        if operation.scope == JobScope::Tenant && matches!(result, Err(ListenerError::Handler)) {
+            self.authority
+                .require_settled_execution()
+                .await
+                .map_err(ListenerError::Registry)?;
+        }
         if attempt == 2
             && matches!(result, Err(ListenerError::Handler))
             && let Some(failed) = &operation.failed
@@ -282,12 +288,7 @@ impl IdQueue {
                     .verifier()
                     .require_central()
                     .map_err(|e| ListenerError::Registry(e.into()))?,
-                JobScope::Tenant => {
-                    self.authority
-                        .dispatch_revision()
-                        .await
-                        .map_err(ListenerError::Registry)?;
-                }
+                JobScope::Tenant => (),
             }
             failed(input)
                 .await

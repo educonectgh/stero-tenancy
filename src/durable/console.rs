@@ -22,10 +22,28 @@ use std::{
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 
 /// The application validates the complete argument vector and authorizes
-/// the command before any dispatch. Return only non-sensitive exit codes.
+/// the command before any dispatch. Return only operator-safe output.
 pub trait Operator: Send + Sync + 'static {
     fn permit(&self, command: &str, args: &[String], tenant: Option<&TenantId>) -> bool;
-    fn invoke(&self, command: String, args: Vec<String>) -> Task<u8>;
+    fn invoke(&self, command: String, args: Vec<String>) -> Task<CommandOutput>;
+}
+
+pub struct CommandOutput {
+    pub code: u8,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    fn report(&self, console: &mut Console, target: &str) {
+        for line in self.stdout.lines() {
+            console.line(format!("{target}: {line}"));
+        }
+        for line in self.stderr.lines() {
+            console.error(format!("{target}: {line}"));
+        }
+        console.line(format!("{target} {}", self.code));
+    }
 }
 
 pub struct FleetConsole {
@@ -89,11 +107,30 @@ pub struct FleetCommand {
 }
 
 fn label(id: &TenantId) -> String {
-    if id.as_str().parse::<TenantId>().as_ref() == Ok(id) {
+    if !id.as_str().starts_with("key:") && id.as_str().parse::<TenantId>().as_ref() == Ok(id) {
         id.as_str().to_owned()
     } else {
-        format!("key:{:02x?}", id.canonical_bytes())
+        format!("key:{}", crate::resources::hex(&id.canonical_bytes()))
     }
+}
+
+fn parse_target(value: &str) -> Result<TenantId> {
+    let Some(encoded) = value.strip_prefix("key:") else {
+        return Ok(value.parse().map_err(|_| ScopeError::Conflict)?);
+    };
+    if encoded.len() > 2048 || encoded.len() % 2 != 0 || !encoded.is_ascii() {
+        return Err(ScopeError::Conflict.into());
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| ScopeError::Conflict)?;
+    let target = TenantId::from_canonical_bytes(&bytes).map_err(|_| ScopeError::Conflict)?;
+    if crate::resources::hex(&target.canonical_bytes()) != encoded {
+        return Err(ScopeError::Conflict.into());
+    }
+    Ok(target)
 }
 
 impl FleetCommand {
@@ -101,7 +138,7 @@ impl FleetCommand {
         let ids = self
             .tenant
             .iter()
-            .map(|id| id.parse::<TenantId>().map_err(|_| ScopeError::Conflict))
+            .map(|id| parse_target(id))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if [self.central, self.all, !ids.is_empty()]
             .into_iter()
@@ -199,9 +236,9 @@ impl FleetCommand {
             if !op.permit(&self.command, &self.args, None) {
                 return Ok(1);
             }
-            let code = invoke().await?;
-            console.line(format!("central {code}"));
-            return Ok(code);
+            let result = invoke().await?;
+            result.report(console, "central");
+            return Ok(result.code);
         }
         let selection = if self.all {
             Selection::AllActive
@@ -220,12 +257,16 @@ impl FleetCommand {
             .await?;
         let mut failed = results.is_empty();
         for (id, outcome) in results {
-            let code = match outcome {
-                Outcome::Completed(code) => code,
-                _ => 1,
-            };
-            console.line(format!("{} {code}", label(&id)));
-            failed |= code != 0;
+            match outcome {
+                Outcome::Completed(result) => {
+                    result.report(console, &label(&id));
+                    failed |= result.code != 0;
+                }
+                _ => {
+                    console.line(format!("{} 1", label(&id)));
+                    failed = true;
+                }
+            }
         }
         Ok(u8::from(failed))
     }

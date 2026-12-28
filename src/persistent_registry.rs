@@ -4,6 +4,9 @@
 //! records and revisions alone remain observations, not authorization.
 
 mod database_events;
+pub(crate) use database_events::{
+    lock_offline_receipt, reserve_offline_receipt, settle_offline_receipt,
+};
 mod domains;
 pub mod fleet;
 mod generation;

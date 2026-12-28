@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[tokio::test]
 async fn ops_08_optional_workflow_retry_and_stale_resume() -> laravel::Result<()> {
@@ -113,6 +114,37 @@ async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
         }
         catalog.load_sqlite(b, &steps, &bytes).await?;
         assert!(catalog.load_sqlite(b, &steps, &bytes).await.is_err());
+        node.registry.install_lifecycle().await?;
+        let conn = fixture_connection(&fixture.directory.path().join("central.sqlite"))?;
+        conn.query("INSERT INTO tenancy_pools(name,binding) VALUES('fixture','fixture')")
+            .statement()
+            .await?;
+        conn.query(
+            "INSERT INTO tenancy_slots(identity,pool,stage,created,changed,profile)
+            VALUES(?,'fixture','ready',1,1,'{}')",
+        )
+        .bind(TenantId::from_key(&17_i64)?.canonical_bytes())
+        .statement()
+        .await?;
+        assert!(
+            catalog
+                .compact_sqlite(&steps, &bytes, |_| true)
+                .await
+                .is_err()
+        );
+        for (_, _, path) in &fixture.mappings {
+            assert_eq!(
+                fixture_connection(path)?
+                    .query("SELECT COUNT(*) FROM tenancy_lab_maintenance WHERE kind=2")
+                    .scalar::<i64>()
+                    .await?,
+                Some(0)
+            );
+        }
+        conn.query("DELETE FROM tenancy_slots WHERE pool='fixture'")
+            .statement()
+            .await?;
+        conn.close().await;
         assert!(
             catalog
                 .compact_sqlite(&steps, &bytes, |_| false)
@@ -222,32 +254,138 @@ async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
     })
     .await?
 }
-use laravel::testing::MakesConsoleRequests;
-use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
 
-struct Probe(bool);
+#[tokio::test]
+async fn db_28_cancelled_commit_keeps_receipt_and_blocks_admission() -> laravel::Result<()> {
+    use rust_tenancy_lab::{
+        database::maintenance::{Migration, Operation::Migrate},
+        persistent_registry::{DatabaseEventError, DatabaseOutcome},
+    };
+    use tokio::sync::Notify;
+    static COMMITTED: Notify = Notify::const_new();
+    static RELEASE: Notify = Notify::const_new();
+    let f = Fixture::new().await;
+    let node = &f.first;
+    let tenant = &f.ids[0];
+    let catalog = node.catalog(&f.mappings).await;
+    let steps = [Migration {
+        name: "cancellation",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE cancellation_marker(id INTEGER)")
+                    .statement()
+                    .await?;
+                tx.after_commit(|| async {
+                    COMMITTED.notify_one();
+                    RELEASE.notified().await;
+                    Ok(())
+                })
+                .await
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE cancellation_marker")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+    }];
+    run_central(node.issuer.grant_central()?, async {
+        let preview = catalog.preview_fleet(std::slice::from_ref(tenant), &steps, Migrate).await?;
+        let mut confirmation = Box::pin(preview.confirm(1, Stop, |_, _| true));
+        tokio::select! {
+            result = &mut confirmation => panic!("confirmation finished before settlement: {result:?}"),
+            observed = tokio::time::timeout(Duration::from_secs(10), COMMITTED.notified()) => observed?,
+        }
+        drop(confirmation);
+        let events = node.registry.database_events(tenant).await?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].outcome, DatabaseOutcome::Pending);
+        let grant = node.grant(tenant).await;
+        let entered = std::cell::Cell::new(false);
+        let admission = run_durable_tenant(grant, async {
+            entered.set(true);
+            Ok(())
+        }).await;
+        RELEASE.notify_one();
+        assert!(!entered.get());
+        let error = admission.unwrap_err();
+        assert_eq!(error.downcast_ref::<DatabaseEventError>(), Some(&DatabaseEventError::PendingReview));
+        Ok(())
+    }).await?
+}
+use laravel::{console::clap, testing::MakesConsoleRequests};
+use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
+
+#[derive(clap::Parser)]
+#[command(name = "probe")]
+struct ProbeCommand {
+    report: String,
+    #[arg(long)]
+    safe: bool,
+}
+
+#[laravel::console::command]
+impl ProbeCommand {
+    async fn handle(self, console: &mut laravel::console::Console) -> laravel::Result<u8> {
+        assert_eq!(self.report, "report");
+        assert!(self.safe);
+        let id = current_tenant();
+        let name = id.as_ref().map_or("central", TenantId::as_str);
+        console.line(format!("{} for {name}", self.report));
+        Ok(match name {
+            "school-a" => {
+                console.error("fixture failed");
+                9
+            }
+            "central" => 3,
+            _ => 0,
+        })
+    }
+}
+
+struct Probe {
+    allow: bool,
+    app: Arc<Application>,
+}
 impl Operator for Probe {
     fn permit(&self, command: &str, args: &[String], _: Option<&TenantId>) -> bool {
-        self.0
+        self.allow
             && ((command == "list" && args == ["active"])
                 || (command == "probe" && args == ["report", "--safe"]))
     }
     fn invoke(
         &self,
-        _: String,
-        _: Vec<String>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<u8>> + Send>> {
-        Box::pin(async {
-            Ok(match current_tenant() {
-                Ok(id) if id.as_str() == "school-a" => 9,
-                Ok(_) => 0,
-                Err(_) => 3,
+        command: String,
+        args: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<CommandOutput>> + Send>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            let result = app.command_args(std::iter::once(command).chain(args)).await;
+            Ok(CommandOutput {
+                code: result.exit_code(),
+                stdout: result.output().into(),
+                stderr: result.error_output().into(),
             })
         })
     }
 }
 fn operator_app(node: &Node, allow: bool) -> Application {
-    let service = FleetConsole::new(node.authority(), Arc::new(Probe(allow)));
+    let downstream = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<ProbeCommand>();
+        })
+        .create();
+    let service = FleetConsole::new(
+        node.authority(),
+        Arc::new(Probe {
+            allow,
+            app: Arc::new(downstream),
+        }),
+    );
     Application::configure()
         .replace_env(Env::default())
         .with_services(move |services| {
@@ -279,12 +417,57 @@ async fn ops_10_list_exact_targets() {
 }
 
 #[tokio::test]
+async fn ops_10_ops_14_typed_id_round_trips_through_console() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let typed = TenantId::from_key(&7_i64)?;
+    let legacy = "7".parse()?;
+    run_central(node.issuer.grant_central()?, async {
+        for id in [&typed, &legacy] {
+            node.registry.create(id, &TenantMetadata::default()).await?;
+            node.issuer.activate(id)?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    let app = operator_app(node, true);
+    let all = app.command("tenancy:fleet list --all").await;
+    all.assert_successful();
+    assert!(all.output().lines().any(|line| line == "7 active"));
+    let label = all
+        .output()
+        .lines()
+        .find(|line| line.starts_with("key:"))
+        .unwrap()
+        .strip_suffix(" active")
+        .unwrap();
+    let selected = app
+        .command(&format!("tenancy:fleet list --tenant {label}"))
+        .await;
+    selected.assert_successful();
+    assert_eq!(selected.output().trim(), format!("{label} active"));
+    app.command(&format!(
+        "tenancy:fleet probe --tenant {label} -- report --safe"
+    ))
+    .await
+    .assert_successful()
+    .assert_output_contains(&format!("{label}: report for 7"));
+    app.command("tenancy:fleet list --tenant key:0g")
+        .await
+        .assert_failed();
+    Ok(())
+}
+
+#[tokio::test]
 async fn ops_11_scoped_command() {
     let fixture = Fixture::new().await;
     let app = operator_app(&fixture.first, true);
     app.command("tenancy:fleet probe --all -- report --safe")
         .await
         .assert_exit_code(1)
+        .assert_output_contains("school-a: report for school-a")
+        .assert_output_contains("school-b: report for school-b")
+        .assert_error_output_contains("school-a: fixture failed")
         .assert_output_contains("school-a 9")
         .assert_output_contains("school-b 0");
     app.command("tenancy:fleet probe --all -- report --bad")
@@ -300,6 +483,7 @@ async fn ops_14_explicit_selection() {
     app.command("tenancy:fleet probe --central -- report --safe")
         .await
         .assert_exit_code(3)
+        .assert_output_contains("central: report for central")
         .assert_output_contains("central 3");
     for selection in [
         "",

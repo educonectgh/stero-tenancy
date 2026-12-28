@@ -101,14 +101,31 @@ impl SqliteRegistry {
         &self,
         owner: &TenantSnapshot,
         lease: &Lease,
+        settled: bool,
     ) -> laravel::Result<RegistryRecord> {
         let expected = lease.revision();
         self.check_owner(owner, expected)?;
         self.tenant_transaction(owner, async |tx| {
-            self.read_record(tx, expected.tenant_id())
+            let record = self
+                .read_record(tx, expected.tenant_id())
                 .await?
                 .filter(|record| record.is_active() && record.revision() == expected)
-                .ok_or_else(|| RegistryError::StaleRevision.into())
+                .ok_or(RegistryError::StaleRevision)?;
+            if settled
+                && tx
+                    .query(
+                        "SELECT 1 FROM tenancy_registry_leases
+                WHERE identity=? AND parent=? AND kind=1 LIMIT 1",
+                    )
+                    .bind(expected.tenant_id().canonical_bytes())
+                    .bind(&lease.id)
+                    .scalar::<i64>()
+                    .await?
+                    .is_some()
+            {
+                return Err(RegistryError::DrainPending.into());
+            }
+            Ok(record)
         })
         .await
     }

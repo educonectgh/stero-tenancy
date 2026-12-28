@@ -13,6 +13,7 @@ pub enum DatabaseOperation {
     Rollback = 3,
     Fresh = 4,
     Delete = 5,
+    CompactHistory = 6,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,6 +93,7 @@ impl StoredEvent {
             3 => DatabaseOperation::Rollback,
             4 => DatabaseOperation::Fresh,
             5 => DatabaseOperation::Delete,
+            6 => DatabaseOperation::CompactHistory,
             _ => return Err(CorruptEvent.into()),
         };
         let outcome = match self.outcome {
@@ -291,6 +293,72 @@ impl SqliteRegistry {
         }).await?;
         result.map(Recorded::Completed)
     }
+}
+
+pub(crate) async fn reserve_offline_receipt(
+    tx: &mut Transaction<'_>,
+    expected: &RegistryRevision,
+    operation: DatabaseOperation,
+) -> laravel::Result<Uuid> {
+    let id = Uuid::parse_str(&generation::new_registry_id()?)?;
+    tx.query(
+        "INSERT INTO tenancy_database_events (operation_id, identity, revision, operation, outcome)
+        VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(id.to_string())
+    .bind(expected.tenant_id().canonical_bytes())
+    .bind(expected.number())
+    .bind(operation as i64)
+    .bind(DatabaseOutcome::Pending as i64)
+    .statement()
+    .await?;
+    Ok(id)
+}
+
+pub(crate) async fn lock_offline_receipt(
+    tx: &mut Transaction<'_>,
+    id: Uuid,
+) -> laravel::Result<()> {
+    let count = tx
+        .query(
+            "UPDATE tenancy_database_events SET outcome=outcome WHERE operation_id=? AND outcome=0",
+        )
+        .bind(id.to_string())
+        .update()
+        .await?;
+    if count != 1 {
+        return Err(DatabaseEventError::CorruptEvent.into());
+    }
+    Ok(())
+}
+
+/// A missing outcome means the work was skipped or native rollback was acknowledged.
+pub(crate) async fn settle_offline_receipt(
+    tx: &mut Transaction<'_>,
+    id: Uuid,
+    outcome: Option<DatabaseOutcome>,
+) -> laravel::Result<()> {
+    let count = match outcome {
+        Some(outcome) => {
+            tx.query(
+                "UPDATE tenancy_database_events SET outcome=? WHERE operation_id=? AND outcome=0",
+            )
+            .bind(outcome as i64)
+            .bind(id.to_string())
+            .update()
+            .await?
+        }
+        None => {
+            tx.query("DELETE FROM tenancy_database_events WHERE operation_id=? AND outcome=0")
+                .bind(id.to_string())
+                .delete()
+                .await?
+        }
+    };
+    if count != 1 {
+        return Err(DatabaseEventError::CorruptEvent.into());
+    }
+    Ok(())
 }
 
 async fn read_event(tx: &mut Transaction<'_>, id: Uuid) -> laravel::Result<Option<DatabaseEvent>> {

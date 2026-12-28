@@ -169,7 +169,7 @@ macro_rules! central_test {
 }
 
 central_test!(ops_13_native_maintenance_links_refill, f, {
-    use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
+    use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
     struct Admin;
     impl Operator for Admin {
         fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
@@ -179,7 +179,7 @@ central_test!(ops_13_native_maintenance_links_refill, f, {
             &self,
             _: String,
             _: Vec<String>,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<u8>> + Send>> {
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
             panic!("administrative actions must not fall through")
         }
     }

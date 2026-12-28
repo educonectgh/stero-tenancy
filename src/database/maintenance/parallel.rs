@@ -75,7 +75,7 @@ impl Preview<'_> {
         )?;
         let preview = Plan::new(self.migrations, &[], self.operation, Mode::Preview)?;
         let _guard = registry.lock_stopped_workers()?;
-        let result = registry
+        let targets = registry
             .transact(async |tx| {
                 let mut targets = Vec::new();
                 for report in &self.reports {
@@ -89,51 +89,83 @@ impl Preview<'_> {
                     if current?.changes != report.changes {
                         return Err(ScopeError::Conflict.into());
                     }
-                    targets.push((&report.tenant, config));
+                    targets.push((fence, config));
                 }
-                let mut output = Vec::new();
-                let mut stop = false;
-                for wave in targets.chunks(limit) {
-                    if stop {
-                        output.extend(wave.iter().map(|(id, _)| ((*id).clone(), Outcome::Skipped)));
-                        continue;
-                    }
-                    let mut tasks: Vec<_> = wave
-                        .iter()
-                        .map(|(id, config)| {
-                            Some(Box::pin(async {
-                                let connection = catalog.manager.connect(config.clone())?;
-                                let result = plan.execute(registry, id, &connection).await;
-                                connection.close().await;
-                                result
-                            }))
-                        })
-                        .collect();
-                    let mut statuses: Vec<_> = wave.iter().map(|_| Outcome::Failed).collect();
-                    std::future::poll_fn(|cx| {
-                        for (slot, status) in tasks.iter_mut().zip(&mut statuses) {
-                            if let Some(task) = slot
-                                && let Poll::Ready(result) = task.as_mut().poll(cx)
-                            {
-                                *slot = None;
-                                match result {
-                                    Ok(report) => *status = Outcome::Completed(report),
-                                    Err(_) => stop = matches!(policy, FailurePolicy::Stop),
-                                }
-                            }
-                        }
-                        if tasks.iter().all(Option::is_none) {
-                            Poll::Ready(())
-                        } else {
-                            Poll::Pending
-                        }
-                    })
-                    .await;
-                    output.extend(wave.iter().map(|(id, _)| (*id).clone()).zip(statuses));
-                }
-                Ok(output)
+                Ok(targets)
             })
             .await;
+        let result = async {
+            let targets = targets?;
+            let revisions: Vec<_> = targets.iter().map(|(fence, _)| &fence.revision).collect();
+            recorded_fleet(
+                registry,
+                &revisions,
+                self.operation.into(),
+                async |tx, receipts| {
+                    let mut output = Vec::new();
+                    let mut stop = false;
+                    for (wave, receipts) in targets.chunks(limit).zip(receipts.chunks(limit)) {
+                        if stop {
+                            for ((fence, _), receipt) in wave.iter().zip(receipts) {
+                                settle_offline_receipt(tx, *receipt, None).await?;
+                                output.push((fence.revision.tenant_id().clone(), Outcome::Skipped));
+                            }
+                            continue;
+                        }
+                        let mut tasks: Vec<_> = wave
+                            .iter()
+                            .map(|(fence, config)| {
+                                Some(Box::pin(async {
+                                    let id = fence.revision.tenant_id();
+                                    let connection = match catalog.manager.connect(config.clone()) {
+                                        Ok(connection) => connection,
+                                        Err(error) => return Ok(Err(error)),
+                                    };
+                                    observed_sqlite(registry, &connection, async |tx| {
+                                        plan.tenant_report(tx, id).await
+                                    })
+                                    .await
+                                }))
+                            })
+                            .collect();
+                        let mut results: Vec<_> = wave.iter().map(|_| None).collect();
+                        std::future::poll_fn(|cx| {
+                            for (slot, stored) in tasks.iter_mut().zip(&mut results) {
+                                if let Some(task) = slot
+                                    && let Poll::Ready(result) = task.as_mut().poll(cx)
+                                {
+                                    *slot = None;
+                                    *stored = Some(result);
+                                }
+                            }
+                            if tasks.iter().all(Option::is_none) {
+                                Poll::Ready(())
+                            } else {
+                                Poll::Pending
+                            }
+                        })
+                        .await;
+                        for (((fence, _), result), receipt) in
+                            wave.iter().zip(results).zip(receipts)
+                        {
+                            let result = result.ok_or(ScopeError::Conflict)?;
+                            record_sqlite_result(tx, *receipt, &result).await?;
+                            let outcome = match result {
+                                Ok(Ok(report)) => Outcome::Completed(report),
+                                _ => {
+                                    stop = matches!(policy, FailurePolicy::Stop);
+                                    Outcome::Failed
+                                }
+                            };
+                            output.push((fence.revision.tenant_id().clone(), outcome));
+                        }
+                    }
+                    Ok(output)
+                },
+            )
+            .await
+        }
+        .await;
         attempt.finish(result)
     }
 }
