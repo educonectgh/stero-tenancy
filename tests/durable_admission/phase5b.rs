@@ -1,4 +1,89 @@
 use super::*;
+
+#[tokio::test]
+async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
+    use rust_tenancy_lab::database::maintenance::{Migration, Operation::*};
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let catalog = node.catalog(&fixture.mappings).await;
+    let blocker = fixture_connection(&fixture.mappings[0].2)?;
+    blocker
+        .query("CREATE TABLE extra(id INTEGER)")
+        .statement()
+        .await?;
+    let steps = [Migration {
+        name: "extra",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE extra(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE extra").statement().await?;
+                Ok(())
+            })
+        },
+    }];
+    run_central(node.issuer.grant_central()?, async {
+        let ids = &fixture.ids;
+        for cap in [0, 33] {
+            assert!(
+                catalog
+                    .preview_fleet(ids, &steps, Migrate)
+                    .await?
+                    .confirm(cap, Continue, |_, _| true)
+                    .await
+                    .is_err()
+            );
+        }
+        let stopped = catalog
+            .preview_fleet(ids, &steps, Migrate)
+            .await?
+            .confirm(1, Stop, |_, _| true)
+            .await?;
+        assert!(matches!(stopped[1].1, Skipped));
+        let result = catalog
+            .preview_fleet(ids, &steps, Migrate)
+            .await?
+            .confirm(2, Continue, |_, _| true)
+            .await?;
+        assert!(matches!(result[0].1, Failed));
+        assert!(matches!(result[1].1, Completed(_)));
+        blocker.query("DROP TABLE extra").statement().await?;
+        let retry = catalog
+            .preview_fleet(&ids[..1], &steps, Migrate)
+            .await?
+            .confirm(1, Stop, |_, _| true)
+            .await?;
+        assert!(matches!(retry[0].1, Completed(_)));
+        assert!(
+            catalog
+                .preview_fleet(ids, &steps, Fresh)
+                .await?
+                .confirm(2, Stop, |_, _| false)
+                .await
+                .is_err()
+        );
+        for operation in [Fresh, RollbackLast] {
+            let results = catalog
+                .preview_fleet(ids, &steps, operation)
+                .await?
+                .confirm(2, Stop, |_, _| true)
+                .await?;
+            assert!(
+                results
+                    .iter()
+                    .all(|(_, status)| matches!(status, Completed(_)))
+            );
+        }
+        Ok(())
+    })
+    .await?
+}
 use laravel::testing::MakesConsoleRequests;
 use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
 

@@ -136,6 +136,8 @@ struct History {
 
 const LEDGER: &str = "tenancy_lab_maintenance";
 
+pub mod parallel;
+
 impl TenantDatabases {
     /// Use a fresh maintenance process with all durable workers stopped.
     /// Exact catalog revisions and a drained registry are required for every
@@ -278,6 +280,31 @@ pub struct CentralReport {
 }
 
 impl SqliteRegistry {
+    pub(crate) async fn confirm_central_fresh(
+        &self,
+        migrations: &[Migration],
+        expected: &CentralReport,
+    ) -> laravel::Result<CentralReport> {
+        let attempt =
+            self.verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            let _guard = self.lock_stopped_workers()?;
+            self.transact(async |tx| {
+                let check = Plan::new(migrations, &[], Operation::Fresh, Mode::Preview)?;
+                if check.run_steps(tx, &[]).await?.changes != expected.changes {
+                    return Err(ScopeError::Conflict.into());
+                }
+                Plan::new(migrations, &[], Operation::Fresh, Mode::ConfirmDestructive)?
+                    .run_steps(tx, &[])
+                    .await
+            })
+            .await
+        }
+        .await;
+        attempt.finish(result)
+    }
+
     /// Maintain application-owned tables in the central SQLite store. Use a
     /// dedicated central grant and manifest. Reserve the registry and tenancy
     /// tables; central callbacks may only change application-owned objects.

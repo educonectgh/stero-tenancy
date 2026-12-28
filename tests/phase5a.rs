@@ -168,6 +168,81 @@ macro_rules! central_test {
     }
 }
 
+central_test!(db_30_preserve_and_confirm, f, {
+    use rust_tenancy_lab::database::maintenance::Migration;
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let dir = f.dir.path().join("db");
+    let steps = [Migration {
+        name: "central",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE settings(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE settings").statement().await?;
+                Ok(())
+            })
+        },
+    }];
+    let simple = f
+        .pool
+        .preview_central_fresh(&steps)
+        .await?
+        .confirm(true, false)
+        .await?;
+    assert!(simple.removed.is_empty());
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(vec![a.revision().clone()], |_| true)
+            .await
+            .is_err()
+    );
+    let retired = f.registry.retire(a.revision()).await?;
+    let targets = vec![retired.revision().clone()];
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(targets.clone(), |_| false)
+            .await
+            .is_err()
+    );
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(targets.clone(), |_| true)
+            .await?
+            .confirm(true, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    let result = f
+        .pool
+        .preview_central_fresh(&steps)
+        .await?
+        .include_retired(targets, |_| true)
+        .await?
+        .confirm(true, true)
+        .await?;
+    assert_eq!(result.removed, [a.tenant_id().clone()]);
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    assert_eq!(
+        f.pool.resolve("b").await?.unwrap().tenant_id(),
+        b.tenant_id()
+    );
+});
+
 central_test!(ten_11_failed_seed_isolated_then_retried, f, {
     f.template.fail_seed.store(true, Ordering::SeqCst);
     assert!(f.pool.prepare().await.is_err());
