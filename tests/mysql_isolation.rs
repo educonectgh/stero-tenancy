@@ -498,9 +498,14 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         assert_eq!(provisioner.delete_retired_recorded(retired.revision(), delete).await?, Recorded::Completed(()));
         assert_eq!(provisioner.delete_retired_recorded(retired.revision(), delete).await?, Recorded::AlreadyCompleted);
         let events = registry.database_events(&a).await?;
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].operation, DatabaseOperation::Create);
-        assert_eq!(events[1].operation, DatabaseOperation::Delete);
+        assert_eq!(events.iter().map(|event| event.operation).collect::<Vec<_>>(), [
+            DatabaseOperation::Create,
+            DatabaseOperation::CompactHistory,
+            DatabaseOperation::Migrate,
+            DatabaseOperation::Fresh,
+            DatabaseOperation::Rollback,
+            DatabaseOperation::Delete,
+        ]);
         assert!(events.iter().all(|event| event.outcome == DatabaseOutcome::Succeeded));
         assert_eq!(admin.query("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'maint_a_db'").scalar::<i64>().await?, Some(0));
         assert_eq!(admin.query("SELECT marker FROM maint_b_db.records").scalar::<String>().await?.as_deref(), Some("B"));
