@@ -266,6 +266,8 @@ Enable the `postgres` feature. Trusted central code constructs `SharedSchema::ne
 
 ## Standalone ID-only queue
 
+The [Phase 4 integration guide](../docs/PHASE_4.md) describes the dedicated SQLite transport, tenant bootstrap, ordered listeners, resource stores, file access and session middleware. The [two-worker fixture](../tests/durable_admission/sqlite_workers.rs) shows how to construct and register the guarded driver.
+
 With the `sqlite` feature, `queue::IdQueue` runs registered operations through Laravel Rust's worker on a dedicated connection and queue. Its transport uses the public Laravel `Driver` interface. The built-in database queue driver constructor is private in Laravel Rust 0.7.0.
 
 1. Construct an `IdQueue` with your `DurableAuthority`, dedicated `QueueKeys`, connection name and queue name. Register stable operation names with `JobScope::Tenant` or `JobScope::Central`. Register only operations your application authorizes its dispatch call sites to request. Enforce application-specific authorization in the handler.

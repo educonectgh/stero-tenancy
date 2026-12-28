@@ -1,5 +1,7 @@
 # Rust Tenancy
 
+**Phase 4 is ready for review.** See the [resource and worker integration guide](docs/PHASE_4.md) and [individual CI checks](https://github.com/educonectgh/rust-tenancy-lab/pull/36/checks). Phase 4 owner sign-off is pending.
+
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
 
 **Phase 3b is signed off for the shared PostgreSQL 18.7 lab.** The approval covers DB-14 through DB-20. [Owner decision and verification](docs/PHASE_3B.md#owner-sign-off)
