@@ -16,9 +16,9 @@ Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow
 | RES-07 | durable_admission · `res_07_` | Authenticated URLs tied to disk, host, tenant, object, revision and expiry. No object versioning. |
 | RES-13 | durable_admission · `res_13_` | Interleaved native Resend HTTP clients with distinct credentials and senders. Native HTTP sends plus an ID-only worker test with a delayed first response and Laravel retry. Provider acceptance is outside this fixture. |
 | RES-14 | domains · `res_14_` | Dedicated encrypted proof over a canonical HTTPS URL, tenant ID, store and revision. Separate from Laravel global route signatures. |
-| RES-15 | domains · `res_15_` | Request-free generation with exactly one registered domain. A registered worker sends the approved URL using the configured mailer. |
+| RES-15 | domains and durable_admission · `res_15_` | Request-free generation with exactly one registered domain. A registered worker sends the approved URL using the configured mailer. |
 | RES-16 | durable_admission · `res_16_` | Native Reverb client requests to a loopback HTTP receiver. Server acceptance of the signatures is outside this fixture. |
-| RES-17 | durable_admission · `res_17_` | Private and presence channel grammar, exact prefix and application membership. Registration with a live subscription server remains open. |
+| RES-17 | durable_admission · `res_17_` | Private and presence channel grammar, exact prefix and application membership. The native Laravel Channels handler signs HTTP grants on the fixed Reverb connection. Live WebSocket delivery remains unverified. |
 | RES-19 | durable_admission · `res_19_` | Laravel query builder over physically separate SQLite index tables. Stale handle, invalid term, overlapping IDs, update and delete. |
 | RES-20 | domains · `res_20_` | Public fingerprinted entry policy from a trusted Vite manifest. No development server or private bundle hosting. |
 | FEAT-01 | domains · `feat_01_` | Typed nonzero global key, authorized mapping, unrelated target rejection and acknowledgement. |
@@ -26,10 +26,10 @@ Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow
 | FEAT-03 | domains · `feat_03_` | Distinct create and update policies for approved public fields. Never place secrets in the sync schema. |
 | FEAT-04 | domains · `feat_04_` | Tenant or central attachment, own mapping only, delivery before acknowledgement, detach retries. |
 | FEAT-05 | domains · `feat_05_` | Soft deletion, restore and force-deletion tombstone. Destination deletion must be implemented by the application listener. |
-| FEAT-06 | domains and durable_admission · `feat_06_` | Kind-specific mappings, same global key, revision rejection and a typed queue registration. The pivot is a local integer ID. Custom application pivot fields remain open. |
-| FEAT-07 | domains · `feat_07_` | Source identity, action and local ID. Delivery failures record the key and target. Application reconciliation must be idempotent. |
+| FEAT-06 | domains and durable_admission · `feat_06_` | Kind-specific mappings, same global key, revision rejection and a typed queue registration. A custom tenant pivot stores an integer local key, global key, version and public projection. Extra application fields require a listener. |
+| FEAT-07 | domains and durable_admission · `feat_07_` | Source identity, action and local ID. Delivery failures record the key and target. Application reconciliation must be idempotent. |
 | FEAT-08 | domains · `feat_08_` | Policy denial, tampering, wrong tenant, concurrent single redemption and replay denial. |
-| FEAT-09 | domains · `feat_09_` | Session binding, expiry, purge and revocation on the central service. The combined OPS-13 check covers the console. The HTTP actor guard rotates on use and revokes on logout. |
+| FEAT-09 | domains and durable_admission · `feat_09_` | Session binding, expiry, purge and revocation on the central service. The combined OPS-13 check covers the console. The HTTP actor guard rotates on use and revokes on logout. |
 | FEAT-10 | domains · `feat_10_` | Exact registered domain, allowlisted literal path and bounded page query. No forwarded request credentials. |
 | FEAT-12 | secrets · `feat_12_` | Dedicated authenticated encryption for named application fields, purpose separation, redacted debug output and previous-key rotation. |
 

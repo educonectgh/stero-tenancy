@@ -14,6 +14,8 @@ For offline SQLite use `preview_fleet` with explicit active IDs, review every re
 
 ## Phase 5C review boundaries
 
+Register `Delivery::subscription_channels` as a Laravel POST handler behind durable admission and authentication. Bind the owner revision, topic and named Reverb connection at registration. The application must independently verify membership and protect the route against CSRF. Register new handlers when a revision changes.
+
 Use `Delivery` in Laravel application scope with immutable, dedicated Resend and Reverb names configured at startup. The application verifies credentials and actor permissions and supplies the sender and membership policy. Use separate credentials per tenant and reject untrusted configuration. An ID-only worker can invoke the named mailer after durable admission. Timeout does not prove non-delivery. Choose an idempotency strategy before retrying real notifications. The subscription check returns the presence identity for the application to bind. Tests use synthetic keys and local TCP receivers. `search_index` uses a tenant database table with a trusted application prefix and bound search terms, limited to 100 results. It requires an application migration. External search drivers are outside this boundary.
 
 Use `reconcile_sync` to find an outstanding delivery after interruption. Provision a table per resource type with a unique integer `id`, unique text `global_key`, bigint `version` and text `body`. Pass the trusted table name and delivery to `TenantConnection::apply_projection`. Only acknowledge after the outermost commit. Retain tombstones.

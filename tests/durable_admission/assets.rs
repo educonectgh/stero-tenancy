@@ -92,9 +92,11 @@ async fn res_06_native_route_checks_request_and_admission() -> laravel::Result<(
         .header("host", "a.test")
         .await
         .assert_status(404);
+    // Laravel removes untrusted forwarded headers before route handling.
+    // A request on B cannot claim A's ticket by supplying A as a proxy host.
     app.get(path.to_owned())
-        .header("host", "a.test")
-        .header("x-forwarded-host", "b.test")
+        .header("host", "b.test")
+        .header("x-forwarded-host", "a.test")
         .header("x-fixture-policy", "allow")
         .await
         .assert_status(404);
