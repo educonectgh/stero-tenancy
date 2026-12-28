@@ -39,6 +39,27 @@ async fn worker(
             .is_err()
     );
     queue.bootstrap(plan)?;
+    let applied = calls.clone();
+    rust_tenancy_lab::persistent_registry::sync::listen(
+        &mut queue,
+        Arc::new(node.authority()),
+        "profile",
+        |_, _| true,
+        move |key, event| {
+            let applied = applied.clone();
+            async move {
+                assert_eq!(key.value(), 42);
+                assert_eq!(event.local_id, 7);
+                assert_eq!(event.fields["name"], "public");
+                let id = current_tenant()?;
+                if applied.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(io::Error::other("synthetic interruption").into());
+                }
+                applied.activated.lock().unwrap().push(id);
+                Ok(())
+            }
+        },
+    )?;
     let log = calls.clone();
     let logger = Arc::new(
         run_central(node.issuer.grant_central()?, async {
@@ -246,6 +267,72 @@ async fn ops_07_unsettled_operation_blocks_exhausted_callback() -> laravel::Resu
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     assert_eq!(node.drain(tenant).await.operations, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn feat_06_queued_projection_recovers() -> laravel::Result<()> {
+    use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    let f = Fixture::new().await;
+    let calls = Arc::new(Calls::default());
+    let db = f.directory.path().join("failed.sqlite");
+    let file = f.directory.path().join("broker.sqlite");
+    std::fs::File::create_new(&file)?;
+    let (app, queue) = worker(&f.first, &db, &file, calls.clone()).await?;
+    initialize_queue(&app).await?;
+    let key = GlobalId::new("profile", 42)?;
+    let registry = &f.first.registry;
+    let owner = app
+        .scope(async || -> laravel::Result<_> {
+            run_central(f.first.issuer.grant_central()?, async {
+                registry.install_sync().await?;
+                let owner = registry.get(&f.ids[0]).await?.unwrap();
+                let schema = Schema {
+                    create: &["name"],
+                    update: &["name"],
+                };
+                registry
+                    .propagate(
+                        &schema,
+                        Mutation {
+                            key,
+                            expected: 0,
+                            source: None,
+                            change: Change::Create([("name".into(), "public".into())].into()),
+                        },
+                        |_| true,
+                    )
+                    .await?;
+                registry
+                    .propagate(
+                        &schema,
+                        Mutation {
+                            key,
+                            expected: 1,
+                            source: None,
+                            change: Change::Attach(owner.revision(), 7),
+                        },
+                        |_| true,
+                    )
+                    .await?;
+                key.enqueue(&queue, owner.revision(), 2).await?;
+                Ok(owner)
+            })
+            .await?
+        })
+        .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(calls.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(&*calls.activated.lock().unwrap(), &f.ids[..1]);
+    assert!(
+        run_central(
+            f.first.issuer.grant_central()?,
+            registry.pending_sync(key, owner.revision(), 2)
+        )
+        .await??
+        .is_none()
+    );
     Ok(())
 }
 

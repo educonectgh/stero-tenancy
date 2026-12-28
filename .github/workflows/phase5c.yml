@@ -1,0 +1,121 @@
+name: Phase 5C
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: '1.100.1'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          mkdir suites
+          cargo test --locked --test durable_admission --test identification --test secrets --test domains --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          for suite in durable_admission identification secrets domains; do
+            exe=$(jq -er --arg suite "$suite" 'select(.target.name == $suite and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+            cp "$exe" "suites/$suite"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: phase5c-tests
+          path: suites/
+          if-no-files-found: error
+          retention-days: 1
+  requirement:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: RES-13
+            filter: res_13_
+            suite: durable_admission
+          - id: RES-14
+            filter: res_14_
+            suite: domains
+          - id: RES-16
+            filter: res_16_
+            suite: durable_admission
+          - id: RES-17
+            filter: res_17_
+            suite: durable_admission
+          - id: RES-19
+            filter: res_19_
+            suite: durable_admission
+          - id: RES-20
+            filter: res_20_
+            suite: domains
+          - id: FEAT-01
+            filter: feat_01_
+            suite: domains
+          - id: FEAT-02
+            filter: feat_02_
+            suite: domains
+          - id: FEAT-03
+            filter: feat_03_
+            suite: domains
+          - id: FEAT-04
+            filter: feat_04_
+            suite: domains
+          - id: FEAT-05
+            filter: feat_05_
+            suite: domains
+          - id: FEAT-06
+            filter: feat_06_
+            suite: domains
+          - id: FEAT-07
+            filter: feat_07_
+            suite: domains
+          - id: RES-06
+            filter: res_06_
+            suite: durable_admission
+          - id: RES-07
+            filter: res_07_
+            suite: durable_admission
+          - id: FEAT-08
+            filter: feat_08_
+            suite: domains
+          - id: FEAT-09
+            filter: feat_09_
+            suite: domains
+          - id: ID-14
+            filter: id_14_
+          - id: ID-15
+            filter: id_15_
+          - id: FEAT-10
+            filter: feat_10_
+            suite: domains
+          - id: RES-15
+            filter: res_15_
+            suite: domains
+          - id: FEAT-12
+            filter: feat_12_
+            suite: secrets
+    name: Phase 5C / ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: phase5c-tests
+          path: suites
+      - shell: bash
+        run: |
+          set -eo pipefail
+          suite='${{ matrix.suite || 'identification' }}'
+          chmod +x "suites/$suite"
+          "suites/$suite" '${{ matrix.filter }}' | tee "$RUNNER_TEMP/results"
+          grep -Eq '^test result: ok[.] [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/results"
+          if [[ '${{ matrix.id }}' == FEAT-06 ]]; then
+            chmod +x suites/durable_admission
+            suites/durable_admission feat_06_ | tee "$RUNNER_TEMP/extra"
+            grep -Eq '^test result: ok[.] [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/extra"
+          fi

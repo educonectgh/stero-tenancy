@@ -20,6 +20,7 @@ pub enum Host {
 /// Trusted static route declaration. Every enabled input is required on the
 /// tenant branch. Only one path parameter, at a whole segment, is allowed.
 pub struct Route {
+    pub name: Option<&'static str>,
     pub pattern: &'static str,
     pub mode: Mode,
     pub host: Host,
@@ -32,8 +33,14 @@ pub struct Route {
     pub relations: &'static [&'static str],
 }
 impl Route {
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
+        self
+    }
+
     pub fn new(pattern: &'static str, mode: Mode, host: Host) -> Self {
         Self {
+            name: None,
             pattern,
             mode,
             host,
@@ -176,6 +183,16 @@ fn duplicates<T: PartialEq>(list: &[T]) -> bool {
         .any(|(i, item)| list[..i].contains(item))
 }
 impl Config {
+    /// Resolve an application route name to its validated ingress pattern.
+    pub fn named_pattern(&self, name: &str) -> Result<&'static str, Failure> {
+        self.validate()?;
+        self.routes
+            .iter()
+            .find(|route| route.name == Some(name))
+            .map(|route| route.pattern)
+            .ok_or(Rejected)
+    }
+
     pub fn validate(&self) -> Result<(), Failure> {
         if self.routes.is_empty()
             || [
@@ -225,6 +242,15 @@ impl Config {
             return Err(Rejected);
         }
         for (index, r) in self.routes.iter().enumerate() {
+            if r.name.is_some_and(|name| {
+                name.len() > 128
+                    || !name.split('.').all(identifier)
+                    || self.routes[..index]
+                        .iter()
+                        .any(|prior| prior.name == Some(name))
+            }) {
+                return Err(Rejected);
+            }
             let parts: Vec<_> = segments(r.pattern).collect();
             let count = parts.iter().filter(|p| parameter(p)).count();
             if !r.pattern.starts_with('/')

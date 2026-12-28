@@ -1,10 +1,11 @@
 use rust_tenancy_lab::{
     Authority, run_central,
+    secrets::Attribute,
     secrets::{Field, Vault},
 };
 
 #[tokio::test]
-async fn envelopes_are_bound_to_tenant_purpose_and_key_window() -> laravel::Result<()> {
+async fn feat_12_envelopes_are_bound_to_tenant_purpose_and_key_window() -> laravel::Result<()> {
     let issuer = Authority::new();
     let a = "school-a".parse()?;
     let b = "school-b".parse()?;
@@ -14,9 +15,19 @@ async fn envelopes_are_bound_to_tenant_purpose_and_key_window() -> laravel::Resu
     assert!(Vault::new(issuer.verifier(), b"invalid", None).is_err());
     let marker = "synthetic-protected-field";
     assert!(old.seal(&a, Field::Attributes, marker).is_err());
-    for field in [Field::Attributes, Field::CredentialReference] {
+    assert!(Attribute::named("billing.phone").is_err());
+    for field in [
+        Field::Attributes,
+        Field::CredentialReference,
+        Field::Application(Attribute::named("phone")?),
+    ] {
         let envelope = run_central(issuer.grant_central()?, async {
             let data = old.seal(&a, field, marker)?;
+            assert!(
+                bridge
+                    .open(&a, Field::Application(Attribute::named("address")?), &data)
+                    .is_err()
+            );
             let stored = serde_json::to_string(&data)?;
             assert!(!stored.contains(marker));
             let reloaded: String = serde_json::from_str(&stored)?;

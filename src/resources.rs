@@ -13,10 +13,12 @@ use std::{
 };
 
 mod cache;
+mod delivery;
+pub use delivery::Delivery;
 #[cfg(unix)]
 mod disk;
 #[cfg(unix)]
-pub use disk::Disk;
+pub use disk::{AssetPolicy, Disk};
 mod session;
 mod store;
 pub use cache::{Cache, Lock, Resolver};

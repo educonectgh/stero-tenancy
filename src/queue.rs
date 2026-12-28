@@ -179,6 +179,15 @@ pub struct IdQueue {
 }
 
 impl IdQueue {
+    pub(crate) fn sync_registry(&self) -> &crate::persistent_registry::SqliteRegistry {
+        self.authority.registry()
+    }
+    pub(crate) fn uses_registry(
+        &self,
+        registry: &Arc<crate::persistent_registry::SqliteRegistry>,
+    ) -> bool {
+        Arc::ptr_eq(self.authority.registry(), registry)
+    }
     pub fn new(
         authority: DurableAuthority,
         keys: QueueKeys,

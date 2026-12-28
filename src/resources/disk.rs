@@ -2,6 +2,149 @@
 //! Tenant input is a single portable object name, never a path.
 use super::*;
 mod lifecycle;
+
+use laravel::crypt::Encrypter;
+
+/// Private downloads only. Bind a distinct key to one disk and route.
+/// The caller must authorize the tenant before resolving the policy.
+pub struct AssetPolicy {
+    disk: (u64, u64),
+    revision: RegistryRevision,
+    root: String,
+    allowed: Vec<String>,
+    key: Encrypter,
+}
+
+impl Disk {
+    pub async fn asset_policy(
+        &self,
+        owner: &RegistryRevision,
+        prefix: &str,
+        allowed: Vec<String>,
+        key: Encrypter,
+    ) -> laravel::Result<AssetPolicy> {
+        label(prefix)?;
+        for name in &allowed {
+            filename(name)?;
+        }
+        let root = self
+            .registry
+            .background_url(
+                owner,
+                &format!("/{prefix}/{}", hex(&owner.tenant_id().canonical_bytes())),
+            )
+            .await?;
+        let info = self.root.metadata()?;
+        Ok(AssetPolicy {
+            disk: (info.dev(), info.ino()),
+            revision: owner.clone(),
+            root,
+            allowed,
+            key,
+        })
+    }
+
+    pub async fn asset_url(&self, policy: &AssetPolicy, name: &str) -> laravel::Result<String> {
+        filename(name)?;
+        let info = self.root.metadata()?;
+        if policy.disk != (info.dev(), info.ino()) || !policy.allowed.iter().any(|v| v == name) {
+            return Err(denied());
+        }
+        scoped(&self.registry, async |rev| {
+            if rev != &policy.revision {
+                return Err(denied());
+            }
+            Ok(format!("{}/{name}", policy.root))
+        })
+        .await
+    }
+
+    pub async fn temporary_asset(
+        &self,
+        policy: &AssetPolicy,
+        name: &str,
+        ttl: Duration,
+    ) -> laravel::Result<String> {
+        let url = self.asset_url(policy, name).await?;
+        self.with_dir(|dir| open(dir, name).map(drop)).await?;
+        let ticket = policy.key.encrypt((
+            "asset-v1",
+            &url,
+            self.registry.store_id(),
+            policy.disk,
+            policy.revision.number(),
+            expires(ttl)?,
+        ))?;
+        Ok(format!("{url}?ticket={}", hex(ticket.as_bytes())))
+    }
+
+    /// The application passes the exact HTTPS request URL after trusted
+    /// host validation. Never include query strings in request logging.
+    pub async fn download(
+        &self,
+        policy: &AssetPolicy,
+        name: &str,
+        request: &str,
+    ) -> laravel::Result<laravel::http::Response> {
+        let expected = self.asset_url(policy, name).await?;
+        let (base, encoded) = request.split_once("?ticket=").ok_or_else(denied)?;
+        if base != expected
+            || encoded.len() > 16384
+            || !encoded.len().is_multiple_of(2)
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(denied());
+        }
+        let raw = (0..encoded.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| denied())?;
+        let (kind, url, store, disk, version, until): (
+            String,
+            String,
+            String,
+            (u64, u64),
+            i64,
+            u64,
+        ) = policy
+            .key
+            .decrypt(std::str::from_utf8(&raw).map_err(|_| denied())?)
+            .map_err(|_| denied())?;
+        if kind != "asset-v1"
+            || url != expected
+            || store != self.registry.store_id()
+            || disk != policy.disk
+            || version != policy.revision.number()
+            || clock()? >= until
+        {
+            return Err(denied());
+        }
+        let bytes = self
+            .with_dir(|dir| {
+                let mut bytes = Vec::new();
+                open(dir, name)?.take(4_194_305).read_to_end(&mut bytes)?;
+                if bytes.len() > 4_194_304 {
+                    return Err(denied());
+                }
+                Ok(bytes)
+            })
+            .await?;
+        Ok(laravel::http::Response::from_http(
+            laravel::axum::response::IntoResponse::into_response((
+                [
+                    ("cache-control", "private, no-store"),
+                    ("content-type", "application/octet-stream"),
+                    ("content-disposition", "attachment"),
+                    ("x-content-type-options", "nosniff"),
+                ],
+                bytes,
+            )),
+        ))
+    }
+}
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::{
     fs::File,

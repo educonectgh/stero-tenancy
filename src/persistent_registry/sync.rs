@@ -1,0 +1,317 @@
+//! Central, versioned resource projections for public application data.
+//! Only the application policy may attest source identity. Workers receive
+//! a sequence number, never the record, connection details or credentials.
+use super::{RegistryRevision, SqliteRegistry};
+use crate::{ScopeError, TenantId};
+use laravel::{Result, db::Transaction};
+use std::collections::BTreeMap;
+
+use crate::{
+    durable::{DurableAuthority, run_durable_tenant},
+    queue::{IdQueue, JobScope},
+};
+use std::{sync::Arc, time::Duration};
+
+impl GlobalId {
+    pub fn kind(self) -> &'static str {
+        self.kind
+    }
+    pub fn value(self) -> u128 {
+        self.key
+    }
+
+    /// Use only stable type definitions and non-secret ID components.
+    pub async fn enqueue(
+        self,
+        queue: &IdQueue,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<()> {
+        queue.sync_registry().verify_current(target).await?;
+        if version <= 0 {
+            return Err(ScopeError::Conflict.into());
+        }
+        let ids = [
+            target.tenant_id().clone(),
+            self.key.to_string().parse()?,
+            version.to_string().parse()?,
+            target.number().to_string().parse()?,
+        ];
+        queue
+            .dispatch_central(
+                &format!("sync.{}.v1", self.kind),
+                &ids,
+                Duration::from_secs(300),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// Register one fixed type and policy. The listener runs inside a new
+/// durable admission. Commit idempotently by resource, tenant and version.
+pub fn listen<F, Fut>(
+    queue: &mut IdQueue,
+    authority: Arc<DurableAuthority>,
+    kind: &'static str,
+    permit: impl Fn(GlobalId, &RegistryRevision) -> bool + Send + Sync + 'static,
+    apply: F,
+) -> Result<()>
+where
+    F: Fn(GlobalId, Delivery) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    if !valid(kind) || !queue.uses_registry(authority.registry()) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let apply = Arc::new(apply);
+    let permit = Arc::new(permit);
+    queue.register(&format!("sync.{kind}.v1"),JobScope::Central,move |input|{
+        let authority=authority.clone();
+        let apply=apply.clone();
+        let permit=permit.clone();
+        async move{
+            let [target,key,version,revision]=input.ids.as_slice() else{return Err(ScopeError::Conflict.into())};
+            let key=GlobalId::new(kind,key.as_str().parse()?)?;
+            let version=version.as_str().parse()?;
+            let candidate=authority.observe(target).await?;
+            let owner=candidate.revision().clone();
+            if owner.number()!=revision.as_str().parse::<i64>()? || !permit(key,&owner){return Err(ScopeError::Conflict.into())}
+            let registry=authority.registry();
+            let Some(event)=registry.pending_sync(key,&owner,version).await? else{return Ok(())};
+            let grant=authority.authorize(candidate)?;
+            if run_durable_tenant(grant,async{apply(key,event).await}).await.is_err(){
+                registry.transact(async |tx|{
+                    tx.query("INSERT INTO tenancy_sync_failures(kind,global_id,identity,version) VALUES(?,?,?,?)")
+                        .bind(kind).bind(key.key.to_be_bytes().to_vec()).bind(target.canonical_bytes()).bind(version).statement().await?;
+                    Ok(())
+                }).await?;
+                return Err(ScopeError::Conflict.into())
+            }
+            registry.acknowledge_sync(key,&owner,version).await
+        }
+    })
+}
+
+pub type Fields = BTreeMap<String, String>;
+
+#[derive(Clone, Copy)]
+pub struct GlobalId {
+    kind: &'static str,
+    key: u128,
+}
+impl GlobalId {
+    pub fn new(kind: &'static str, key: u128) -> Result<Self> {
+        if !valid(kind) || key == 0 {
+            return Err(ScopeError::Conflict.into());
+        }
+        Ok(Self { kind, key })
+    }
+}
+
+fn valid(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+pub struct Schema {
+    pub create: &'static [&'static str],
+    pub update: &'static [&'static str],
+}
+impl Schema {
+    fn check(&self, fields: &Fields, creation: bool) -> Result<()> {
+        let list = if creation { self.create } else { self.update };
+        if fields.is_empty()
+            || fields.len() > 32
+            || fields.iter().any(|(key, v)| {
+                !valid(key)
+                    || !list.contains(&key.as_str())
+                    || v.len() > 1024
+                    || matches!(
+                        key.as_str(),
+                        "id" | "tenant"
+                            | "tenant_id"
+                            | "global_id"
+                            | "revision"
+                            | "password"
+                            | "secret"
+                            | "token"
+                            | "credentials"
+                    )
+            })
+        {
+            return Err(ScopeError::Conflict.into());
+        }
+        Ok(())
+    }
+}
+
+pub enum Change<'a> {
+    Create(Fields),
+    Update(Fields),
+    Attach(&'a RegistryRevision, i64),
+    Detach(&'a RegistryRevision),
+    Delete,
+    Restore,
+    ForceDelete,
+}
+
+pub struct Mutation<'a> {
+    pub key: GlobalId,
+    pub expected: i64,
+    pub source: Option<&'a RegistryRevision>,
+    pub change: Change<'a>,
+}
+
+#[derive(laravel::db::FromRow)]
+struct Master {
+    version: i64,
+    state: String,
+    fields: String,
+}
+
+#[derive(laravel::db::FromRow)]
+struct Link {
+    identity: Vec<u8>,
+    revision: i64,
+    local_id: i64,
+    attached: i64,
+    applied: i64,
+}
+
+pub struct Delivery {
+    pub version: i64,
+    pub local_id: i64,
+    pub fields: Fields,
+    pub state: String,
+    pub source: Option<TenantId>,
+    pub action: String,
+}
+
+async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
+    tx.query("SELECT identity, revision, local_id, attached, applied FROM tenancy_sync_links WHERE kind=? AND global_id=? ORDER BY identity")
+        .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_as::<Link>().await
+}
+
+impl SqliteRegistry {
+    pub async fn install_sync(&self) -> Result<()> {
+        self.transact(async |tx|{
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_failures(seq INTEGER PRIMARY KEY,kind TEXT NOT NULL,global_id BLOB NOT NULL,identity BLOB NOT NULL,version INTEGER NOT NULL)").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_master(kind TEXT,global_id BLOB,version INTEGER NOT NULL,state TEXT NOT NULL,fields TEXT NOT NULL,PRIMARY KEY(kind,global_id))").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_links(kind TEXT,global_id BLOB,identity BLOB,revision INTEGER NOT NULL,local_id INTEGER NOT NULL,attached INTEGER NOT NULL,applied INTEGER NOT NULL,PRIMARY KEY(kind,global_id,identity),UNIQUE(kind,identity,local_id))").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_events(seq INTEGER PRIMARY KEY,kind TEXT,global_id BLOB,version INTEGER NOT NULL,source BLOB,action TEXT NOT NULL,UNIQUE(kind,global_id,version))").statement().await?;
+            Ok(())
+        }).await
+    }
+
+    async fn sync_owner(&self, tx: &mut Transaction<'_>, rev: &RegistryRevision) -> Result<()> {
+        self.verify_store_revision(rev)?;
+        let row = self
+            .read_record(tx, rev.tenant_id())
+            .await?
+            .ok_or(ScopeError::Conflict)?;
+        if row.is_active() && row.revision() == rev {
+            Ok(())
+        } else {
+            Err(ScopeError::Conflict.into())
+        }
+    }
+
+    /// Compare-and-swap rejects reordered and repeated commands. A source
+    /// tenant can only mutate an existing mapping or propose its own attach.
+    pub async fn propagate(
+        &self,
+        schema: &Schema,
+        mutation: Mutation<'_>,
+        permit: impl FnOnce(&Mutation<'_>) -> bool,
+    ) -> Result<i64> {
+        self.transact(async |tx|{
+            if !permit(&mutation){return Err(ScopeError::Conflict.into())}
+            let Mutation{key,expected,source,change}=mutation;
+            let bytes=key.key.to_be_bytes().to_vec();
+            let before=tx.query("SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?").bind(key.kind).bind(bytes.clone()).select_one_as::<Master>().await?;
+            if before.as_ref().map_or(0,|m|m.version)!=expected || expected==i64::MAX{return Err(ScopeError::Conflict.into())}
+            let version=expected+1;
+            let previous=links(tx,key).await?;
+            if let Some(rev)=source{
+                self.sync_owner(tx,rev).await?;
+                if !matches!(&change,Change::Attach(target,_) if *target==rev) &&
+                    !previous.iter().any(|l|l.identity==rev.tenant_id().canonical_bytes() && l.revision==rev.number() && l.attached==1 && l.applied==expected){
+                    return Err(ScopeError::Conflict.into())
+                }
+                if matches!(&change,Change::Detach(target)|Change::Attach(target,_) if *target!=rev){return Err(ScopeError::Conflict.into())}
+            }
+            let mut fields:Fields=if let Some(m)=&before{serde_json::from_str(&m.fields)?}else{Fields::new()};
+            let mut state=before.as_ref().map_or("new",|m|m.state.as_str());
+            let action=match change{
+                Change::Create(data) if state=="new" && source.is_none()=>{schema.check(&data,true)?;fields=data;state="active";"create"}
+                Change::Update(data) if state=="active"=>{schema.check(&data,false)?;fields.extend(data);"update"}
+                Change::Attach(target,local) if state=="active" && local>0=>{
+                    self.sync_owner(tx,target).await?;
+                    let id=target.tenant_id().canonical_bytes();
+                    if previous.iter().any(|l|l.identity==id && (l.attached!=0 || l.local_id!=local)){return Err(ScopeError::Conflict.into())}
+                    tx.query("INSERT INTO tenancy_sync_links(kind,global_id,identity,revision,local_id,attached,applied) VALUES(?,?,?,?,?,1,0) ON CONFLICT(kind,global_id,identity) DO UPDATE SET revision=excluded.revision,attached=1")
+                        .bind(key.kind).bind(bytes.clone()).bind(id).bind(target.number()).bind(local).statement().await?;
+                    "attach"
+                }
+                Change::Detach(target) if state=="active"=>{
+                    self.sync_owner(tx,target).await?;
+                    let count=tx.query("UPDATE tenancy_sync_links SET attached=-1 WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=1")
+                        .bind(key.kind).bind(bytes.clone()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).update().await?;
+                    if count!=1{return Err(ScopeError::Conflict.into())}
+                    "detach"
+                }
+                Change::Delete if state=="active"=>{state="deleted";"delete"}
+                Change::Restore if state=="deleted"=>{state="active";"restore"}
+                Change::ForceDelete if state=="deleted" && source.is_none()=>{state="purged";fields.clear();"purge"}
+                _=>return Err(ScopeError::Conflict.into())
+            };
+            tx.query("INSERT INTO tenancy_sync_master(kind,global_id,version,state,fields) VALUES(?,?,?,?,?) ON CONFLICT(kind,global_id) DO UPDATE SET version=excluded.version,state=excluded.state,fields=excluded.fields")
+                .bind(key.kind).bind(bytes.clone()).bind(version).bind(state).bind(serde_json::to_string(&fields)?).statement().await?;
+            let origin=source.map(|r|r.tenant_id().canonical_bytes()).unwrap_or_default();
+            tx.query("INSERT INTO tenancy_sync_events(kind,global_id,version,source,action) VALUES(?,?,?,?,?)")
+                .bind(key.kind).bind(bytes.clone()).bind(version).bind(origin.clone()).bind(action).statement().await?;
+            if source.is_some() && action!="attach"{
+                tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached) WHERE kind=? AND global_id=? AND identity=?")
+                    .bind(version).bind(key.kind).bind(bytes).bind(origin).update().await?;
+            }
+            Ok(version)
+        }).await
+    }
+
+    /// Coalesce superseded work. Deliveries are idempotent by global key,
+    /// destination and version. The caller applies and acknowledges separately.
+    pub async fn pending_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<Option<Delivery>> {
+        self.transact(async |tx|{
+            self.sync_owner(tx,target).await?;
+            let link=links(tx,key).await?.into_iter().find(|l|l.identity==target.tenant_id().canonical_bytes() && l.revision==target.number()).ok_or(ScopeError::Conflict)?;
+            #[derive(laravel::db::FromRow)]
+            struct Event{version:i64,state:String,fields:String,source:Vec<u8>,action:String}
+            let event=tx.query("SELECT m.version,m.state,m.fields,e.source,e.action FROM tenancy_sync_master m JOIN tenancy_sync_events e USING(kind,global_id,version) WHERE m.kind=? AND m.global_id=?")
+                .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_one_as::<Event>().await?.ok_or(ScopeError::Conflict)?;
+            if event.version!=version{return Err(ScopeError::Conflict.into())}
+            if link.applied==version || link.attached==0{return Ok(None)}
+            Ok(Some(Delivery{version,local_id:link.local_id,fields:if link.attached==1{serde_json::from_str(&event.fields)?}else{Fields::new()},
+                state:if link.attached==1{event.state}else{"detached".into()},
+                source:if event.source.is_empty(){None}else{Some(TenantId::from_canonical_bytes(&event.source)?)},action:event.action}))
+        }).await
+    }
+
+    pub async fn acknowledge_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<()> {
+        self.transact(async |tx|{
+            self.sync_owner(tx,target).await?;
+            let count=tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached) WHERE kind=? AND global_id=? AND identity=? AND revision=? AND applied<? AND attached!=0 AND EXISTS(SELECT 1 FROM tenancy_sync_master WHERE kind=? AND global_id=? AND version=?)")
+                .bind(version).bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).bind(version).bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(version).update().await?;
+            if count==1{Ok(())}else{Err(ScopeError::Conflict.into())}
+        }).await
+    }
+}
