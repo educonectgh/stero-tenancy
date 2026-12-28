@@ -1,0 +1,96 @@
+name: Phase 4
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase4-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUSTUP_TOOLCHAIN: '1.100.1'
+
+jobs:
+  build:
+    name: Build locked SQLite and Redis tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - name: Build the two integration suites once
+        run: |
+          mkdir phase4
+          cargo test --locked --features redis --test durable_admission --test bootstrap --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          for suite in durable_admission bootstrap; do
+            exe=$(jq -er --arg suite "$suite" 'select(.target.name == $suite and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+            cp "$exe" "phase4/$suite"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: phase4-tests
+          path: phase4/
+          if-no-files-found: error
+          retention-days: 1
+      - run: cargo clippy --locked --features redis --all-targets -- -D warnings
+
+  requirement:
+    needs: build
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: TEN-10, tests: 'sqlite_workers' }
+          - { id: ID-06, tests: 'id_06 res_09' }
+          - { id: ID-09, tests: 'id_09' }
+          - { id: RES-01, tests: 'res_01 res_02 res_04' }
+          - { id: RES-02, tests: 'res_01 res_02 res_04' }
+          - { id: RES-03, tests: 'res_03' }
+          - { id: RES-04, tests: 'res_04' }
+          - { id: RES-05, tests: 'res_05' }
+          - { id: RES-09, tests: 'res_09 res_10' }
+          - { id: RES-10, tests: 'res_10 res_04' }
+          - { id: RES-11, tests: 'res_11 res_09' }
+          - { id: RES-12, tests: 'res_12' }
+          - { id: RES-18, tests: 'res_18 sqlite_workers' }
+          - { id: RES-21, tests: 'res_21 res_01' }
+          - { id: OPS-01, tests: 'queue_keeps_dispatch_identity standalone_queue_api' }
+          - { id: OPS-02, tests: 'queue_keeps_dispatch_identity sqlite_workers' }
+          - { id: OPS-03, tests: 'worker_timeout_requeues id_only_queue_jobs sqlite_workers cancelled_and_uncertain' }
+          - { id: OPS-04, tests: 'sqlite_workers standalone_queue_api' }
+          - { id: OPS-05, tests: 'worker_can_reject_native_models id_only_queue_jobs' }
+          - { id: OPS-06, tests: 'sqlite_workers id_only_queue_workflows' }
+    services:
+      redis:
+        image: ${{ contains(matrix.tests, 'res_04') && 'redis:7.4.2' || '' }}
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: phase4-tests
+      - name: Run all required cases including live backends
+        env:
+          REQUIREMENT: ${{ matrix.id }}
+          CASES: ${{ matrix.tests }}
+          TENANCY_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: |
+          chmod +x durable_admission bootstrap
+          if [[ "$REQUIREMENT" == TEN-10 ]]; then ./bootstrap; fi
+          for test in $CASES; do
+            ./durable_admission --list "$test" | grep ': test$'
+            ./durable_admission --include-ignored "$test"
+          done
