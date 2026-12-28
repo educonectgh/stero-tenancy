@@ -38,6 +38,14 @@ Construct `Permissions` with an immutable role-to-permission manifest shared by 
 
 `Permissions::allows` and `Media::stream` consult live, revision-scoped grants. Mutable grants are uncached, so subsequent reads observe committed changes across nodes sharing the store. The media reader checks the disk-specific object ACL and role assignments together before opening the guarded tenant file. A missing ACL denies the read. Revocation affects subsequent decisions. An admitted stream may finish.
 
+## Tenant frontend routing
+
+Enable the `inertia` feature for Laravel's native Inertia integration. On dedicated tenant frontend routes, run durable admission first, then `sessions.middleware(policy).protect_against_csrf()`, then `laravel::inertia::middleware`. Use a tenant session configured for these routes and apply CSRF protection consistently to every cookie-authenticated write. Keep guest routes under their own protection and avoid stacking Laravel's default web session group on these routes.
+
+Expose the request's `CsrfToken` only as a private authenticated page prop and send it as one `X-CSRF-TOKEN` header on mutations. A safe page request initializes the token for the session. It survives ordinary cookie rotation and expires with the session. Missing or incorrect tokens return 403 without consuming the session cookie. Keep safe methods read-only and keep responses out of shared caches.
+
+Use `SqliteRegistry::current_vite_asset` with a trusted production manifest and fixed entry name. It uses the admitted tenant revision's single registered HTTPS host and validates the fingerprinted asset path. Configure that host to serve the trusted build. The tested setup covers Inertia page visits, partial reloads and writes with public production assets. Livewire, SSR, Vite development servers and multi-origin assets are outside this coverage. [Integration test](../tests/durable_admission/phase4.rs)
+
 ## Phase 5C review boundaries
 
 Register `Delivery::subscription_channels` as a Laravel POST handler behind durable admission and authentication. Bind the owner revision, topic and named Reverb connection at registration. The application must independently verify membership and protect the route against CSRF. Register new handlers when a revision changes.

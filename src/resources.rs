@@ -28,7 +28,7 @@ mod session;
 mod store;
 mod tokens;
 pub use cache::{Cache, Lock, Resolver};
-pub use session::{Identity, Membership, SessionControl, SessionGuard, Sessions};
+pub use session::{CsrfToken, Identity, Membership, SessionControl, SessionGuard, Sessions};
 pub use store::Store;
 pub use tokens::Tokens;
 fn denied() -> laravel::Error {

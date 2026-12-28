@@ -41,6 +41,9 @@ jobs:
           sha256sum Cargo.lock
       - name: Test locked package (synthetic fixtures)
         run: cargo +"$TOOLCHAIN" test --locked --no-default-features --features sqlite,native-schema
+      - name: Test tenant Inertia integration
+        if: matrix.rust == '1.100.1'
+        run: cargo +"$TOOLCHAIN" test --locked --features inertia --test durable_admission feat_16_
 
   quality:
     name: Formatting and lint (Rust 1.100.1)

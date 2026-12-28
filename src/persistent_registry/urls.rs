@@ -81,31 +81,52 @@ impl SqliteRegistry {
         manifest: &serde_json::Value,
         entry: &str,
     ) -> laravel::Result<String> {
-        let record = manifest.get(entry).ok_or(ScopeError::Conflict)?;
-        if record.get("isEntry").and_then(|v| v.as_bool()) != Some(true) {
-            return Err(ScopeError::Conflict.into());
-        }
-        let file = record
-            .get("file")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.strip_prefix("assets/"))
-            .ok_or(ScopeError::Conflict)?;
-        let stem = file
-            .strip_suffix(".js")
-            .or_else(|| file.strip_suffix(".css"))
-            .ok_or(ScopeError::Conflict)?;
-        if !stem
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            || !stem
-                .rsplit_once('-')
-                .is_some_and(|(name, hash)| !name.is_empty() && hash.len() >= 8)
-        {
-            return Err(ScopeError::Conflict.into());
-        }
+        let file = vite_file(manifest, entry)?;
         let root = self.background_url(owner, "/build/assets").await?;
         Ok(format!("{root}/{file}"))
     }
+
+    /// Resolve a trusted production manifest entry for the admitted tenant.
+    /// The request cannot select an asset origin, tenant or registry revision.
+    pub async fn current_vite_asset(
+        &self,
+        manifest: &serde_json::Value,
+        entry: &str,
+    ) -> laravel::Result<String> {
+        let file = vite_file(manifest, entry)?;
+        let execution = crate::scope::current_durable()?.ok_or(ScopeError::Missing)?;
+        let domains = execution.domains(self).await?;
+        let [host] = domains.as_slice() else {
+            return Err(ScopeError::Conflict.into());
+        };
+        Ok(format!("https://{host}/build/assets/{file}"))
+    }
+}
+
+fn vite_file<'a>(manifest: &'a serde_json::Value, entry: &str) -> laravel::Result<&'a str> {
+    let record = manifest.get(entry).ok_or(ScopeError::Conflict)?;
+    if record.get("isEntry").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let file = record
+        .get("file")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.strip_prefix("assets/"))
+        .ok_or(ScopeError::Conflict)?;
+    let stem = file
+        .strip_suffix(".js")
+        .or_else(|| file.strip_suffix(".css"))
+        .ok_or(ScopeError::Conflict)?;
+    if !stem
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        || !stem
+            .rsplit_once('-')
+            .is_some_and(|(name, hash)| !name.is_empty() && hash.len() >= 8)
+    {
+        return Err(ScopeError::Conflict.into());
+    }
+    Ok(file)
 }
 
 fn safe_path(path: &str) -> bool {

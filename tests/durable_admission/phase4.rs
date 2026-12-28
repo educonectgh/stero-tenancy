@@ -740,6 +740,187 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     Ok(())
 }
 
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn feat_16_inertia_frontend_isolates_pages_csrf_and_vite_urls() -> Result {
+    use laravel::inertia::{self, props};
+
+    struct PageDefaults;
+    impl inertia::Middleware for PageDefaults {
+        fn version(&self) -> Option<String> {
+            Some("fixture".into())
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let manifest = serde_json::json!({"app":{"file":"assets/app-a1b2c3d4.js","isEntry":true}});
+    run_central(node.issuer.grant_central()?, async {
+        for (id, host) in [(a, "a.test"), (b, "b.test")] {
+            let row = node.registry.get(id).await?.unwrap();
+            node.registry
+                .replace_domains(row.revision(), &[host])
+                .await?;
+        }
+        assert!(
+            node.registry
+                .current_vite_asset(&manifest, "app")
+                .await
+                .is_err()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    let sessions = login(&fixture, shared(&fixture).await?, None, "frontend", TTL).await?;
+    let cookie_a = format!("__Host-tenant={}", issue(&fixture, a, &sessions).await?);
+    let cookie_b = format!("__Host-tenant={}", issue(&fixture, b, &sessions).await?);
+    let catalog = node.catalog(&fixture.mappings).await;
+    let registry = node.registry.clone();
+    let admission = ResolveDurableTenant::new(
+        node.authority(),
+        RotatePolicy {
+            node: Arc::new(fixture.second),
+        },
+    );
+    let writes = Arc::new(AtomicUsize::new(0));
+    let handler_writes = writes.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                let writer = catalog.clone();
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .middleware(sessions.middleware(Policy(true)).protect_against_csrf())
+                    .middleware(inertia::middleware(PageDefaults))
+                    .group(|router| {
+                        router.get("/page", move |request: Request| {
+                            let catalog = catalog.clone();
+                            let registry = registry.clone();
+                            let manifest = manifest.clone();
+                            async move {
+                                let asset = registry.current_vite_asset(&manifest, "app").await?;
+                                let row = catalog.current()?.find::<Record>("records", 1).await?.unwrap();
+                                let csrf = request.extension::<CsrfToken>().unwrap().as_str();
+                                Ok::<_, laravel::Error>(inertia::render("School/Record", props! {
+                                    marker => row.marker, asset => asset, csrf => csrf.to_owned()
+                                }))
+                            }
+                        });
+                        router.post("/update", move || {
+                            let writer = writer.clone();
+                            let handler_writes = handler_writes.clone();
+                            async move {
+                                handler_writes.fetch_add(1, Ordering::SeqCst);
+                                let count = writer.current()?.update_text("records", 1, "marker", "updated").await?;
+                                assert_eq!(count, 1);
+                                Ok::<_, laravel::Error>("updated")
+                            }
+                        });
+                    });
+            });
+        })
+        .create();
+    let page = async |id: &str, cookie: &str| {
+        app.get(format!("/schools/{id}/page"))
+            .header("x-fixture-policy", "allow")
+            .header("x-inertia", "true")
+            .header("x-inertia-version", "fixture")
+            .header("cookie", cookie)
+            .await
+    };
+    let submit = async |id: &str, cookie: &str, csrf: &str| {
+        app.post(format!("/schools/{id}/update"))
+            .header("x-fixture-policy", "allow")
+            .header("x-inertia", "true")
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", cookie)
+            .header("x-csrf-token", csrf)
+            .await
+    };
+
+    page("school-b", &cookie_a).await.assert_status(401);
+    let first = page("school-a", &cookie_a).await;
+    let second = page("school-b", &cookie_b).await;
+    for (response, marker, host) in [(&first, "A", "a.test"), (&second, "B", "b.test")] {
+        response
+            .assert_ok()
+            .assert_header("x-inertia", "true")
+            .assert_header("cache-control", "no-store")
+            .assert_json_path("component", "School/Record")
+            .assert_json_path("props.marker", marker)
+            .assert_json_path(
+                "props.asset",
+                format!("https://{host}/build/assets/app-a1b2c3d4.js"),
+            );
+    }
+    let first_data = first.json();
+    let second_data = second.json();
+    let first_token = first_data["props"]["csrf"].as_str().unwrap();
+    let second_token = second_data["props"]["csrf"].as_str().unwrap();
+    assert_ne!(first_token, second_token);
+    let cookie_a = first
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let cookie_b = second
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    app.post("/schools/school-a/update")
+        .header("x-fixture-policy", "allow")
+        .header("x-inertia", "true")
+        .header("cookie", cookie_a)
+        .await
+        .assert_status(403);
+    submit("school-b", cookie_a, first_token)
+        .await
+        .assert_status(401);
+    for wrong in ["", second_token] {
+        submit("school-a", cookie_a, wrong)
+            .await
+            .assert_status(403)
+            .assert_header("x-csrf-error", "token-mismatch");
+    }
+    submit("school-b", cookie_b, first_token)
+        .await
+        .assert_status(403);
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    let updated = submit("school-a", cookie_a, first_token).await;
+    updated.assert_ok();
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    let cookie_a = updated
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let partial = app
+        .get("/schools/school-a/page")
+        .header("x-fixture-policy", "allow")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "fixture")
+        .header("x-inertia-partial-component", "School/Record")
+        .header("x-inertia-partial-data", "marker")
+        .header("cookie", cookie_a)
+        .await;
+    partial
+        .assert_ok()
+        .assert_json_path("props.marker", "updated");
+    assert!(partial.json()["props"].get("asset").is_none());
+    assert!(partial.json()["props"].get("csrf").is_none());
+    page("school-b", cookie_b)
+        .await
+        .assert_json_path("props.marker", "B");
+    Ok(())
+}
+
 #[derive(Clone)]
 struct ApiUser(u64);
 
