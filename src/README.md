@@ -1,5 +1,7 @@
 # Package source
 
+The opt-in [fleet module](persistent_registry/fleet.rs) provides pending allocation, activation, maintenance and the lifecycle journal. Read the [Phase 5A operating constraints](../docs/PHASE_5A.md) before enabling the scheduler or performing cleanup.
+
 The foundation exposes a validated, typed local `TenantId`, an explicit central registry contract, privileged authorization issuer and future-local execution grants.
 
 ## Using the foundation

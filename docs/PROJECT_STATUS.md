@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.
+
 **Phase 4 signed off on 28 December 2026 for the Linux resource and worker lab.** The [owner decision and exact-commit CI evidence](PHASE_4.md#owner-sign-off) cover all 20 rows on Laravel Rust 0.7.0.
 
 **Phase 3b signed off on 27 December 2026 for the shared PostgreSQL 18.7 lab.** The [owner decision and CI evidence](PHASE_3B.md#owner-sign-off) cover DB-14 through DB-20 on Laravel Rust 0.7.0.

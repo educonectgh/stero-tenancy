@@ -27,7 +27,7 @@ pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     Ok(())
 }
 
-fn normalize(raw: &str) -> Result<String, RegistryError> {
+pub(super) fn normalize(raw: &str) -> Result<String, RegistryError> {
     if raw.len() > 253
         || !raw.contains('.')
         || !raw
@@ -105,7 +105,11 @@ async fn bump(
     Ok(record)
 }
 
-async fn write(tx: &mut Transaction<'_>, id: &TenantId, domains: &[String]) -> laravel::Result<()> {
+pub(super) async fn write(
+    tx: &mut Transaction<'_>,
+    id: &TenantId,
+    domains: &[String],
+) -> laravel::Result<()> {
     for (index, domain) in domains.iter().enumerate() {
         if normalize(domain)? != *domain {
             return Err(RegistryError::CorruptRecord.into());

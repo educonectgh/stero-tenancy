@@ -131,6 +131,7 @@ impl DurableAuthority {
             candidate,
             grant,
             registry_read,
+            bypass: None,
         })
     }
 
@@ -164,6 +165,17 @@ pub struct DurableTenantGrant {
     candidate: DurableCandidate,
     grant: TenantGrant,
     registry_read: bool,
+    bypass: Option<[u8; 32]>,
+}
+
+impl DurableTenantGrant {
+    /// Attach a one-use maintenance exception to an already authorized request.
+    /// Consumed in the transaction that admits this execution.
+    pub fn with_maintenance_bypass(mut self, secret: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        self.bypass = Some(Sha256::digest(secret.as_bytes()).into());
+        self
+    }
 }
 
 /// Consume a trusted grant. A registry transaction validates the observed
@@ -179,6 +191,7 @@ where
         candidate,
         grant,
         registry_read,
+        bypass,
     } = grant;
     let DurableCandidate {
         registry,
@@ -191,7 +204,9 @@ where
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
-        let lease = registry.acquire_execution(&owner, &revision).await?;
+        let lease = registry
+            .acquire_execution(&owner, &revision, bypass)
+            .await?;
         let context = Arc::new(DurableExecution {
             registry: registry.clone(),
             lease,

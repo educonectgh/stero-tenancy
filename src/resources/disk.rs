@@ -1,6 +1,7 @@
 //! Private local disks. Trusted bootstrap owns the root and its ancestors.
 //! Tenant input is a single portable object name, never a path.
 use super::*;
+mod lifecycle;
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::{
     fs::File,

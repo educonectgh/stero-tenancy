@@ -63,6 +63,17 @@ pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 }
 
 impl SqliteRegistry {
+    /// Keep offline recovery mutually exclusive with in-flight fleet operations.
+    #[cfg(unix)]
+    pub(super) fn lock_provisioning(&self) -> laravel::Result<File> {
+        self.authority.require_central()?;
+        let guard = checked_file(&self.guard, &self.registry_id)?;
+        guard
+            .try_lock_shared()
+            .map_err(|_| RegistryError::DrainPending)?;
+        Ok(guard)
+    }
+
     pub(crate) fn lock_stopped_workers(&self) -> laravel::Result<File> {
         self.authority.require_central()?;
         let exclusive = checked_file(&self.guard, &self.registry_id)?;
