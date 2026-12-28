@@ -112,9 +112,6 @@ impl Store {
     }
 
     async fn swap(&self, key: &str, previous: Option<&str>, next: &str) -> laravel::Result<bool> {
-        if next.len() > MAX_BYTES {
-            return Err(denied());
-        }
         match &*self.backend {
             Backend::Memory(map) => {
                 let mut map = map.lock().map_err(|_| denied())?;
@@ -174,30 +171,42 @@ impl Store {
         let edit = async |suffix: String| {
             let key = format!("{}:{class}:{suffix}", self.prefix);
             for _ in 0..32 {
-                let old = self.load(&key).await?;
-                let mut state: S = match old.as_deref() {
-                    Some(value) => serde_json::from_str(value).map_err(|_| denied())?,
-                    None => S::default(),
+                let prepared = async {
+                    let old = self.load(&key).await?;
+                    let mut state: S = match old.as_deref() {
+                        Some(value) => serde_json::from_str(value).map_err(|_| denied())?,
+                        None => S::default(),
+                    };
+                    let output = apply(&mut state)?;
+                    let new = serde_json::to_string(&state)?;
+                    if new.len() > MAX_BYTES {
+                        return Err(denied());
+                    }
+                    Ok((old, new, output))
+                }
+                .await;
+                let (old, new, output) = match prepared {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Ok(Err(error)),
                 };
-                let output = apply(&mut state)?;
-                let new = serde_json::to_string(&state)?;
+                // A failed write response can leave the outcome unknown.
                 if old.as_deref() == Some(&new) || self.swap(&key, old.as_deref(), &new).await? {
-                    return Ok(output);
+                    return Ok(Ok(output));
                 }
                 tokio::task::yield_now().await;
             }
-            Err(denied())
+            Ok(Err(denied()))
         };
         if central {
-            self.registry.verifier().require_central()?;
             if self.owner.is_some() {
                 return Err(denied());
             }
-            return edit("central".into()).await;
+            return crate::scope::within_central(self.registry.verifier(), edit("central".into()))
+                .await??;
         }
-        scoped(&self.registry, async |rev| {
+        scoped_operation(&self.registry, async |rev| {
             if self.owner.as_ref().is_some_and(|id| id != rev.tenant_id()) {
-                return Err(denied());
+                return Ok(Err(denied()));
             }
             edit(format!(
                 "{}:{}",

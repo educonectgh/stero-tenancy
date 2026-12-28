@@ -108,13 +108,13 @@ impl Pipeline {
         grant: TenantGrant,
         handler: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<T> {
-        run_tenant(grant, self.run_current(handler)).await?
+        run_tenant(grant, self.run_current(handler)).await??
     }
 
-    pub(crate) async fn run_current<T>(
+    pub(crate) async fn run_current<T, E>(
         &self,
-        handler: impl Future<Output = laravel::Result<T>>,
-    ) -> laravel::Result<T> {
+        handler: impl Future<Output = Result<T, E>>,
+    ) -> laravel::Result<Result<T, E>> {
         let id = current_tenant()?;
         let owner = self.verifier.snapshot_tenant(&id)?;
         owner.require_current()?;
@@ -153,12 +153,13 @@ impl Pipeline {
             }
             run.emit(Event::Ready)?;
             owner.require_current()?;
-            let value = handler.await?;
+            let value = handler.await;
             owner.require_current()?;
             Ok::<_, laravel::Error>(value)
         }
         .await;
-        run.close(result.is_err().then_some(Event::Failed))?;
+        let failed = !matches!(&result, Ok(Ok(_)));
+        run.close(failed.then_some(Event::Failed))?;
         owner.require_current()?;
         result
     }
