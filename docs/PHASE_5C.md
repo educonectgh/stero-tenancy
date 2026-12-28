@@ -1,12 +1,22 @@
 # Phase 5C review evidence
 
-[PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) depends on `feat/phase5b-maintenance` after #38 merged. The `ops_13_combined_expiry` test exercises native preview, purge and surviving token redemption. Only synthetic SQLite, Laravel HTTP requests, disk objects and local transport fixtures are used. No change to licensing, publication, production schemas or dependency versions is proposed.
+## Proposed owner sign-off
+
+Approve Phase 5C for the tested Linux and SQLite lab on Laravel Rust 0.7.0 and Rust 1.100.1. The acceptance scope covers ID-14, ID-15, RES-06, RES-07, RES-13 to RES-17, RES-19, RES-20, FEAT-01 to FEAT-10 and FEAT-12 within the limits below.
+
+- Accept the registered HTTPS origin and application-supplied safe path contract for signed URLs and local allowlisted storage assets. Vite support covers public fingerprinted production entries. Arbitrary storage origins, shared-host path-mode signing and additional Vite modes remain open.
+- Accept loopback Resend and Reverb transport tests and signed HTTP channel authorization for lab review. Live provider acceptance and WebSocket delivery remain open. An uncertain send requires reconciliation before resending.
+- Accept versioned tenant pivots, durable queued claims and tombstones as the sync contract. Application listeners own additional fields and business-record deletion. The impersonation guard requires authenticated actor verification, durable tenant admission and application policy on each request.
+
+Use the [exact-commit local evidence](PROJECT_STATUS.md#phase-5-sign-off-review) for this decision while GitHub Actions are skipped. This proposal awaits owner approval. Behavior outside the proposed scope remains open for full Phase 5 parity.
+
+[PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) merged into main at `6eb63ab` after [PR #40](https://github.com/educonectgh/rust-tenancy-lab/pull/40). The `ops_13_combined_expiry` test exercises native preview, purge and surviving token redemption. The suite uses synthetic SQLite, Laravel HTTP requests, disk objects and local transport fixtures. See the [current local evidence](PROJECT_STATUS.md#phase-5-sign-off-review).
 
 [Seven hosted checks](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52252469683) passed at `64819de`. [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52252469581) also passed on that revision. The [expanded workflow](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52255196285) was blocked before its build started by GitHub account billing.
 
 ## Review boundaries
 
-Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow](../.github/workflows/phase5c.yml) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06. No owner sign-off is implied.
+Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow](../.github/workflows/phase5c.yml) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06.
 
 | Row | Suite and filter | Covered boundary |
 |---|---|---|
@@ -25,7 +35,7 @@ Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow
 | FEAT-02 | domains · `feat_02_` | Versioned public projections, source mapping, echo suppression and reordered write rejection. |
 | FEAT-03 | domains · `feat_03_` | Distinct create and update policies for approved public fields. Never place secrets in the sync schema. |
 | FEAT-04 | domains · `feat_04_` | Tenant or central attachment, own mapping only, delivery before acknowledgement, detach retries. |
-| FEAT-05 | domains · `feat_05_` | Soft deletion, restore and force-deletion tombstone. Destination deletion must be implemented by the application listener. |
+| FEAT-05 | domains and durable_admission · `feat_05_` | A physical tenant pivot applies soft deletion, restore and force-delete. The purge tombstone retains the version fence and clears projected fields. Duplicate and stale replay are checked at each transition, and the other tenant's row is unchanged. Deleting separate application business records is the listener's responsibility. |
 | FEAT-06 | domains and durable_admission · `feat_06_` | Kind-specific mappings, same global key, revision rejection and a typed queue registration. A custom tenant pivot stores an integer local key, global key, version and public projection. Extra application fields require a listener. |
 | FEAT-07 | domains and durable_admission · `feat_07_` | Source identity, action and local ID. Delivery failures record the key and target. Application reconciliation must be idempotent. |
 | FEAT-08 | domains · `feat_08_` | Policy denial, tampering, wrong tenant, concurrent single redemption and replay denial. |
@@ -42,5 +52,7 @@ Uncertain tenant writes, acknowledgement failures and worker interruption leave 
 Use `reconcile_sync` for a fresh authorized read of pending work after settling any queued claim. The application's manual delivery path requires its own serialization. `TenantConnection::apply_projection` uses compare-and-swap writes to a dedicated pivot under durable tenant admission. It accepts identical versions and payloads and rejects stale versions. Retry discovery after contention.
 
 Resend and Reverb retain operation leases when the transport returns an error after send begins. Inspect the receiver or provider and reconcile before resuming an affected tenant revision. Configuration and policy denials settle before sending.
+
+The storage helper takes an application-configured route prefix and derives the HTTPS origin from the tenant's single registered domain. The URL proof binds the supplied safe path, tenant and revision. Shared-host path-mode signing and arbitrary storage origin overrides still need a scope decision. Vite evidence covers public fingerprinted production entries. Live provider acceptance and WebSocket delivery need separate integration evidence if included in sign-off.
 
 Issuance, redemption and administrative revocation must remain central-only. Mount `ActorGuard` after durable tenant admission and authenticated actor verification. Its policy must verify the actor and target independently for every request. The host-only secure cookie rotates on each successful authorization. Parallel requests sharing a cookie compete for one rotation. Call `ActingAs::logout` only from a CSRF-protected action. A lost response may require reauthentication. Do not put bearers in URLs or events. Revocation terminates checks of a session secret. Independently revalidate membership and tenant admission before privileged operations. The specific expired-token CLI binding is documented in [Phase 5B](PHASE_5B.md).

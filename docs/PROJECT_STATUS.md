@@ -1,10 +1,6 @@
 # Project status
 
-**Phase 5B maintenance extension.** PR #40 adds checked schema replay and reversible ledger compaction for dedicated PostgreSQL, MySQL and MariaDB allocations. The guarded queue adds central batch preflight and revision-bound reservation deduplication. The server exercises run in the package driver jobs. See the Phase 5B guide for the scope of each filter. Local review remains pending.
-
-**Phase 5B follow-up.** The initial [six checks](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908230) exercised CTX-05, OPS-10/11/14 and DB-28/30 at f487f21 on Linux/SQLite. The Phase 4 Redis case passed after a SQLite lock failure and rerun. OPS-13 exercises pool administration. The expiry adapter depends on #39. All ten Phase 5B filters ran locally with Rust 1.100.1 after the SQLite registry pool was limited to one connection per handle. DB-29 covers trusted SQLite schema replay and reversible ledger compaction. OPS-07 adds a scoped failure callback. Optional OPS-08 keeps retry progress in process. [Review boundaries](PHASE_5B.md) include server and pending migration coverage, CLI selection, remaining queue work and RLS checks. Hosted verification remains blocked on account billing.
-
-**Phase 5C draft.** [Seven checks](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52252469683) at 64819de exercised ID-14/15, RES-15 and FEAT-08/09/10/12. Route names are application declarations. The follow-up exercises background mail and HTTP delivery, a rotating actor session guard, admitted private asset routes and transactional tenant-side projection recovery. Rust 1.100.1 ran all 22 named filters locally with SQLite. The local tests cover authenticated route URLs, public Vite manifest selection, real Resend and Reverb clients with loopback HTTP receivers, database search and central sync state. [Review boundaries](PHASE_5C.md) include queued delivery, the transport fixtures and reconciliation limits. Hosted verification remains blocked on account billing.
+**Phase 5B and 5C merged.** PR #40 merged at `a9ec967` and PR #39 at `6eb63ab`. Local evidence and the remaining decisions are recorded in the [Phase 5 sign-off review](#phase-5-sign-off-review).
 
 **Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.
 
@@ -21,6 +17,33 @@
 The Phase 1 review follow-up covers concurrent writes through the durable SQLite catalog, rejected local tenant lifecycle operations, a typed application profile and canonical identity properties. The evidence index records the exact verification runs for the single-host lab.
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
+
+## Phase 5 sign-off review
+
+Phase 5A has eight signed-off requirements. The remaining 31 mandatory 5B and 5C rows await owner acceptance. OPS-08 is optional and has in-process workflow evidence. The [5B guide](PHASE_5B.md) and [5C guide](PHASE_5C.md) identify the relevant tests per row.
+
+On main at `6eb63ab937bfa5e8fc44746a1c8a11bc96be05c3`, 127 local test executions passed, including the PostgreSQL, MySQL, MariaDB and Redis runs below. Formatting and strict all-feature Clippy passed.
+
+The follow-up at `c7e078961188a8fa187eb7e299b173bb7129be37` adds PostgreSQL commit cancellation and recovery, batch visibility across commit and rollback, and physical projection transitions through force-delete. All 117 default Phase 5 test executions and all three `postgres_isolation` tests passed. Formatting and strict all-feature Clippy passed on the follow-up.
+
+| Evidence | Local command |
+|---|---|
+| Default Phase 5 suites and claim recovery | `cargo test --locked --offline --no-fail-fast --lib --test domains --test durable_admission --test identification --test phase5a --test secrets -- --test-threads=1` |
+| Dedicated server and shared PostgreSQL checks | `cargo test --locked --offline --all-features --no-fail-fast --test postgres_isolation --test postgres_shared_schema --test mysql_isolation -- --test-threads=1` |
+| MariaDB checks | Run the same `mysql_isolation` target with `TENANCY_MYSQL_FLAVOR=mariadb` and the MariaDB fixture port. |
+| Redis scoped store | `cargo test --locked --offline --all-features --test durable_admission res_04_ -- --ignored` |
+| Formatting and lint | `cargo fmt --all --check` and `cargo clippy --locked --offline --all-features --all-targets -- -D warnings` |
+
+The environment used Linux, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, MySQL 9.7.4.1, MariaDB 12.3.4 and a disposable Redis 7 Alpine instance. The server and Redis checks use synthetic loopback fixtures. GitHub Actions were skipped.
+
+The proposed [Phase 5B sign-off](PHASE_5B.md#proposed-owner-sign-off) and [Phase 5C sign-off](PHASE_5C.md#proposed-owner-sign-off) are ready for owner review. The outstanding decisions are below.
+
+- **OPS-07/08.** Accept authorized guarded groups and checkpointed steps as the batch and chain equivalent, or require native integration. Decide whether to defer optional durable workflow scheduling.
+- **DB-29.** Accept replay from reviewed migrations and the verified catalog for the supported dedicated database strategies. Broader schema objects and shared server layouts require additional evidence.
+- **FEAT-05/06/07.** Accept the versioned application pivot and tombstone contract. Application business record cleanup and custom fields remain listener responsibilities.
+- **RES-13/16/17.** Decide whether controlled transport and signed channel authorization evidence suffice for lab sign-off or require live provider and WebSocket checks. Ambiguous sends require reconciliation before resending.
+- **RES-07/14/20.** Accept trusted HTTPS origins, application-supplied safe paths and public production Vite entries, or require storage origin overrides, shared-host path routing signatures or additional Vite modes.
+- **Evidence gate.** Decide whether exact-commit local results satisfy the Phase 5 review while hosted CI is skipped. Record any staged scope adjustment before signing off. Any mandatory behavior outside that scope remains open.
 
 ## Completed or observed
 

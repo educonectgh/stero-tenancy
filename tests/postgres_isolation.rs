@@ -413,6 +413,101 @@ async fn exercise() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn check_cancelled_server_migration(
+    registry: &rust_tenancy_lab::persistent_registry::SqliteRegistry,
+    provisioner: &rust_tenancy_lab::database::PostgresProvisioner,
+    target: &rust_tenancy_lab::persistent_registry::RegistryRevision,
+    options: &PostgresOptions,
+) -> laravel::Result<()> {
+    use rust_tenancy_lab::{
+        database::maintenance::{Migration, Mode, Operation, parallel::ServerRun},
+        durable::execution::FailurePolicy,
+        persistent_registry::{DatabaseOutcome, ReviewedOutcome},
+    };
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    static COMMITTED: Notify = Notify::const_new();
+    static RELEASE: Notify = Notify::const_new();
+    let steps = [Migration {
+        name: "cancellation_marker",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE cancellation_marker(id BIGINT)")
+                    .statement()
+                    .await?;
+                tx.after_commit(|| async {
+                    COMMITTED.notify_one();
+                    RELEASE.notified().await;
+                    Ok(())
+                })
+                .await
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE cancellation_marker")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+    }];
+    let request = || ServerRun {
+        targets: std::slice::from_ref(target),
+        migrations: &steps,
+        seeders: &[],
+        operation: Operation::Migrate,
+        limit: 1,
+        policy: FailurePolicy::Stop,
+    };
+    let mut apply = Box::pin(provisioner.maintain_parallel(request(), |_| true));
+    tokio::select! {
+        result = &mut apply => panic!("migration finished before acknowledgement: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(10), COMMITTED.notified()) => result?,
+    }
+    drop(apply);
+    RELEASE.notify_one();
+    let events = registry.database_events(target.tenant_id()).await?;
+    let receipt = events.last().unwrap();
+    assert_eq!(receipt.outcome, DatabaseOutcome::Pending);
+    assert!(
+        provisioner
+            .maintain_parallel(request(), |_| true)
+            .await
+            .is_err()
+    );
+    let inspection = native(options.clone().database("newtenant_b_db"))?;
+    assert_eq!(
+        inspection
+            .query("SELECT COUNT(*) FROM cancellation_marker")
+            .scalar::<i64>()
+            .await?,
+        Some(0),
+    );
+    inspection.close().await;
+    registry
+        .review_database_event(
+            target,
+            receipt.operation_id,
+            ReviewedOutcome::Applied,
+            std::num::NonZeroU32::MIN,
+        )
+        .await?;
+    assert!(
+        provisioner
+            .maintain(
+                target,
+                &steps,
+                &[],
+                Operation::RollbackLast,
+                Mode::ConfirmDestructive
+            )
+            .await?
+            .applied
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_retired_owner()
 -> laravel::Result<()> {
@@ -682,6 +777,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                         .await
                         .is_err()
                 );
+                Box::pin(check_cancelled_server_migration(&registry, &provisioner, &b_revision, &options)).await?;
                 let interrupted=[Migration{
                     name:"records",
                     up:|tx|Box::pin(async move{
