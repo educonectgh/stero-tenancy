@@ -46,6 +46,12 @@ Expose the request's `CsrfToken` only as a private authenticated page prop and s
 
 Use `SqliteRegistry::current_vite_asset` with a trusted production manifest and fixed entry name. It uses the admitted tenant revision's single registered HTTPS host and validates the fingerprinted asset path. Configure that host to serve the trusted build. The tested setup covers Inertia page visits, partial reloads and writes with public production assets. Livewire, SSR, Vite development servers and multi-origin assets are outside this coverage. [Integration test](../tests/durable_admission/phase4.rs)
 
+## Tenant admin routes
+
+Mount durable tenant admission and authenticated session middleware before tenant admin routes. Enable session CSRF protection for browser writes. Attach `permissions.require_permission("view")?` to reads and the appropriate action permission to each write. Register permissions from trusted route configuration. The middleware uses the authenticated `Identity` extension and checks current tenant roles before calling the handler.
+
+Use the checked catalog's `current()` connection in tenant handlers and accept local record IDs. Keep central actions on a separate route group with independent operator authentication and policy. Issue a matching central grant only after that policy authorizes the action. [Runnable admin integration](../tests/durable_admission/phase4.rs)
+
 ## Phase 5C review boundaries
 
 Register `Delivery::subscription_channels` as a Laravel POST handler behind durable admission and authentication. Bind the owner revision, topic and named Reverb connection at registration. The application must independently verify membership and protect the route against CSRF. Register new handlers when a revision changes.

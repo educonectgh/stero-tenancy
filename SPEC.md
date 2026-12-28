@@ -234,7 +234,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | FEAT-14 | Fortify/Jetstream/Sanctum/Passport auth equivalents | 3/4 / M | 6 | [Yes · review pending](docs/PROJECT_STATUS.md#tenant-auth-and-permissions-evidence) | Demonstrate native auth/session/token integration equivalents with correct tenant guard, issuer/audience and revocation; wrong member/tenant token and overlapping IDs denied; map PHP integrations to documented Rust capabilities. |
 | FEAT-15 | Spatie-like permissions/media integrations | 3/4 / M | 6 | [Yes · review pending](docs/PROJECT_STATUS.md#tenant-auth-and-permissions-evidence) | Demonstrate scoped permissions/roles and media adapter with same local IDs, cache invalidation and object ACLs; changing A permissions or media cannot expose B; no PHP package clone. |
 | FEAT-16 | Livewire/Inertia/Vite tenant routing | 3/4 / M | 6 | [Yes · review pending](docs/PROJECT_STATUS.md#tenant-frontend-evidence) | Demonstrate native Inertia/Vite tenant routing/assets/CSRF and analogous dynamic request behavior; wrong tenant session or CSRF fails, tenant asset URLs correct, document any gap. |
-| FEAT-17 | Nova/Orchid/Filament-like admin integration | 3/4 / M | 6 | No | Demonstrate extension examples for central and tenant admin boundaries (route, query, action and privilege); tenant admin cannot act on B or central; no PHP panel clone requirement. |
+| FEAT-17 | Nova/Orchid/Filament-like admin integration | 3/4 / M | 6 | [Yes · review pending](docs/PROJECT_STATUS.md#tenant-admin-evidence) | Demonstrate extension examples for central and tenant admin boundaries (route, query, action and privilege); tenant admin cannot act on B or central; no PHP panel clone requirement. |
 | FEAT-18 | Sail/deployment integration equivalent | 3/4 / M | 6 | No | Document and execute reproducible local multi-service setup for supported DB/Redis, include safe deployment/backup/rotation/health/drain guidance; invalid or missing configuration fails rather than silently weakening isolation. |
 | FEAT-19 | Real-time facades / PHP helper ergonomics | 3/4 / M | 6 | No | Demonstrate ergonomic native Rust access via documented public facilities to central/tenant behavior; unsupported or missing scope yields explicit error; no dynamic PHP facade API requirement. |
 | FEAT-20 | Documentation for app-specific shared auth/billing/custom DNS & HTTPS | A / A | 6 | No | Document app-specific shared auth, billing, custom DNS and HTTPS integration contracts, ownership validation, security responsibility and failure recovery; review examples for accurate unsupported claims and no paid-product cloning. |
@@ -249,8 +249,8 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 25 | 3 | 0 | 2 |
 | Resource isolation and authentication | RES-01–RES-21 | 21 | 12 | 9 | 0 | 0 |
 | Queues, console and testing | OPS-01–OPS-16 | 16 | 9 | 5 | 1 | 1 |
-| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 1 | 11 | 4 | 4 |
-| Total | All original IDs | 130 | 87 | 31 | 5 | 7 |
+| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 1 | 11 | 5 | 3 |
+| Total | All original IDs | 130 | 87 | 31 | 6 | 6 |
 
 Baseline distribution: 83 both, 37 v4, 1 v4/hardening, 1 v4/Rust, 7 Rust-specific, 1 app documentation. Priority: 126 mandatory behavior, 3 optional extensions (DB-23, RES-21, OPS-08; security for exposed functionality remains mandatory), 1 mandatory documentation. Phase allocations: 1 = 14; 2 = 18; 4 = 20; 5 = 40; 6 = 11; 3a = 20; 3b = 7. Counts are counts of specification rows, not completed tests or runtime features.
 

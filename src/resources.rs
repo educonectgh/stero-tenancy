@@ -18,7 +18,7 @@ pub use delivery::Delivery;
 mod access;
 #[cfg(unix)]
 pub use access::Media;
-pub use access::Permissions;
+pub use access::{Permissions, RequirePermission};
 #[cfg(unix)]
 mod disk;
 pub mod monitoring;

@@ -1,7 +1,9 @@
 //! Tenant-scoped roles and a checked reader for private media.
 use super::{Identity, Store, denied, label};
+use laravel::http::{HeaderValue, Middleware, Next, Request, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Grants {
@@ -73,6 +75,26 @@ impl Permissions {
             .await
     }
 
+    /// Protect a tenant route after durable admission and authentication.
+    /// The permission is fixed by route configuration and the identity comes
+    /// from the authenticated request extension.
+    pub fn require_permission(
+        self: &Arc<Self>,
+        permission: &str,
+    ) -> laravel::Result<RequirePermission> {
+        if !self
+            .roles
+            .values()
+            .any(|grants| grants.contains(permission))
+        {
+            return Err(denied());
+        }
+        Ok(RequirePermission {
+            permissions: self.clone(),
+            permission: permission.to_owned(),
+        })
+    }
+
     fn allowed(&self, state: &Grants, member: &str, permission: &str) -> bool {
         state.members.get(member).is_some_and(|roles| {
             roles.iter().any(|role| {
@@ -81,6 +103,27 @@ impl Permissions {
                     .is_some_and(|grants| grants.contains(permission))
             })
         })
+    }
+}
+
+pub struct RequirePermission {
+    permissions: Arc<Permissions>,
+    permission: String,
+}
+
+impl Middleware for RequirePermission {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let mut response = match request.extension::<Identity>() {
+            Some(identity) if self.permissions.allows(identity, &self.permission).await? => {
+                next.run(request).await
+            }
+            Some(_) => Response::new(StatusCode::FORBIDDEN),
+            None => Response::new(StatusCode::UNAUTHORIZED),
+        };
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok(response)
     }
 }
 
