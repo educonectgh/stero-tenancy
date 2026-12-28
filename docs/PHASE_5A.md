@@ -1,6 +1,10 @@
 # Phase 5A lifecycle lab
 
-Review and sign-off are pending. The tested setup uses Laravel Rust 0.7.0, one Linux host, a local SQLite registry, one private SQLite file per tenant and the Phase 4 local disk. Other database strategies can implement the trusted `Provisioner` contract. This suite makes no engine-specific provisioning claim for those adapters.
+## Owner sign-off
+
+On 28 December 2026, the project owner signed off the eight Phase 5A requirements below and authorized merging PR #37. The approved lab uses Laravel Rust 0.7.0, one Linux host, a local SQLite registry, one private SQLite file per tenant and the Phase 4 local disk. The approval covers the documented recovery and retention limits. Other provisioning strategies require their own integration evidence, and production use requires a separate owner decision.
+
+All 37 CI jobs passed on the reviewed implementation, `7cbf28cd4b4f38b62d8d78701e85ce7750af75a9`. [PR #37](https://github.com/educonectgh/rust-tenancy-lab/pull/37) · [Phase 5A CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52213776924) · [Phase 4 CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52213776967) · [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52213776958)
 
 ## Bootstrap and signup
 

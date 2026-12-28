@@ -1,6 +1,6 @@
 # Project status
 
-**Phase 5A is under review in [PR #37](https://github.com/educonectgh/rust-tenancy-lab/pull/37).** The [lifecycle lab](PHASE_5A.md) covers eight rows on Linux with Laravel Rust and SQLite. The [workflow](../.github/workflows/phase5a.yml) runs a separate check for each. Owner sign-off is pending.
+**Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.
 
 **Phase 4 signed off on 28 December 2026 for the Linux resource and worker lab.** The [owner decision and exact-commit CI evidence](PHASE_4.md#owner-sign-off) cover all 20 rows on Laravel Rust 0.7.0.
 
