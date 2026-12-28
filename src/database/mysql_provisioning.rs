@@ -181,6 +181,8 @@ impl MySqlProvisioner {
         attempt.finish(result)
     }
 
+    super::maintenance::server_schema::schema_api!(false);
+
     /// Apply maintenance using a durable, replay-safe operation receipt.
     pub async fn maintain_recorded(
         &self,
@@ -290,7 +292,12 @@ impl MySqlProvisioner {
             if plan.is_preview() {
                 return Ok(preview);
             }
-            if preview.changes.is_empty() {
+            if preview.changes.is_empty()
+                && !matches!(
+                    plan.schema,
+                    Some(super::maintenance::server_schema::Task::Compact(..))
+                )
+            {
                 return Ok(Report {
                     applied: true,
                     ..preview

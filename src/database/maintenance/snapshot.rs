@@ -67,17 +67,18 @@ pub(super) async fn restore_rows(
         .delete()
         .await?;
     for row in rows {
-        tx.query("INSERT INTO tenancy_lab_maintenance(owner,kind,name,position) VALUES(?,0,?,?)")
-            .bind(row.owner.clone())
-            .bind(row.name.clone())
-            .bind(row.position)
-            .statement()
-            .await?;
+        let owner = &row.owner;
+        let name = &row.name;
+        let position = row.position;
+        laravel::db::query!(tx,"INSERT INTO tenancy_lab_maintenance(owner,kind,name,position) VALUES({owner},0,{name},{position})").statement().await?;
     }
     Ok(())
 }
 
-async fn check_compaction_fleet(tx: &mut Transaction<'_>, ids: &[TenantId]) -> laravel::Result<()> {
+pub(in crate::database) async fn check_compaction_fleet(
+    tx: &mut Transaction<'_>,
+    ids: &[TenantId],
+) -> laravel::Result<()> {
     #[derive(laravel::db::FromRow)]
     struct Identity {
         identity: Vec<u8>,

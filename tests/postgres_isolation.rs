@@ -617,6 +617,43 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                     durable::execution::{FailurePolicy, Outcome},
                 };
                 let targets = [b_revision.clone(), a_revision.clone()];
+                {
+                    // Dedicated empty allocations. The template-backed databases
+                    // above already contain an inherited table and are ineligible.
+                    let c="school-c".parse::<TenantId>()?;
+                    let d="school-d".parse::<TenantId>()?;
+                    let registry=Arc::new(SqliteRegistry::create_sqlite(&issuer.verifier(),directory.path().join("schema_registry.sqlite")).await?);
+                    let c_rev=registry.create(&c,&TenantMetadata::default()).await?.revision().clone();
+                    let d_rev=registry.create(&d,&TenantMetadata::default()).await?.revision().clone();
+                    let empty=PostgresProvisioner::new(registry.clone(),options.clone(),"newtenant_","_db",[
+                        allocation(&c,"c","schema_import_c","33333333-3333-4333-8333-333333333333"),
+                        allocation(&d,"d","schema_import_d","44444444-4444-4444-8444-444444444444"),
+                    ])?;
+                    for revision in [&c_rev,&d_rev]{
+                        empty.prepare_runtime_login(revision).await?;
+                        empty.create(revision).await?;
+                    }
+                    assert!(empty.dump_schema(&c_rev,&migrations).await.is_err());
+                    empty.maintain(&c_rev,&migrations,&[],Operation::Migrate,Mode::Apply).await?;
+                    let dump=empty.dump_schema(&c_rev,&migrations).await?;
+                    let mut corrupt=dump.clone();
+                    corrupt[0]^=1;
+                    assert!(empty.load_schema(&d_rev,&migrations,&corrupt,Mode::Apply).await.is_err());
+                    assert!(!empty.load_schema(&d_rev,&migrations,&dump,Mode::Preview).await?.applied);
+                    assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Apply).await?.applied);
+                    assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Apply).await.is_err());
+                    assert_eq!(empty.dump_schema(&d_rev,&migrations).await?,dump);
+                    let targets=[c_rev.clone(),d_rev.clone()];
+                    assert!(empty.compact_schema(&targets[..1],&migrations,&dump,|_|true).await.is_err());
+                    assert!(empty.compact_schema(&targets,&migrations,&corrupt,|_|true).await.is_err());
+                    assert!(empty.compact_schema(&targets,&migrations,&dump,|_|false).await.is_err());
+                    empty.compact_schema(&targets,&migrations,&dump,|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+                    assert_eq!(empty.dump_schema(&targets[0],&migrations).await?,dump);
+                    for revision in &targets{
+                        empty.maintain(revision,&migrations,&[],Operation::RollbackLast,Mode::ConfirmDestructive).await?;
+                    }
+                    assert!(provisioner.load_schema(&b_revision,&migrations,&dump,Mode::Apply).await.is_err());
+                }
                 let request = |operation| ServerRun {
                     targets: &targets,
                     migrations: &migrations,

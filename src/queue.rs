@@ -119,7 +119,15 @@ type Handler = Arc<
     dyn Fn(JobInput) -> Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> + Send + Sync,
 >;
 
+/// An exact, revision-bound batch member. None explicitly selects central scope.
+pub struct BatchMember<'a> {
+    pub owner: Option<&'a crate::persistent_registry::RegistryRevision>,
+    pub operation: &'a str,
+    pub ids: &'a [TenantId],
+}
+
 struct Operation {
+    unique: bool,
     failed: Option<Handler>,
     scope: JobScope,
     steps: Vec<Handler>,
@@ -156,6 +164,8 @@ struct Envelope {
     expires: i64,
     target: Target,
     operation: String,
+    #[serde(default)]
+    unique: bool,
     #[serde(default = "single_step")]
     steps: usize,
     ids: Vec<Vec<u8>>,
@@ -215,6 +225,7 @@ impl IdQueue {
             name.to_owned(),
             Operation {
                 failed: None,
+                unique: false,
                 scope,
                 steps: vec![Arc::new(move |input| Box::pin(handler(input)))],
             },
@@ -334,6 +345,64 @@ impl IdQueue {
         }
     }
 
+    /// Deduplicate by operation, revision and ordered IDs until the first
+    /// reservation's signed deadline. Register identically on every worker.
+    pub fn unique_until_expiry(&mut self, name: &str) -> laravel::Result<()> {
+        let operation = self.operations.get_mut(name).ok_or_else(rejected)?;
+        if operation.unique {
+            return Err(rejected());
+        }
+        operation.unique = true;
+        Ok(())
+    }
+
+    /// Preflight a bounded group under central authority. Authorize the entire
+    /// composition before sending any member. Each native send has its own
+    /// outcome and after-commit behavior. The group is not atomic.
+    pub async fn dispatch_batch(
+        &self,
+        members: &[BatchMember<'_>],
+        lifetime: Duration,
+        authorize: impl FnOnce(&[BatchMember<'_>]) -> bool,
+    ) -> laravel::Result<Vec<laravel::Result<JobId>>> {
+        let registry = self.authority.registry();
+        registry.verifier().require_central()?;
+        if members.is_empty()
+            || members.len() > 128
+            || lifetime.as_secs() == 0
+            || !authorize(members)
+        {
+            return Err(rejected());
+        }
+        let mut targets = Vec::with_capacity(members.len());
+        for member in members {
+            let target = match member.owner {
+                None => Target::Central,
+                Some(owner) => {
+                    registry.verify_current(owner).await?;
+                    Target::Tenant {
+                        id: owner.tenant_id().canonical_bytes(),
+                        revision: owner.number(),
+                    }
+                }
+            };
+            self.operation(member.operation, target.scope())?;
+            if member.ids.len() > MAX_IDS {
+                return Err(rejected());
+            }
+            targets.push(target);
+        }
+        let mut results = Vec::with_capacity(members.len());
+        for (member, target) in members.iter().zip(targets) {
+            registry.verifier().require_central()?;
+            results.push(
+                self.send(target, member.operation, member.ids, lifetime)
+                    .await,
+            );
+        }
+        Ok(results)
+    }
+
     pub async fn dispatch_tenant(
         &self,
         operation: &str,
@@ -370,7 +439,8 @@ impl IdQueue {
         ids: &[TenantId],
         lifetime: Duration,
     ) -> laravel::Result<JobId> {
-        let steps = self.operation(operation, target.scope())?.steps.len();
+        let registered = self.operation(operation, target.scope())?;
+        let steps = registered.steps.len();
         let expires = now()?
             .checked_add(lifetime.as_secs().try_into()?)
             .ok_or_else(rejected)?;
@@ -387,6 +457,7 @@ impl IdQueue {
             expires,
             target,
             operation: operation.to_owned(),
+            unique: registered.unique,
             steps,
             ids: ids.iter().map(TenantId::canonical_bytes).collect(),
         };
@@ -422,12 +493,8 @@ impl IdQueue {
         {
             return Err(rejected());
         }
-        if self
-            .operation(&envelope.operation, envelope.target.scope())?
-            .steps
-            .len()
-            != envelope.steps
-        {
+        let registered = self.operation(&envelope.operation, envelope.target.scope())?;
+        if registered.unique != envelope.unique || registered.steps.len() != envelope.steps {
             return Err(rejected());
         }
         Ok(envelope)

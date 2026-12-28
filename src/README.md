@@ -2,6 +2,8 @@
 
 ## Phase 5B review boundaries
 
+Use `dispatch_batch` for authorized exact groups and `unique_until_expiry` for bounded duplicate suppression at reservation. Server `dump_schema`, `load_schema` and `compact_schema` require offline operation, compatible versions and the trusted original migration manifest. See the maintenance guide for interrupted commits and limits.
+
 See [the maintenance guide](../docs/PHASE_5B.md) for pending migrations, RLS administration and expiry callbacks. Server runs and pool file migration reserve the central registry writer before validating revisions. Keep confirmation callbacks short and avoid reentering the registry. A server commit and its central transaction are separate. Reconcile server ledgers after an interrupted operation before selecting retries.
 
 Use the offline SQLite dump only for an unseeded, fully migrated schema. Treat dump contents as sensitive schema metadata. Loading replays trusted migrations and compares SQLite version, manifest and definitions inside the transaction. Compaction rejects pending allocations and requires every active registry identity to be in the catalog and match the dump. The registry writer lock keeps the active set fixed while histories are compacted. Older package versions cannot read compact checkpoints.

@@ -150,6 +150,111 @@ async fn sqlite_worker_app(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ops_07_mixed_batch_scope_and_uniqueness() -> laravel::Result<()> {
+    use rust_tenancy_lab::queue::BatchMember;
+    let f = Fixture::new().await;
+    let db = f.directory.path().join("failed.sqlite");
+    let broker = f.directory.path().join("broker.sqlite");
+    std::fs::File::create_new(&broker)?;
+    let mut queue = service(&f.first, QueueKeys::new("active".into(), queue_key(3))?)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    queue.register("update.v1", JobScope::Tenant, move |_| {
+        let log = log.clone();
+        async move {
+            log.lock().unwrap().push(current_tenant()?);
+            Ok(())
+        }
+    })?;
+    queue.unique_until_expiry("update.v1")?;
+    let reports = Arc::new(AtomicUsize::new(0));
+    let counter = reports.clone();
+    queue.register("report.v1", JobScope::Central, move |_| {
+        let counter = counter.clone();
+        async move {
+            require_central()?;
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    })?;
+    let (app, queue) = sqlite_worker_app(&f.first, &db, &broker, queue).await?;
+    initialize_queue(&app).await?;
+    app.scope(async || -> laravel::Result<()> {
+        run_central(f.first.issuer.grant_central()?, async {
+            let a = f.first.registry.get(&f.ids[0]).await?.unwrap();
+            let b = f.first.registry.get(&f.ids[1]).await?.unwrap();
+            let members = [
+                BatchMember {
+                    owner: Some(a.revision()),
+                    operation: "update.v1",
+                    ids: &[],
+                },
+                BatchMember {
+                    owner: Some(b.revision()),
+                    operation: "update.v1",
+                    ids: &[],
+                },
+                BatchMember {
+                    owner: Some(a.revision()),
+                    operation: "update.v1",
+                    ids: &[],
+                },
+                BatchMember {
+                    owner: None,
+                    operation: "report.v1",
+                    ids: &[],
+                },
+            ];
+            let ttl = Duration::from_secs(180);
+            assert!(
+                queue
+                    .dispatch_batch(&members, ttl, |_| false)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                queue
+                    .dispatch_batch(
+                        &[
+                            BatchMember {
+                                owner: None,
+                                operation: "report.v1",
+                                ids: &[]
+                            },
+                            BatchMember {
+                                owner: None,
+                                operation: "update.v1",
+                                ids: &[]
+                            },
+                        ],
+                        ttl,
+                        |_| true
+                    )
+                    .await
+                    .is_err()
+            );
+            let result = queue
+                .dispatch_batch(&members, ttl, |jobs| jobs.len() == 4)
+                .await?;
+            assert_eq!(result.len(), 4);
+            for sent in result {
+                sent?;
+            }
+            Ok(())
+        })
+        .await?
+    })
+    .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+    let log = seen.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(f.ids.iter().all(|id| log.contains(id)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ops_07_final_callback_only_after_retry() -> laravel::Result<()> {
     let fixture = Fixture::new().await;
     let calls = Arc::new(Calls::default());

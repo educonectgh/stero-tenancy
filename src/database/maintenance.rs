@@ -159,7 +159,9 @@ pub(crate) async fn migrate_pool_file(
     .execute(registry, tenant, connection)
     .await
 }
-mod snapshot;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(super) mod server_schema;
+pub(super) mod snapshot;
 
 // The caller holds the exclusive worker lock from preflight through settlement.
 async fn recorded_fleet<T>(
@@ -427,6 +429,8 @@ impl SqliteRegistry {
 }
 
 pub(super) struct Plan<'a> {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(super) schema: Option<server_schema::Task<'a>>,
     migrations: &'a [Migration],
     seeders: &'a [Seeder],
     operation: Operation,
@@ -434,6 +438,10 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(super) fn confirm_compaction(&mut self) {
+        self.mode = Mode::ConfirmDestructive;
+    }
     #[cfg(feature = "mysql")]
     pub(super) fn is_preview(&self) -> bool {
         self.mode == Mode::Preview
@@ -468,6 +476,8 @@ impl<'a> Plan<'a> {
             ));
         }
         Ok(Self {
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            schema: None,
             migrations,
             seeders,
             operation,
@@ -482,7 +492,15 @@ impl<'a> Plan<'a> {
         connection: &Connection,
     ) -> laravel::Result<Report> {
         Box::pin(connection.transaction(async |tx| {
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            if let Some(task) = self.schema {
+                task.preflight(tx, self).await?;
+            }
             let report = self.tenant_report(tx, tenant).await?;
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            if let Some(task) = self.schema {
+                task.verify(tx, self, &report).await?;
+            }
             registry.verifier().require_central()?;
             Ok(report)
         }))
@@ -526,6 +544,10 @@ impl<'a> Plan<'a> {
             self.seeders,
             self.operation,
         )?;
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if matches!(self.schema, Some(server_schema::Task::Compact(..))) && !changes.is_empty() {
+            return Err(ScopeError::Conflict.into());
+        }
         if self.mode != Mode::Preview && !changes.is_empty() {
             if !exists {
                 tx.schema()

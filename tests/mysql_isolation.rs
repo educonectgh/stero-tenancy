@@ -429,6 +429,24 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         {
             use rust_tenancy_lab::{database::maintenance::parallel::ServerRun,durable::execution::{FailurePolicy,Outcome}};
             let targets=[b_record.revision().clone(),a_record.revision().clone()];
+            assert!(provisioner.dump_schema(a_record.revision(),&migrations).await.is_err());
+            provisioner.maintain(a_record.revision(),&migrations,&[],Operation::Migrate,Mode::Apply).await?;
+            let dump=provisioner.dump_schema(a_record.revision(),&migrations).await?;
+            let mut corrupt=dump.clone();
+            corrupt[0]^=1;
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&corrupt,Mode::Apply).await.is_err());
+            assert!(!provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Preview).await?.applied);
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Apply).await?.applied);
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Apply).await.is_err());
+            assert_eq!(provisioner.dump_schema(b_record.revision(),&migrations).await?,dump);
+            assert!(provisioner.compact_schema(&targets[..1],&migrations,&dump,|_|true).await.is_err());
+            assert!(provisioner.compact_schema(&targets,&migrations,&corrupt,|_|true).await.is_err());
+            assert!(provisioner.compact_schema(&targets,&migrations,&dump,|_|false).await.is_err());
+            provisioner.compact_schema(&targets,&migrations,&dump,|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+            assert_eq!(provisioner.dump_schema(&targets[0],&migrations).await?,dump);
+            for revision in &targets{
+                provisioner.maintain(revision,&migrations,&[],Operation::RollbackLast,Mode::ConfirmDestructive).await?;
+            }
             let request=|operation|ServerRun{targets:&targets,migrations:&migrations,seeders:&seeders,operation,limit:2,policy:FailurePolicy::Continue};
             assert!(provisioner.maintain_parallel(request(Operation::Migrate),|_|false).await.is_err());
             for operation in [Operation::Migrate,Operation::Fresh,Operation::RollbackLast]{

@@ -195,6 +195,8 @@ impl PostgresProvisioner {
         attempt.finish(result)
     }
 
+    super::maintenance::server_schema::schema_api!(true);
+
     /// Apply maintenance using a durable, replay-safe operation receipt.
     pub async fn maintain_recorded(
         &self,
