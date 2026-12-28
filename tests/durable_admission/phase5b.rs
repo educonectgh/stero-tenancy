@@ -1,4 +1,5 @@
 use super::*;
+use rust_tenancy_lab::require_central;
 use std::time::Duration;
 
 #[tokio::test]
@@ -379,13 +380,17 @@ fn operator_app(node: &Node, allow: bool) -> Application {
             commands.add::<ProbeCommand>();
         })
         .create();
-    let service = FleetConsole::new(
-        node.authority(),
+    fleet_app(
+        node,
         Arc::new(Probe {
             allow,
             app: Arc::new(downstream),
         }),
-    );
+    )
+}
+
+fn fleet_app(node: &Node, operator: Arc<dyn Operator>) -> Application {
+    let service = FleetConsole::new(node.authority(), operator);
     Application::configure()
         .replace_env(Env::default())
         .with_services(move |services| {
@@ -395,6 +400,121 @@ fn operator_app(node: &Node, allow: bool) -> Application {
             commands.add::<FleetCommand>();
         })
         .create()
+}
+
+struct ShellProbe {
+    node: Authority,
+    catalog: Arc<TenantDatabases>,
+    other: TenantConnection,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Operator for ShellProbe {
+    fn permit(&self, command: &str, args: &[String], tenant: Option<&TenantId>) -> bool {
+        require_central().unwrap();
+        if !tenant.is_some_and(|id| id.as_str() == "school-a") {
+            return false;
+        }
+        if command == "rotate" {
+            self.node.rotate_tenant(tenant.unwrap()).unwrap();
+        }
+        args.is_empty() && matches!(command, "shell" | "inspect" | "rotate")
+    }
+
+    fn invoke(
+        &self,
+        command: String,
+        args: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<CommandOutput>> + Send>> {
+        assert_eq!(command, "inspect");
+        assert!(args.is_empty());
+        assert_eq!(current_tenant().unwrap().as_str(), "school-a");
+        let central = self.node.grant_central().unwrap();
+        let catalog = self.catalog.clone();
+        let other = self.other.clone();
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            assert!(run_central(central, async {}).await.is_err());
+            assert!(other.find::<Record>("records", 1).await.is_err());
+            let row = catalog
+                .current()?
+                .find::<Record>("records", 1)
+                .await?
+                .unwrap();
+            Ok(CommandOutput {
+                code: 0,
+                stdout: row.marker,
+                stderr: String::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn ops_12_shell_stays_in_selected_tenant_and_cleans_up() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let catalog = node.catalog(&fixture.mappings).await;
+    let other = run_durable_tenant(node.grant(b).await, async { catalog.current() }).await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = fleet_app(
+        node,
+        Arc::new(ShellProbe {
+            node: node.issuer.clone(),
+            catalog: catalog.clone(),
+            other,
+            calls: calls.clone(),
+        }),
+    );
+    for selection in [
+        "--central",
+        "--all",
+        "--tenant school-a --tenant school-b",
+        "--tenant school-b",
+    ] {
+        app.command(&format!("tenancy:fleet shell {selection}"))
+            .await
+            .assert_failed();
+    }
+    let shell = "tenancy:fleet shell --tenant school-a";
+    let prompt = "school-a>";
+    let result = app
+        .command(shell)
+        .expects_question(prompt, "inspect")
+        .expects_question(prompt, "inspect --tenant=school-b")
+        .expects_question(prompt, "tenancy:fleet probe --central")
+        .expects_question(prompt, "unapproved")
+        .expects_question(prompt, "inspect")
+        .expects_question(prompt, "exit")
+        .await;
+    result
+        .assert_successful()
+        .assert_error_output_contains("Shell command denied.");
+    assert_eq!(
+        result
+            .output()
+            .lines()
+            .filter(|line| *line == "school-a: A")
+            .count(),
+        2
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    assert!(require_central().is_err());
+    assert!(catalog.current().is_err());
+    assert!(node.drain(a).await.is_drained());
+    assert!(node.drain(b).await.is_drained());
+
+    app.command(shell)
+        .expects_question(prompt, "rotate")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("Tenant shell closed.");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(node.drain(a).await.is_drained());
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    Ok(())
 }
 
 #[tokio::test]

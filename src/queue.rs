@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ScopeError, TenantId,
     durable::{DurableAuthority, run_durable_tenant},
+    resources::monitoring::{AttemptState, EventKind, Monitor},
     run_central,
 };
 
@@ -206,6 +207,7 @@ pub struct IdQueue {
     queue: String,
     operations: HashMap<String, Operation>,
     bootstrap: Option<crate::lifecycle::Pipeline>,
+    monitor: Option<Arc<Monitor>>,
 }
 
 impl IdQueue {
@@ -234,7 +236,15 @@ impl IdQueue {
             queue,
             operations: HashMap::new(),
             bootstrap: None,
+            monitor: None,
         })
+    }
+
+    /// Record admitted handler attempts in the monitor bound to this registry.
+    pub fn with_monitor(mut self, monitor: Arc<Monitor>) -> laravel::Result<Self> {
+        monitor.check_registry(self.authority.registry())?;
+        self.monitor = Some(monitor);
+        Ok(self)
     }
 
     pub fn register<F, Fut>(
@@ -537,6 +547,16 @@ impl IdQueue {
         Ok(envelope)
     }
 
+    async fn monitor_attempt(&self, scope: JobScope, id: JobId, attempt: u32, state: AttemptState) {
+        if let Some(monitor) = &self.monitor {
+            let event = EventKind::Job { id, attempt, state };
+            let _ = match scope {
+                JobScope::Tenant => monitor.record_tenant(event).await,
+                JobScope::Central => monitor.record_central(event),
+            };
+        }
+    }
+
     async fn execute(
         &self,
         job: EnvelopeJob,
@@ -556,13 +576,21 @@ impl IdQueue {
                 .map(|id| TenantId::from_canonical_bytes(id))
                 .collect::<Result<_, _>>()?,
         };
+        let work = async {
+            self.monitor_attempt(operation.scope, native, attempt, AttemptState::Started)
+                .await;
+            let outcome = self.attempt_steps(operation, input, attempt).await;
+            let state = if outcome.is_ok() {
+                AttemptState::HandlerSucceeded
+            } else {
+                AttemptState::HandlerFailed
+            };
+            self.monitor_attempt(operation.scope, native, attempt, state)
+                .await;
+            outcome
+        };
         let outcome = match envelope.target {
-            Target::Central => {
-                run_central(self.authority.grant_central()?, async {
-                    self.attempt_steps(operation, input, attempt).await
-                })
-                .await?
-            }
+            Target::Central => run_central(self.authority.grant_central()?, work).await?,
             Target::Tenant { id, revision } => {
                 let id = TenantId::from_canonical_bytes(&id)?;
                 let grant = run_central(self.authority.grant_central()?, async {
@@ -576,7 +604,6 @@ impl IdQueue {
                 // Preserve the distinction between a handler error and an
                 // admission/lease failure. Only the former is retryable.
                 run_durable_tenant(grant, async {
-                    let work = self.attempt_steps(operation, input, attempt);
                     match &self.bootstrap {
                         Some(pipeline) => pipeline.run_current(work).await,
                         None => Ok(work.await),

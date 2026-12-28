@@ -6,6 +6,12 @@ On 28 December 2026, the project owner signed off Phase 4 for the declared Linux
 
 The reviewed implementation is commit `737fda11ed55e2893a83a88f39ca71c8ff580921`. All 21 Phase 4 jobs and all seven Package CI jobs passed on that revision. [Phase 4 CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52208724789) · [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52208724855) · [PR #36](https://github.com/educonectgh/rust-tenancy-lab/pull/36)
 
+PR #36 merged as `bc4182dd941d53669e81edf2ef11d20a72b1ff17`. Its sign-off commit, `cee75e4b79dd99f7f7ffb9d301d96c67605b92de`, contains documentation changes only relative to the reviewed implementation. The merge is in the history of the Phase 5 review checkout. [Merge commit](https://github.com/educonectgh/rust-tenancy-lab/commit/bc4182dd941d53669e81edf2ef11d20a72b1ff17)
+
+## Focused SQLite worker rerun
+
+On `cee75e4`, `cargo test --locked --offline --test durable_admission sqlite_workers::` passed all four tests with Rust 1.100.1 and Laravel Rust 0.7.0. Cargo and the SQLite test fixtures used the workspace volume after the temporary volume hit its disk quota. The rerun covered commit and rollback visibility, retry and worker reuse, checkpoint failure, timeout quarantine, and 1,000 dispatches split equally between two tenants. It exercised two independent Laravel application and worker instances sharing a real SQLite queue in one OS process. Separate OS processes and a distributed broker remain outside this proof. [Worker tests](../tests/durable_admission/sqlite_workers.rs)
+
 ## Evidence by requirement
 
 The [workflow](../.github/workflows/phase4.yml) compiles the locked suites once, then reports one job per ID. Each job checks that every requested filter selects tests. The Redis jobs run with a disposable server and explicitly include the live test. The normal package workflow still runs its own feature and database matrix.

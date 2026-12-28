@@ -17,6 +17,7 @@ mod delivery;
 pub use delivery::Delivery;
 #[cfg(unix)]
 mod disk;
+pub mod monitoring;
 #[cfg(unix)]
 pub use disk::{AssetPolicy, Disk};
 mod session;
