@@ -709,7 +709,7 @@ enum Change<'a> {
     Retire,
 }
 
-fn private_connection(path: &Path) -> laravel::Result<Connection> {
+pub(crate) fn private_connection(path: &Path) -> laravel::Result<Connection> {
     let path = path.canonicalize()?;
     if !path.metadata()?.is_file() {
         return Err(RegistryError::InvalidStore.into());

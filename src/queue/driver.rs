@@ -7,6 +7,7 @@ use super::{Envelope, EnvelopeJob, IdQueue, MAX_SEALED_BYTES, now, random_id, re
 
 /// A public Laravel driver adapter for a dedicated ID-only queue. The wrapped
 /// driver must preserve payloads, native job IDs and reservation attempt counts.
+#[derive(Clone)]
 pub struct GuardedDriver<D> {
     pub(super) service: Arc<IdQueue>,
     pub(super) driver: D,

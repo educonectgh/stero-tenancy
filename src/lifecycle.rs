@@ -108,55 +108,59 @@ impl Pipeline {
         grant: TenantGrant,
         handler: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<T> {
-        run_tenant(grant, async {
-            let id = current_tenant()?;
-            let owner = self.verifier.snapshot_tenant(&id)?;
-            owner.require_current()?;
-            let mut run = Session {
-                pipeline: self,
-                id,
-                stack: Vec::new(),
-                closed: false,
-            };
-            let result = async {
-                run.emit(Event::Initializing)?;
-                let mut selected = Vec::new();
-                for step in &self.steps {
-                    if !step.extension.selected(&run.id) {
-                        continue;
-                    }
-                    if step.dependencies.iter().any(|dep| !selected.contains(dep)) {
-                        return Err(ScopeError::Conflict.into());
-                    }
-                    selected.push(step.name);
+        run_tenant(grant, self.run_current(handler)).await?
+    }
+
+    pub(crate) async fn run_current<T>(
+        &self,
+        handler: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<T> {
+        let id = current_tenant()?;
+        let owner = self.verifier.snapshot_tenant(&id)?;
+        owner.require_current()?;
+        let mut run = Session {
+            pipeline: self,
+            id,
+            stack: Vec::new(),
+            closed: false,
+        };
+        let result = async {
+            run.emit(Event::Initializing)?;
+            let mut selected = Vec::new();
+            for step in &self.steps {
+                if !step.extension.selected(&run.id) {
+                    continue;
                 }
-                for step in &self.steps {
-                    if !selected.contains(&step.name) {
-                        continue;
-                    }
-                    if step.quarantined.load(Ordering::Acquire) {
-                        return Err(ScopeError::Unavailable.into());
-                    }
-                    run.emit(Event::Starting(step.name))?;
-                    owner.require_current()?;
-                    let activation = step.extension.prepare(&run.id)?;
-                    run.stack.push((step, activation));
-                    run.stack.last_mut().expect("just pushed").1.start().await?;
-                    owner.require_current()?;
-                    run.emit(Event::Started(step.name))?;
+                if step.dependencies.iter().any(|dep| !selected.contains(dep)) {
+                    return Err(ScopeError::Conflict.into());
                 }
-                run.emit(Event::Ready)?;
-                owner.require_current()?;
-                let value = handler.await?;
-                owner.require_current()?;
-                Ok::<_, laravel::Error>(value)
+                selected.push(step.name);
             }
-            .await;
-            run.close(result.is_err().then_some(Event::Failed))?;
+            for step in &self.steps {
+                if !selected.contains(&step.name) {
+                    continue;
+                }
+                if step.quarantined.load(Ordering::Acquire) {
+                    return Err(ScopeError::Unavailable.into());
+                }
+                run.emit(Event::Starting(step.name))?;
+                owner.require_current()?;
+                let activation = step.extension.prepare(&run.id)?;
+                run.stack.push((step, activation));
+                run.stack.last_mut().expect("just pushed").1.start().await?;
+                owner.require_current()?;
+                run.emit(Event::Started(step.name))?;
+            }
+            run.emit(Event::Ready)?;
             owner.require_current()?;
-            result
-        })
-        .await?
+            let value = handler.await?;
+            owner.require_current()?;
+            Ok::<_, laravel::Error>(value)
+        }
+        .await;
+        run.close(result.is_err().then_some(Event::Failed))?;
+        owner.require_current()?;
+        result
     }
 }
 

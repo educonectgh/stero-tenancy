@@ -267,7 +267,7 @@ impl SqliteRegistry {
     // The private lease operation is narrowly scoped to the already
     // authorized tenant/issuer. It does not issue or enter a central grant,
     // expose a general SQL handle or allow arbitrary registry mutations.
-    async fn tenant_transaction<T, F>(
+    pub(crate) async fn tenant_transaction<T, F>(
         &self,
         owner: &TenantSnapshot,
         operation: F,

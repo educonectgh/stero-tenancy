@@ -11,6 +11,8 @@ use laravel::{
 use serde_json::{Value, json};
 
 use super::*;
+#[path = "sqlite_workers.rs"]
+mod sqlite_workers;
 
 #[model(table = "restoration_probes")]
 struct RestorationProbe {

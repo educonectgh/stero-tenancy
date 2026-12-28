@@ -2,6 +2,8 @@
 
 mod driver;
 mod replay;
+mod sqlite;
+pub use sqlite::SqliteTransport;
 
 use std::{
     collections::HashMap,
@@ -107,6 +109,7 @@ pub enum JobScope {
 }
 
 /// Values available only after this delivery passes admission.
+#[derive(Clone)]
 pub struct JobInput {
     pub dispatch_id: String,
     pub ids: Vec<TenantId>,
@@ -118,7 +121,7 @@ type Handler = Arc<
 
 struct Operation {
     scope: JobScope,
-    run: Handler,
+    steps: Vec<Handler>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,6 +163,7 @@ pub struct IdQueue {
     connection: String,
     queue: String,
     operations: HashMap<String, Operation>,
+    bootstrap: Option<crate::lifecycle::Pipeline>,
 }
 
 impl IdQueue {
@@ -178,6 +182,7 @@ impl IdQueue {
             connection,
             queue,
             operations: HashMap::new(),
+            bootstrap: None,
         })
     }
 
@@ -198,9 +203,52 @@ impl IdQueue {
             name.to_owned(),
             Operation {
                 scope,
-                run: Arc::new(move |input| Box::pin(handler(input))),
+                steps: vec![Arc::new(move |input| Box::pin(handler(input)))],
             },
         );
+        Ok(())
+    }
+
+    /// Apply the same ordered bootstrap and reverse cleanup as HTTP on every
+    /// tenant attempt. Central jobs never run tenant bootstrappers.
+    pub fn bootstrap(&mut self, pipeline: crate::lifecycle::Pipeline) -> laravel::Result<()> {
+        if self.bootstrap.is_some() || !pipeline.belongs_to(self.authority.registry().verifier()) {
+            return Err(rejected());
+        }
+        self.bootstrap = Some(pipeline);
+        Ok(())
+    }
+
+    /// Append an ordered listener. Use a versioned operation name and change
+    /// it when changing the plan. Make effects idempotent by dispatch + step.
+    pub fn then<F, Fut>(&mut self, name: &str, handler: F) -> laravel::Result<()>
+    where
+        F: Fn(JobInput) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        let operation = self.operations.get_mut(name).ok_or_else(rejected)?;
+        if operation.scope != JobScope::Tenant || operation.steps.len() >= 32 {
+            return Err(rejected());
+        }
+        operation
+            .steps
+            .push(Arc::new(move |input| Box::pin(handler(input))));
+        Ok(())
+    }
+
+    async fn listeners(&self, operation: &Operation, input: JobInput) -> laravel::Result<()> {
+        if operation.steps.len() == 1 {
+            return (operation.steps[0])(input).await;
+        }
+        for (index, step) in operation.steps.iter().enumerate() {
+            let index = i64::try_from(index)?;
+            self.authority.dispatch_revision().await?;
+            if self.completed(&input.dispatch_id, index, false).await? {
+                continue;
+            }
+            step(input.clone()).await?;
+            self.completed(&input.dispatch_id, index, true).await?;
+        }
         Ok(())
     }
 
@@ -324,7 +372,7 @@ impl IdQueue {
         let outcome = match envelope.target {
             Target::Central => {
                 run_central(self.authority.grant_central()?, async {
-                    (operation.run)(input).await
+                    (operation.steps[0])(input).await
                 })
                 .await?
             }
@@ -340,7 +388,14 @@ impl IdQueue {
                 .await??;
                 // Preserve the distinction between a handler error and an
                 // admission/lease failure. Only the former is retryable.
-                run_durable_tenant(grant, async { Ok((operation.run)(input).await) }).await?
+                run_durable_tenant(grant, async {
+                    let work = self.listeners(operation, input);
+                    match &self.bootstrap {
+                        Some(pipeline) => pipeline.run_current(async { Ok(work.await) }).await,
+                        None => Ok(work.await),
+                    }
+                })
+                .await?
             }
         };
         if outcome.is_err() {

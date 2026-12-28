@@ -16,8 +16,43 @@ impl IdQueue {
                 expires INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('reserved', 'running', 'retryable', 'released'))
             )").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_queue_steps (
+                dispatch TEXT NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(dispatch,step)
+            )").statement().await?;
             Ok(())
         }).await
+    }
+
+    pub(super) async fn completed(
+        &self,
+        dispatch: &str,
+        index: i64,
+        record: bool,
+    ) -> laravel::Result<bool> {
+        let registry = self.authority.registry();
+        let owner = registry
+            .verifier()
+            .snapshot_tenant(&crate::current_tenant()?)?;
+        owner.require_current()?;
+        registry
+            .tenant_transaction(&owner, async |tx| {
+                if record {
+                    tx.query("INSERT INTO tenancy_queue_steps(dispatch,step) VALUES(?,?)")
+                        .bind(dispatch)
+                        .bind(index)
+                        .statement()
+                        .await?;
+                    return Ok(true);
+                }
+                Ok(tx
+                    .query("SELECT step FROM tenancy_queue_steps WHERE dispatch=? AND step=?")
+                    .bind(dispatch)
+                    .bind(index)
+                    .scalar::<i64>()
+                    .await?
+                    .is_some())
+            })
+            .await
     }
 
     async fn replay_transaction<T>(
