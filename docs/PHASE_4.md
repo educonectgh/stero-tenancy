@@ -1,6 +1,10 @@
 # Phase 4 resource isolation and workers
 
-[PR #36](https://github.com/educonectgh/rust-tenancy-lab/pull/36) is ready for owner review in the Linux lab. Use the [checks on the current revision](https://github.com/educonectgh/rust-tenancy-lab/pull/36/checks) for CI status. Owner sign-off and production use remain separate decisions.
+## Owner sign-off
+
+On 28 December 2026, the project owner signed off Phase 4 for the declared Linux lab on Laravel Rust 0.7.0 and authorized merging PR #36. The approval covers the 20 requirements below, including optional RES-21, under the documented integration boundaries. The scope is the guarded standalone SQLite queue, the memory, SQLite and Redis 7.4.2 stores, and the tested file, session, authentication and diagnostics adapters. Production deployment and migration require a separate owner decision.
+
+The reviewed implementation is commit `737fda11ed55e2893a83a88f39ca71c8ff580921`. All 21 Phase 4 jobs and all seven Package CI jobs passed on that revision. [Phase 4 CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52208724789) · [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52208724855) · [PR #36](https://github.com/educonectgh/rust-tenancy-lab/pull/36)
 
 ## Evidence by requirement
 
