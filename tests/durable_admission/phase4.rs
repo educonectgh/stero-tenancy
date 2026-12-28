@@ -740,6 +740,275 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     Ok(())
 }
 
+#[derive(Clone)]
+struct ApiUser(u64);
+
+impl laravel::auth::Authenticatable for ApiUser {
+    type Id = u64;
+    fn auth_id(&self) -> u64 {
+        self.0
+    }
+    fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+        None
+    }
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+struct TenantApiGuard {
+    tokens: Arc<Tokens>,
+}
+
+struct ApiMembership;
+impl Membership for ApiMembership {
+    async fn allows(&self, request: &Request, _: &TenantId, identity: &Identity) -> Result<bool> {
+        Ok(request.header("x-member") == Some("yes")
+            && matches!(identity, Identity::Local { user: 7 }))
+    }
+}
+
+impl laravel::auth::RequestGuard for TenantApiGuard {
+    type User = ApiUser;
+
+    async fn user(&self, request: &mut Request) -> Result<Option<ApiUser>> {
+        match self.tokens.authenticate(request, &ApiMembership).await? {
+            Some(Identity::Local { user }) => Ok(Some(ApiUser(user))),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[tokio::test]
+async fn feat_14_native_request_guard_checks_scope_membership_and_revocation() -> Result {
+    use laravel::auth::Authenticate;
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let store = shared(&fixture).await?;
+    let (tokens, other_issuer, other_audience, other_guard) =
+        run_central(node.issuer.grant_central()?, async {
+            let make =
+                |issuer, audience, guard| Tokens::new(store.clone(), issuer, audience, guard, TTL);
+            Ok::<_, laravel::Error>((
+                Arc::new(make("school", "records", "api")?),
+                make("other", "records", "api")?,
+                make("school", "other", "api")?,
+                make("school", "records", "other")?,
+            ))
+        })
+        .await??;
+    let issue = async |id| {
+        run_durable_tenant(
+            node.grant(id).await,
+            tokens.issue(Identity::Local { user: 7 }),
+        )
+        .await
+    };
+    let first = issue(a).await?;
+    let second = issue(b).await?;
+    let make_request = || {
+        let mut request = request();
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {first}").parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-member", "yes".parse().unwrap());
+        request
+    };
+    run_durable_tenant(node.grant(a).await, async {
+        for wrong in [&other_issuer, &other_audience, &other_guard] {
+            assert!(
+                wrong
+                    .authenticate(&make_request(), &ApiMembership)
+                    .await?
+                    .is_none()
+            );
+        }
+        let mut duplicate = make_request();
+        duplicate
+            .headers_mut()
+            .append("authorization", format!("Bearer {first}").parse().unwrap());
+        assert!(
+            tokens
+                .authenticate(&duplicate, &ApiMembership)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    })
+    .await?;
+    let injected = tokens.clone();
+    let admission = ResolveDurableTenant::new(
+        node.authority(),
+        RotatePolicy {
+            node: Arc::new(fixture.second),
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(TenantApiGuard { tokens: injected });
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .group(|router| {
+                        router
+                            .get("/api", |request: Request| async move {
+                                let user = request.user::<ApiUser>().await?.unwrap();
+                                Ok::<_, laravel::Error>(format!(
+                                    "{}:{}",
+                                    current_tenant()?.as_str(),
+                                    user.0
+                                ))
+                            })
+                            .middleware(Authenticate::via::<TenantApiGuard>());
+                    });
+            });
+        })
+        .create();
+    let send = async |id: &TenantId, token: &str, member: &str| {
+        app.get(format!("/schools/{}/api", id.as_str()))
+            .header("x-fixture-policy", "allow")
+            .header("accept", "application/json")
+            .header("x-member", member)
+            .header("authorization", format!("Bearer {token}"))
+            .await
+    };
+    send(a, &first, "yes")
+        .await
+        .assert_ok()
+        .assert_see("school-a:7");
+    send(b, &second, "yes")
+        .await
+        .assert_ok()
+        .assert_see("school-b:7");
+    send(b, &first, "yes").await.assert_status(401);
+    send(a, &first, "no").await.assert_status(401);
+    assert!(!run_durable_tenant(node.grant(b).await, tokens.revoke(&first)).await?);
+    assert!(run_durable_tenant(node.grant(a).await, tokens.revoke(&first)).await?);
+    send(a, &first, "yes")
+        .await
+        .assert_status(401)
+        .assert_dont_see(&first);
+    send(b, &second, "yes").await.assert_ok();
+    node.rotate(b).await;
+    send(b, &second, "yes").await.assert_status(401);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn feat_15_roles_and_media_acl_isolate_overlapping_ids_and_observe_changes() -> Result {
+    let fixture = Fixture::new().await;
+    let file = fixture.directory.path().join("permissions.sqlite");
+    std::fs::File::create_new(&file)?;
+    let root = tempfile::tempdir()?;
+    let roles: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        [("reader".into(), ["read".into()].into())].into();
+    let setup = async |node: &Node| -> Result<_> {
+        let store = sqlite(node, &file, None).await?;
+        run_central(node.issuer.grant_central()?, async {
+            let permissions = Arc::new(Permissions::new(store, "documents", roles.clone())?);
+            let disk = Arc::new(Disk::new(
+                node.registry.clone(),
+                root.path(),
+                "documents",
+                "private",
+            )?);
+            let media = Media::new(permissions.clone(), disk.clone())?;
+            Ok((permissions, disk, media))
+        })
+        .await?
+    };
+    let first = &fixture.first;
+    let second = &fixture.second;
+    let [a, b] = &fixture.ids;
+    let (permissions, disk, media) = setup(first).await?;
+    let (peer_permissions, _, peer_media) = setup(second).await?;
+    assert!(
+        permissions
+            .assign(&Identity::Local { user: 7 }, &["reader"])
+            .await
+            .is_err()
+    );
+    let user = Identity::Local { user: 7 };
+    let shared = Identity::Shared {
+        issuer: "school".into(),
+        user: 7,
+    };
+    for (id, marker) in [(a, b"A"), (b, b"B")] {
+        run_durable_tenant(first.grant(id).await, async {
+            disk.put("same.txt", marker.as_slice()).await?;
+            let mut output = Vec::new();
+            assert!(media.stream(&user, "same.txt", &mut output).await.is_err());
+            assert!(output.is_empty());
+            permissions.assign(&user, &["reader"]).await?;
+            media.set_acl("same.txt", Some("read")).await?;
+            assert!(
+                media
+                    .stream(&shared, "same.txt", &mut output)
+                    .await
+                    .is_err()
+            );
+            assert!(output.is_empty());
+            assert_eq!(media.stream(&user, "same.txt", &mut output).await?, 1);
+            assert_eq!(&output, marker);
+            Ok(())
+        })
+        .await?;
+    }
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(peer_permissions.allows(&user, "read").await?);
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(first.grant(a).await, permissions.assign(&user, &[])).await?;
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(!peer_permissions.allows(&user, "read").await?);
+        let mut output = Vec::new();
+        assert!(
+            peer_media
+                .stream(&user, "same.txt", &mut output)
+                .await
+                .is_err()
+        );
+        assert!(output.is_empty());
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(first.grant(a).await, async {
+        permissions.assign(&user, &["reader"]).await?;
+        media.set_acl("same.txt", None).await
+    })
+    .await?;
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(peer_permissions.allows(&user, "read").await?);
+        let mut output = Vec::new();
+        assert!(
+            peer_media
+                .stream(&user, "same.txt", &mut output)
+                .await
+                .is_err()
+        );
+        assert!(output.is_empty());
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(second.grant(b).await, async {
+        let mut output = Vec::new();
+        assert!(peer_permissions.allows(&user, "read").await?);
+        peer_media.stream(&user, "same.txt", &mut output).await?;
+        assert_eq!(output, b"B");
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn res_05_storage_root_streams_and_traversal() -> Result {

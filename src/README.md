@@ -26,6 +26,18 @@ Under the matching central grant, create a `resources::monitoring::Monitor` and 
 
 The monitor keeps the latest 128 events per observed tenant and for central jobs in process memory. Tenant rotation hides the prior revision. Traces contain timestamps, elapsed time and a coarse outcome. Job events contain a native job ID, attempt number and handler state. The monitor never stores paths, query strings, headers, bodies, operation names, model IDs, payloads or error text. An interrupted handler can leave a started event. Handler completion describes the attempt before broker acknowledgement. This feed covers completed admitted HTTP responses and admitted handler attempts on configured adapters. It has no durable or cross-process aggregation and does not expose Laravel's raw logs or failed-job store.
 
+## Tenant auth and API tokens
+
+Use Laravel's native login, identity verification and account handlers with an application-owned tenant-aware user provider. Issue a tenant session through `Sessions` after authentication and mount its guard after durable admission. Fortify and Jetstream account screens and team workflows are application features.
+
+For an API, create `Tokens` under the matching central grant and pin the issuer, audience, guard and absolute lifetime. Issue tokens only after authentication and explicit issuance policy. Implement Laravel's `RequestGuard` by calling `Tokens::authenticate` with a live membership policy and mapping the verified identity to the application's user type. Register the guard as a container service and mount `Authenticate::via` downstream of durable tenant admission. Keep bearer routes free of permissive fallback guards. Use TLS and avoid logging or caching bearer credentials. The store retains digests, identity and expiry. Use the same durable store configuration across nodes, and revoke with `Tokens::revoke` from the issuing tenant. This covers first-party personal tokens and browser sessions. OAuth delegation, refresh tokens and Passport protocol endpoints remain outside the verified scope. [Runnable guard example](../tests/durable_admission/phase4.rs)
+
+## Tenant permissions and private media
+
+Construct `Permissions` with an immutable role-to-permission manifest shared by all nodes. Pass identities from the authenticated request. Authorize calls to `assign` and `Media::set_acl` separately as administrative actions, and keep raw disk access in trusted code. Use a dedicated private disk for each ACL policy. Make object names stable and remove an existing ACL before reusing its name for different content. Applications must coordinate object writes and ACL changes because they are separate operations.
+
+`Permissions::allows` and `Media::stream` consult live, revision-scoped grants. Mutable grants are uncached, so subsequent reads observe committed changes across nodes sharing the store. The media reader checks the disk-specific object ACL and role assignments together before opening the guarded tenant file. A missing ACL denies the read. Revocation affects subsequent decisions. An admitted stream may finish.
+
 ## Phase 5C review boundaries
 
 Register `Delivery::subscription_channels` as a Laravel POST handler behind durable admission and authentication. Bind the owner revision, topic and named Reverb connection at registration. The application must independently verify membership and protect the route against CSRF. Register new handlers when a revision changes.

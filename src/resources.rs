@@ -15,6 +15,10 @@ use std::{
 mod cache;
 mod delivery;
 pub use delivery::Delivery;
+mod access;
+#[cfg(unix)]
+pub use access::Media;
+pub use access::Permissions;
 #[cfg(unix)]
 mod disk;
 pub mod monitoring;
@@ -22,9 +26,11 @@ pub mod monitoring;
 pub use disk::{AssetPolicy, Disk};
 mod session;
 mod store;
+mod tokens;
 pub use cache::{Cache, Lock, Resolver};
 pub use session::{Identity, Membership, SessionControl, SessionGuard, Sessions};
 pub use store::Store;
+pub use tokens::Tokens;
 fn denied() -> laravel::Error {
     ScopeError::Conflict.into()
 }
