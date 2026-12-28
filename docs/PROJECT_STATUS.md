@@ -83,13 +83,17 @@ FEAT-18 passed on Linux with Podman, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQ
 
 FEAT-19 exposes the existing issuer-bound central and tenant helpers as public Rust APIs. Foundation tests cover successful operations, explicit missing, conflicting and stale scope errors, and rejection when pending work is polled under a different scope. The locked driver-free foundation and default foundation and authority suites passed. [Helper setup](../src/README.md#rust-scope-helpers) · [Tests](../tests/foundation.rs)
 
+## Application integration documentation
+
+FEAT-20 documents the application's responsibilities for shared auth, billing, custom domains and HTTPS, including ownership verification, scoped authorization and failure recovery. The guide distinguishes tested package boundaries from provider workflows that require application verification. This is documentation evidence. [Application integration guide](APPLICATION_INTEGRATIONS.md)
+
 ## Remaining full-parity work
 
 - **Lifecycle and fleet coverage (TEN-11–15, DB-28–30, OPS-13–14).** Additional provisioning strategies for the Phase 5A lifecycle require their own evidence. Server maintenance acceptance covers the documented dedicated database configurations. Schema replay for broader catalog objects and shared server layouts remains open. [Phase 5A](PHASE_5A.md) · [Phase 5B](PHASE_5B.md)
 - **Queue composition and scheduling (OPS-07–08).** Guarded batches and registered checkpointed steps are the accepted lab equivalent. Native batch and chain integration remains outside the verified scope. Durable scheduling and workflow resume are deferred optional work. [Queue boundaries](PHASE_5B.md#owner-sign-off)
 - **Assets, URLs and live delivery (RES-07/13/14/16/17/20).** Arbitrary storage origins, shared-host path signing, additional Vite modes, live provider acceptance and WebSocket delivery still need evidence. Ambiguous sends require reconciliation before retry. [Integration boundaries](PHASE_5C.md#owner-sign-off)
 - **Synchronization (FEAT-05–07).** Evidence covers versioned pivots and tombstones. Application business-record cleanup and custom fields remain listener responsibilities and need integration evidence if included in a parity claim. [Sync boundaries](PHASE_5C.md#recovery-and-security)
-- **Phase 6.** The interactive tenant shell (OPS-12) and FEAT-13–19 await review. Two other required rows remain open: blocked SQL Server (DB-11) and application integration documentation (FEAT-20). DB-23 hybrid tenancy is optional. The Phase 6 gate also requires cross-phase isolation and recovery regression evidence, a support matrix, benchmarks, and independent review. Production migration, release and publication still require separate owner approval. [Acceptance catalog and phase gates](../SPEC.md#6-incremental-delivery-and-phase-gates)
+- **Phase 6.** The interactive tenant shell (OPS-12) and FEAT-13–20 await review. SQL Server (DB-11) remains the open mandatory implementation row and blocks full v4 parity. DB-23 hybrid tenancy is optional. The Phase 6 gate also requires cross-phase isolation and recovery regression evidence, a support matrix, benchmarks, and independent review. Production migration, release and publication still require separate owner approval. [Acceptance catalog and phase gates](../SPEC.md#6-incremental-delivery-and-phase-gates)
 
 ## Completed or observed
 

@@ -6,6 +6,7 @@ This directory is the technical source of truth for the evolving package design.
 
 - [Project status and incremental roadmap](PROJECT_STATUS.md) — current phase, observed progress and the next feature.
 - [Source responsibilities](../src/README.md) — initial design boundaries and first milestones.
+- [Application integration guide](APPLICATION_INTEGRATIONS.md) — shared auth, billing, custom domains, HTTPS and failure recovery.
 - [Research](research/README.md) — pinned framework and Stancl sources, parity inventory and limitations.
 - [Architecture decisions](adr/README.md) — significant approved or proposed choices.
 
