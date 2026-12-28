@@ -68,7 +68,7 @@ async fn res_06_native_route_checks_request_and_admission() -> laravel::Result<(
         .create();
     let path = url.strip_prefix("https://a.test").unwrap();
     let get = async |host: &str, path: &str| {
-        app.get(path.to_owned())
+        app.get(path)
             .header("host", host)
             .header("x-fixture-policy", "allow")
             .await
@@ -88,13 +88,13 @@ async fn res_06_native_route_checks_request_and_admission() -> laravel::Result<(
     get("a.test", &path.replace("logo.png", "private"))
         .await
         .assert_status(404);
-    app.get(path.to_owned())
+    app.get(path)
         .header("host", "a.test")
         .await
         .assert_status(404);
     // Laravel removes untrusted forwarded headers before route handling.
     // A request on B cannot claim A's ticket by supplying A as a proxy host.
-    app.get(path.to_owned())
+    app.get(path)
         .header("host", "b.test")
         .header("x-forwarded-host", "a.test")
         .header("x-fixture-policy", "allow")
