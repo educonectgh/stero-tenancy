@@ -281,13 +281,46 @@ async fn ops_07_mixed_batch_scope_and_uniqueness() -> laravel::Result<()> {
                     .await
                     .is_err()
             );
-            let result = queue
-                .dispatch_batch(&members, ttl, |jobs| jobs.len() == 4)
-                .await?;
-            assert_eq!(result.len(), 4);
-            for sent in result {
-                sent?;
-            }
+            let dispatch = async || {
+                let result = queue
+                    .dispatch_batch(&members, ttl, |jobs| jobs.len() == 4)
+                    .await?;
+                assert_eq!(result.len(), 4);
+                for sent in result {
+                    sent?;
+                }
+                Ok::<_, laravel::Error>(())
+            };
+            let broker_db = fixture_connection(&broker)?;
+            let count = async || {
+                broker_db
+                    .query("SELECT COUNT(*) FROM tenancy_transport")
+                    .scalar::<i64>()
+                    .await
+            };
+            let rollback: laravel::Result<()> = db::transaction(async |_| {
+                dispatch().await?;
+                assert_eq!(count().await?, Some(0));
+                Err(io::Error::other("synthetic batch rollback").into())
+            })
+            .await;
+            assert_eq!(
+                rollback
+                    .unwrap_err()
+                    .downcast_ref::<io::Error>()
+                    .unwrap()
+                    .to_string(),
+                "synthetic batch rollback"
+            );
+            assert_eq!(count().await?, Some(0));
+            db::transaction(async |_| {
+                dispatch().await?;
+                assert_eq!(count().await?, Some(0));
+                Ok(())
+            })
+            .await?;
+            assert_eq!(count().await?, Some(4));
+            broker_db.close().await;
             Ok(())
         })
         .await?

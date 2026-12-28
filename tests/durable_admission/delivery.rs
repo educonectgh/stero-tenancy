@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
+async fn feat_05_feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
     use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
     let f = Fixture::new().await;
     for (_, _, path) in &f.mappings {
@@ -81,10 +81,17 @@ async fn feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
     .await??
     .unwrap();
     assert!(!apply(&f.ids[0], key, &retry).await?);
-    for (expected, change) in [
-        (2, Change::Delete),
-        (3, Change::Restore),
-        (4, Change::Detach(row.revision())),
+    let unrelated = fixture_connection(&f.mappings[1].2)?;
+    unrelated
+        .query("INSERT INTO school_members VALUES (9,'member:8',1,'unrelated')")
+        .statement()
+        .await?;
+    let replica = fixture_connection(&f.mappings[0].2)?;
+    for (expected, change, state) in [
+        (2, Change::Delete, "deleted"),
+        (3, Change::Restore, "active"),
+        (4, Change::Delete, "deleted"),
+        (5, Change::ForceDelete, "purged"),
     ] {
         let event = run_central(f.first.issuer.grant_central()?, async {
             r.acknowledge_sync(key, row.revision(), expected).await?;
@@ -104,10 +111,34 @@ async fn feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
         .await??
         .unwrap();
         assert!(apply(&f.ids[0], key, &event).await?);
+        assert!(!apply(&f.ids[0], key, &event).await?);
         assert!(apply(&f.ids[0], key, &first).await.is_err());
+        let body = replica
+            .query("SELECT body FROM school_members WHERE id=9 AND version=?")
+            .bind(expected + 1)
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        let (stored_state, fields): (String, serde_json::Value) = serde_json::from_str(&body)?;
+        assert_eq!(stored_state, state);
+        if state == "purged" {
+            assert_eq!(fields, serde_json::json!({}));
+        } else {
+            assert_eq!(fields["name"], "first");
+        }
+        assert_eq!(
+            unrelated
+                .query("SELECT body FROM school_members WHERE id=9 AND version=1")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("unrelated")
+        );
     }
+    replica.close().await;
+    unrelated.close().await;
     run_central(f.first.issuer.grant_central()?, async {
-        r.acknowledge_sync(key, row.revision(), 5).await?;
+        r.acknowledge_sync(key, row.revision(), 6).await?;
         assert!(
             r.reconcile_sync(key, row.revision(), |_, _| true)
                 .await?
