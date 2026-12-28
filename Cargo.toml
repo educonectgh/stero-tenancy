@@ -32,6 +32,10 @@ tempfile = "3.27"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tower = { version = "=0.5.3", features = ["util"] }
 
+[[example]]
+name = "deployment_lab"
+required-features = ["postgres", "redis"]
+
 [[test]]
 name = "database_isolation"
 required-features = ["sqlite"]
