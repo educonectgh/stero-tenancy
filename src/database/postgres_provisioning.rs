@@ -195,6 +195,8 @@ impl PostgresProvisioner {
         attempt.finish(result)
     }
 
+    super::maintenance::server_schema::schema_api!(true);
+
     /// Apply maintenance using a durable, replay-safe operation receipt.
     pub async fn maintain_recorded(
         &self,
@@ -274,7 +276,7 @@ impl PostgresProvisioner {
     ) -> laravel::Result<Vec<(TenantId, crate::durable::execution::Outcome<Report>)>> {
         request
             .execute(&self.registry, confirm, async |rev, plan| {
-                self.maintain_admitted(rev, plan).await
+                self.maintain_observed(rev, plan).await
             })
             .await
     }
@@ -284,6 +286,14 @@ impl PostgresProvisioner {
         expected: &RegistryRevision,
         plan: &Plan<'_>,
     ) -> laravel::Result<Report> {
+        self.maintain_observed(expected, plan).await?
+    }
+
+    async fn maintain_observed(
+        &self,
+        expected: &RegistryRevision,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<laravel::Result<Report>> {
         let target = self
             .targets
             .get(expected.tenant_id())
@@ -295,8 +305,10 @@ impl PostgresProvisioner {
         ))?;
         let result = async {
             Self::verify_marker(&control, target).await?;
-            plan.execute(&self.registry, expected.tenant_id(), &connection)
-                .await
+            super::maintenance::observed_transaction(&self.registry, &connection, async |tx| {
+                plan.server_report(tx, expected.tenant_id()).await
+            })
+            .await
         }
         .await;
         control.close().await;
