@@ -137,6 +137,7 @@ struct History {
 const LEDGER: &str = "tenancy_lab_maintenance";
 
 pub mod parallel;
+mod snapshot;
 
 impl TenantDatabases {
     /// Use a fresh maintenance process with all durable workers stopped.
@@ -403,12 +404,16 @@ impl<'a> Plan<'a> {
         owner: &[u8],
     ) -> laravel::Result<CentralReport> {
         let exists = tx.schema().has_table(LEDGER).await?;
-        let history = if exists {
+        let mut history = if exists {
             tx.query("SELECT owner, kind, name, position FROM tenancy_lab_maintenance ORDER BY kind, position")
                 .select_as::<History>().await?
         } else {
             Vec::new()
         };
+        let compact = history.iter().any(|row| row.kind == 2);
+        if compact {
+            snapshot::expand(&mut history, owner, self.migrations)?;
+        }
         let changes = plan(
             owner,
             &history,
@@ -428,6 +433,9 @@ impl<'a> Plan<'a> {
                         table.unique(["kind", "position"]);
                     })
                     .await?;
+            }
+            if compact {
+                snapshot::restore_rows(tx, &history).await?;
             }
             apply(tx, owner, self.migrations, self.seeders, &changes).await?;
         }

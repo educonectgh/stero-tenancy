@@ -86,6 +86,19 @@ async fn worker(
         }
     })?;
     let timeouts = calls.clone();
+    queue.register("reject.v1", JobScope::Tenant, |_| async {
+        Err(io::Error::other("synthetic failure").into())
+    })?;
+    let exhausted = calls.clone();
+    queue.on_exhausted("reject.v1", move |input| {
+        let calls = exhausted.clone();
+        async move {
+            let id = current_tenant()?;
+            assert_eq!(input.ids, std::slice::from_ref(&id));
+            calls.activated.lock().unwrap().push(id);
+            Ok(())
+        }
+    })?;
     queue.register("timeout", JobScope::Tenant, move |_| {
         let timeouts = timeouts.clone();
         async move {
@@ -125,6 +138,44 @@ async fn worker(
         })
         .create();
     Ok((app, queue))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ops_07_final_callback_only_after_retry() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let calls = Arc::new(Calls::default());
+    let db = fixture.directory.path().join("failed.sqlite");
+    let file = fixture.directory.path().join("broker.sqlite");
+    std::fs::File::create_new(&file)?;
+    let (app, queue) = worker(&fixture.first, &db, &file, calls.clone()).await?;
+    initialize_queue(&app).await?;
+    let ttl = Duration::from_secs(300);
+    app.scope(async || -> laravel::Result<()> {
+        for id in &fixture.ids {
+            run_durable_tenant(fixture.first.grant(id).await, async {
+                assert!(queue.dispatch_tenant("report", &[], ttl).await.is_err());
+                queue
+                    .dispatch_tenant("reject.v1", std::slice::from_ref(id), ttl)
+                    .await?;
+                Ok(())
+            })
+            .await?;
+        }
+        run_central(
+            fixture.first.issuer.grant_central()?,
+            queue.dispatch_central("report", &[], ttl),
+        )
+        .await??;
+        Ok(())
+    })
+    .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(calls.central.load(Ordering::SeqCst), 1);
+    let seen = calls.activated.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(fixture.ids.iter().all(|id| seen.contains(id)));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

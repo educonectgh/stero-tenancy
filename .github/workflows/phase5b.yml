@@ -8,11 +8,42 @@ env:
   RUSTUP_TOOLCHAIN: '1.100.1'
   CARGO_PROFILE_DEV_DEBUG: '0'
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          mkdir suites
+          cargo test --locked --test durable_admission --test phase5a --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          for suite in durable_admission phase5a; do
+            exe=$(jq -er --arg suite "$suite" 'select(.target.name == $suite and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+            cp "$exe" "suites/$suite"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: phase5b-tests
+          path: suites/
+          if-no-files-found: error
+          retention-days: 1
   requirement:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
+          - id: OPS-08 (optional)
+            filter: ops_08_
+          - id: DB-29
+            filter: db_29_
+          - id: OPS-07
+            filter: ops_07_
+          - id: OPS-13
+            filter: ops_13_
+            suite: phase5a
           - id: DB-30
             filter: db_30_
             suite: phase5a
@@ -30,12 +61,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          name: phase5b-tests
+          path: suites
       - shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked --test '${{ matrix.suite || 'durable_admission' }}' '${{ matrix.filter }}' | tee "$RUNNER_TEMP/results"
+          suite='${{ matrix.suite || 'durable_admission' }}'
+          chmod +x "suites/$suite"
+          "suites/$suite" '${{ matrix.filter }}' | tee "$RUNNER_TEMP/results"
           grep -Eq '^test result: ok[.] [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/results"

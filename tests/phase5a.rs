@@ -168,6 +168,61 @@ macro_rules! central_test {
     }
 }
 
+central_test!(ops_13_native_maintenance_links_refill, f, {
+    use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
+            matches!(name, "list" | "refill") || id.is_some_and(|id| id.as_str() == "a")
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<u8>> + Send>> {
+            panic!("administrative actions must not fall through")
+        }
+    }
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let service = FleetConsole::new(f.authority(), Arc::new(Admin)).with_pool(f.pool.clone());
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(service);
+        })
+        .with_commands(|commands, _| {
+            commands.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet down --tenant b")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet down --all")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet down --tenant a")
+        .await
+        .assert_successful()
+        .assert_output_contains("a down");
+    assert!(f.registry.in_maintenance(a.tenant_id()).await?);
+    assert!(!f.registry.in_maintenance(b.tenant_id()).await?);
+    app.command("tenancy:fleet up --tenant a")
+        .await
+        .assert_successful();
+    assert!(!f.registry.in_maintenance(a.tenant_id()).await?);
+    app.command("tenancy:fleet link --tenant a")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet refill --central")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet list --all --status pending")
+        .await
+        .assert_successful()
+        .assert_output_contains(" pending");
+});
+
 central_test!(db_30_preserve_and_confirm, f, {
     use rust_tenancy_lab::database::maintenance::Migration;
     let a = f.register("a").await?;

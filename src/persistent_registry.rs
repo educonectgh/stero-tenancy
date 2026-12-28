@@ -721,7 +721,12 @@ pub(crate) fn private_connection(path: &Path) -> laravel::Result<Connection> {
     }
     let options = SqliteOptions::new().filename(path).create_if_missing(false);
     let mut config = Database::default();
-    config.add_connection("tenancy_registry", ConnectionConfig::sqlite(options));
+    // Queue this handle's transactions before SQLite's single writer lock.
+    // Independent registry handles still coordinate through the database.
+    config.add_connection(
+        "tenancy_registry",
+        ConnectionConfig::sqlite(options).max_connections(1),
+    );
     DatabaseManager::new(&config, ".").connection("tenancy_registry")
 }
 

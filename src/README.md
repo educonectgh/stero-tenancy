@@ -1,5 +1,15 @@
 # Package source
 
+## Phase 5B review boundaries
+
+Use the offline SQLite dump only for an unseeded, fully migrated schema. Treat dump contents as sensitive schema metadata. Loading replays trusted migrations and compares SQLite version, manifest and definitions inside the transaction. Compaction requires every active registry identity to be in the catalog and match the dump. Freeze lifecycle and schema changes throughout. Recheck each ledger after an interruption. Older package versions cannot read compact checkpoints.
+
+Register `IdQueue::on_exhausted` with a versioned operation for the second handler failure. It runs under the admitted scope. Make the callback idempotent. Optional `workflow` retains up to 1024 revision-bound targets, runs one at a time and skips completed steps on resume. Use a durable job system for restart recovery.
+
+Register `durable::console::FleetCommand` and inject `FleetConsole` only in a trusted operator application. `tenancy:fleet list --all --status active` reads the registry. Attach one authorized pool with `with_pool` for pending listings and refill. `down`, `up` and `link` require one explicit text tenant ID. Supply an `Operator` that rejects unknown commands and validates every argument after `--` against the authenticated operator’s permissions. The adapter reports exit codes only. It has no interactive mode. `execute_selected` validates the entire selection before entering each scope in canonical byte order. Cancellation is observed between operations. Abrupt cancellation can require lease reconciliation.
+
+For offline SQLite use `preview_fleet` with explicit active IDs, review every report, then `confirm` with a limit of 1–32 and an application authorization decision per report. Stop applies between waves. After interruption check the actual ledgers before previewing failed and skipped targets again. Independent commits can survive a central failure. `preview_central_fresh` preserves tenant files. Additional cleanup requires `include_retired`, exact retired revisions and separate confirmation. Check `unresolved` and inspect physical state before retrying.
+
 The opt-in [fleet module](persistent_registry/fleet.rs) provides pending allocation, activation, maintenance and the lifecycle journal. Read the [Phase 5A operating constraints](../docs/PHASE_5A.md) before enabling the scheduler or performing cleanup.
 
 The foundation exposes a validated, typed local `TenantId`, an explicit central registry contract, privileged authorization issuer and future-local execution grants.

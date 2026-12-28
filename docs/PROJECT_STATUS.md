@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 5B draft.** The initial [six checks](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908230) exercised CTX-05, OPS-10/11/14 and DB-28/30 at f487f21 on Linux/SQLite. The Phase 4 Redis case passed after a SQLite lock failure and rerun. OPS-13 has partial coverage for maintenance, links and refill only. All ten Phase 5B filters ran locally with Rust 1.100.1 after the SQLite registry pool was limited to one connection per handle. DB-29 covers trusted SQLite schema replay and reversible ledger compaction. OPS-07 adds a scoped failure callback. Optional OPS-08 keeps retry progress in process. Server and pending migration orchestration, CLI migration wiring, complete queue composition, RLS commands and the purge dependency on PR #39 remain open.
+
 **Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.
 
 **Phase 4 signed off on 28 December 2026 for the Linux resource and worker lab.** The [owner decision and exact-commit CI evidence](PHASE_4.md#owner-sign-off) cover all 20 rows on Laravel Rust 0.7.0.

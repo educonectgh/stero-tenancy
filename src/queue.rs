@@ -120,6 +120,7 @@ type Handler = Arc<
 >;
 
 struct Operation {
+    failed: Option<Handler>,
     scope: JobScope,
     steps: Vec<Handler>,
 }
@@ -213,6 +214,7 @@ impl IdQueue {
         self.operations.insert(
             name.to_owned(),
             Operation {
+                failed: None,
                 scope,
                 steps: vec![Arc::new(move |input| Box::pin(handler(input)))],
             },
@@ -245,6 +247,53 @@ impl IdQueue {
             .steps
             .push(Arc::new(move |input| Box::pin(handler(input))));
         Ok(())
+    }
+
+    /// Application failure on the final configured attempt only. Admission,
+    /// quarantine and transport errors must never execute tenant callbacks.
+    pub fn on_exhausted<F, Fut>(&mut self, name: &str, handler: F) -> laravel::Result<()>
+    where
+        F: Fn(JobInput) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        let op = self.operations.get_mut(name).ok_or_else(rejected)?;
+        if op.failed.is_some() {
+            return Err(rejected());
+        }
+        op.failed = Some(Arc::new(move |input| Box::pin(handler(input))));
+        Ok(())
+    }
+
+    async fn attempt_steps(
+        &self,
+        operation: &Operation,
+        input: JobInput,
+        attempt: u32,
+    ) -> Result<(), ListenerError> {
+        let result = self.listeners(operation, input.clone()).await;
+        if attempt == 2
+            && matches!(result, Err(ListenerError::Handler))
+            && let Some(failed) = &operation.failed
+        {
+            match operation.scope {
+                JobScope::Central => self
+                    .authority
+                    .registry()
+                    .verifier()
+                    .require_central()
+                    .map_err(|e| ListenerError::Registry(e.into()))?,
+                JobScope::Tenant => {
+                    self.authority
+                        .dispatch_revision()
+                        .await
+                        .map_err(ListenerError::Registry)?;
+                }
+            }
+            failed(input)
+                .await
+                .map_err(|_| ListenerError::Registry(rejected()))?;
+        }
+        result
     }
 
     async fn listeners(&self, operation: &Operation, input: JobInput) -> Result<(), ListenerError> {
@@ -405,7 +454,7 @@ impl IdQueue {
         let outcome = match envelope.target {
             Target::Central => {
                 run_central(self.authority.grant_central()?, async {
-                    self.listeners(operation, input).await
+                    self.attempt_steps(operation, input, attempt).await
                 })
                 .await?
             }
@@ -422,7 +471,7 @@ impl IdQueue {
                 // Preserve the distinction between a handler error and an
                 // admission/lease failure. Only the former is retryable.
                 run_durable_tenant(grant, async {
-                    let work = self.listeners(operation, input);
+                    let work = self.attempt_steps(operation, input, attempt);
                     match &self.bootstrap {
                         Some(pipeline) => pipeline.run_current(work).await,
                         None => Ok(work.await),

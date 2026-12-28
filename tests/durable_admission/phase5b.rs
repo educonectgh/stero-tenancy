@@ -1,6 +1,144 @@
 use super::*;
 
 #[tokio::test]
+async fn ops_08_optional_workflow_retry_and_stale_resume() -> laravel::Result<()> {
+    let f = Fixture::new().await;
+    let issuer = f.first.authority();
+    run_central(f.first.issuer.grant_central()?, async {
+        let mut workflow = issuer.workflow(f.ids.to_vec(), |_| true).await?;
+        assert!(
+            workflow
+                .resume(
+                    &issuer,
+                    |_| true,
+                    |id| async move {
+                        assert_eq!(id, current_tenant()?);
+                        if id.as_str() == "school-b" {
+                            return Err(ScopeError::Conflict.into());
+                        }
+                        Ok(())
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            workflow
+                .resume(
+                    &issuer,
+                    |_| true,
+                    |id| async move {
+                        assert_eq!(id.as_str(), "school-b");
+                        Ok(())
+                    }
+                )
+                .await?,
+            1
+        );
+        assert_eq!(
+            workflow
+                .resume(&issuer, |_| true, |_| async { Ok(()) })
+                .await?,
+            0
+        );
+        let mut stale = issuer.workflow(f.ids.to_vec(), |_| true).await?;
+        let row = f.first.registry.get(&f.ids[0]).await?.unwrap();
+        f.first.registry.rotate(row.revision()).await?;
+        assert!(
+            stale
+                .resume(&issuer, |_| true, |_| async { Ok(()) })
+                .await
+                .is_err()
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
+    use rust_tenancy_lab::database::maintenance::{Migration, Operation::*};
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    for (_, _, path) in &fixture.mappings {
+        let conn = fixture_connection(path)?;
+        conn.query("DROP TABLE children").statement().await?;
+        conn.query("DROP TABLE records").statement().await?;
+        conn.close().await;
+    }
+    let catalog = node.catalog(&fixture.mappings).await;
+    let steps = [Migration {
+        name: "extra",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE extra(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE extra").statement().await?;
+                Ok(())
+            })
+        },
+    }];
+    run_central(node.issuer.grant_central()?, async {
+        let [a, b] = &fixture.ids;
+        catalog
+            .preview_fleet(std::slice::from_ref(a), &steps, Migrate)
+            .await?
+            .confirm(1, Stop, |_, _| true)
+            .await?;
+        let bytes = catalog.dump_sqlite(a, &steps).await?;
+        assert!(
+            catalog
+                .compact_sqlite(&steps, &bytes, |_| true)
+                .await
+                .is_err()
+        );
+        let data = std::str::from_utf8(&bytes)?;
+        for bad in [
+            data.replace("sqlite-", "mysql-"),
+            data.replace("INTEGER", "TEXT"),
+            "bad".into(),
+        ] {
+            assert!(
+                catalog
+                    .load_sqlite(b, &steps, bad.as_bytes())
+                    .await
+                    .is_err()
+            );
+        }
+        catalog.load_sqlite(b, &steps, &bytes).await?;
+        assert!(catalog.load_sqlite(b, &steps, &bytes).await.is_err());
+        assert!(
+            catalog
+                .compact_sqlite(&steps, &bytes, |_| false)
+                .await
+                .is_err()
+        );
+        catalog
+            .compact_sqlite(&steps, &bytes, |ids| ids == fixture.ids)
+            .await?;
+        assert_eq!(catalog.dump_sqlite(b, &steps).await?, bytes);
+        let reports = catalog
+            .preview_fleet(&fixture.ids, &steps, RollbackLast)
+            .await?
+            .confirm(2, Stop, |_, _| true)
+            .await?;
+        assert!(
+            reports
+                .iter()
+                .all(|(_, status)| matches!(status, Completed(_)))
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
     use rust_tenancy_lab::database::maintenance::{Migration, Operation::*};
     let fixture = Fixture::new().await;
