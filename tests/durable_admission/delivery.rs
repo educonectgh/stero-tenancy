@@ -178,6 +178,70 @@ async fn routes(f: &Fixture) -> laravel::Result<Delivery> {
 }
 
 #[tokio::test]
+async fn res_17_native_authorization_uses_fixed_connection() -> laravel::Result<()> {
+    let f = Fixture::new().await;
+    let service = Arc::new(routes(&f).await?);
+    let row = run_central(
+        f.first.issuer.grant_central()?,
+        f.first.registry.get(&f.ids[0]),
+    )
+    .await??
+    .unwrap();
+    let channels = service.subscription_channels(row.revision(), "news", |req, _, _| {
+        (req.header("x-fixture-membership") == Some("valid")).then_some(42)
+    })?;
+    let admission = ResolveDurableTenant::new(
+        f.first.authority(),
+        RotatePolicy {
+            node: Arc::new(f.second),
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config
+                .broadcasting
+                .add_connection("one", Reverb::new("one", "key-one", "secret-one"));
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .group(move |router| {
+                        router.post("/auth", channels);
+                    });
+            });
+        })
+        .create();
+    let key = f.ids[0]
+        .canonical_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let wire = format!("presence-tenant.{key}.1.news");
+    let send = async |school: &str, channel: &str, membership: &str| {
+        app.post(format!("/schools/{school}/auth")).header("x-fixture-policy","allow").header("x-fixture-membership",membership)
+            .json(serde_json::json!({"socket_id":"123.456","channel_name":channel,"connection":"other"})).await
+    };
+    send("school-a", &wire, "valid")
+        .await
+        .assert_ok()
+        .assert_see("key-one:")
+        .assert_see(&format!("{key}.1.42"));
+    send("school-a", &wire.replace("presence-", "private-"), "valid")
+        .await
+        .assert_ok()
+        .assert_see("key-one:");
+    send("school-b", &wire, "valid").await.assert_status(403);
+    send("school-a", &wire, "invalid").await.assert_status(403);
+    send("school-a", &format!("{wire}2"), "valid")
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+#[tokio::test]
 async fn res_17_subscription_membership() -> laravel::Result<()> {
     let f = Fixture::new().await;
     let routes = routes(&f).await?;
