@@ -97,7 +97,8 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         profile: Option<&TenantMetadata>,
     ) -> Result<()> {
         let path = self.file(id)?;
-        if seed.is_some() && !path.try_exists()? {
+        let created = seed.is_some() && !path.try_exists()?;
+        if created {
             fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -106,23 +107,43 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         }
         let connection = private_connection(&path)?;
         let owner = format!("{}:{}", self.binding, hex(&id.canonical_bytes()));
-        let result=connection.transaction(async |tx|{
-            if !tx.schema().has_table("tenancy_allocation").await?{
-                let defaults=seed.ok_or_else(invalid)?;
-                if tx.query("SELECT COUNT(*) FROM sqlite_schema").scalar::<i64>().await?!=Some(0){return Err(invalid())}
-                tx.query("CREATE TABLE tenancy_allocation (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                    owner TEXT NOT NULL, customized INTEGER NOT NULL)").statement().await?;
-                tx.query("INSERT INTO tenancy_allocation VALUES(1,?,0)").bind(&owner).statement().await?;
-                self.template.seed(tx,defaults).await?;
+        let result = async {
+            if created {
+                // Commit ownership independently so a rolled-back seed can be pruned.
+                connection.transaction(async |tx| {
+                    if tx.query("SELECT COUNT(*) FROM sqlite_schema").scalar::<i64>().await? != Some(0) {
+                        return Err(invalid());
+                    }
+                    tx.query("CREATE TABLE tenancy_allocation (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        owner TEXT NOT NULL, customized INTEGER NOT NULL)")
+                        .statement().await?;
+                    tx.query("INSERT INTO tenancy_allocation VALUES(1,?,-1)")
+                        .bind(&owner).statement().await?;
+                    Ok(())
+                }).await?;
             }
-            let customized=tx.query("SELECT customized FROM tenancy_allocation WHERE singleton=1 AND owner=?")
-                .bind(&owner).scalar::<i64>().await?.ok_or_else(invalid)?;
-            if let Some(profile)=profile && customized==0{
-                self.template.personalize(tx,profile).await?;
-                tx.query("UPDATE tenancy_allocation SET customized=1").statement().await?;
-            }
-            Ok(())
-        }).await;
+            connection.transaction(async |tx| {
+                if !tx.schema().has_table("tenancy_allocation").await? {
+                    return Err(invalid());
+                }
+                // -1: owned and unseeded, 0: seeded, 1: personalized.
+                let customized = tx.query("SELECT customized FROM tenancy_allocation WHERE singleton=1 AND owner=?")
+                    .bind(&owner).scalar::<i64>().await?.ok_or_else(invalid)?;
+                match (customized, seed, profile) {
+                    (-1, Some(defaults), None) => {
+                        self.template.seed(tx, defaults).await?;
+                        tx.query("UPDATE tenancy_allocation SET customized=0").statement().await?;
+                    }
+                    (0, None, Some(profile)) => {
+                        self.template.personalize(tx, profile).await?;
+                        tx.query("UPDATE tenancy_allocation SET customized=1").statement().await?;
+                    }
+                    (-1, None, None) | (0..=1, _, _) => (),
+                    _ => return Err(invalid()),
+                }
+                Ok(())
+            }).await
+        }.await;
         connection.close().await;
         result
     }

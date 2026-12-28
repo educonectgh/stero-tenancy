@@ -31,9 +31,9 @@ impl Disk {
         )
     }
 
-    fn verify(&self, dir: &File, id: &TenantId) -> laravel::Result<()> {
+    fn verify_marker(&self, dir: &File, name: &str, id: &TenantId) -> laravel::Result<()> {
         let mut owner = String::new();
-        open(dir, ".owner")?.take(2048).read_to_string(&mut owner)?;
+        open(dir, name)?.take(2048).read_to_string(&mut owner)?;
         if owner != self.owner(id) {
             return Err(denied());
         }
@@ -52,7 +52,7 @@ impl Disk {
                 Ok(file.write_all(self.owner(id).as_bytes())?)
             })?;
         }
-        self.verify(&dir, id)?;
+        self.verify_marker(&dir, ".owner", id)?;
         child(&dir, "objects")?;
         Ok(())
     }
@@ -62,33 +62,43 @@ impl Disk {
         for segment in segments(id) {
             dir = directory(&dir, &segment)?.ok_or_else(denied)?;
         }
-        self.verify(&dir, id)?;
+        self.verify_marker(&dir, ".owner", id)?;
         directory(&dir, "objects")?.ok_or_else(denied)?;
         Ok(())
+    }
+
+    pub(crate) fn link_present(&self, id: &TenantId) -> laravel::Result<bool> {
+        let Some(links) = directory(&self.root, "links")? else {
+            return Ok(false);
+        };
+        let (name, target) = link_paths(id);
+        let present = match fs::readlinkat(&links, name.as_str(), Vec::new()) {
+            Ok(path) if path.as_bytes() == target.as_bytes() => true,
+            Ok(_) => return Err(denied()),
+            Err(rustix::io::Errno::NOENT) => false,
+            Err(e) => return Err(e.into()),
+        };
+        // A previous mutation may have stopped before syncing the directory.
+        links.sync_all()?;
+        self.root.sync_all()?;
+        Ok(present)
     }
 
     pub(crate) fn set_link(&self, id: &TenantId, on: bool) -> laravel::Result<()> {
         if on {
             self.check_slot(id)?;
         }
-        let links = child(&self.root, "links")?;
-        let target = format!("../{}/objects", segments(id).join("/"));
-        let name = hex(&Sha256::digest(id.canonical_bytes()));
-        match fs::readlinkat(&links, name.as_str(), Vec::new()) {
-            Ok(path) => {
-                if path.as_bytes() != target.as_bytes() {
-                    return Err(denied());
-                }
-                if !on {
-                    fs::unlinkat(&links, name.as_str(), AtFlags::empty())?;
-                }
+        let present = self.link_present(id)?;
+        if on != present {
+            let links = child(&self.root, "links")?;
+            let (name, target) = link_paths(id);
+            if on {
+                fs::symlinkat(target.as_str(), &links, name.as_str())?;
+            } else {
+                fs::unlinkat(&links, name.as_str(), AtFlags::empty())?;
             }
-            Err(rustix::io::Errno::NOENT) => {
-                if on {
-                    fs::symlinkat(target.as_str(), &links, name.as_str())?;
-                }
-            }
-            Err(e) => return Err(e.into()),
+            links.sync_all()?;
+            self.root.sync_all()?;
         }
         Ok(())
     }
@@ -103,10 +113,16 @@ impl Disk {
             };
             parent = dir;
         }
+        let receipt = format!(".purge-{leaf}");
+        match fs::statat(&parent, receipt.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return self.finish_slot_removal(&parent, &leaf, &receipt, id),
+            Err(rustix::io::Errno::NOENT) => (),
+            Err(err) => return Err(err.into()),
+        }
         let Some(dir) = directory(&parent, &leaf)? else {
             return Ok(());
         };
-        self.verify(&dir, id)?;
+        self.verify_marker(&dir, ".owner", id)?;
         if let Some(objects) = directory(&dir, "objects")? {
             for entry in fs::Dir::read_from(&objects)? {
                 let entry = entry?;
@@ -125,8 +141,36 @@ impl Disk {
         {
             return Err(denied());
         }
-        fs::unlinkat(&dir, ".owner", AtFlags::empty())?;
-        fs::unlinkat(&parent, leaf.as_str(), AtFlags::REMOVEDIR)?;
+        // Move the ownership proof out before removing the now empty leaf.
+        // A retry uses this proof to finish only the empty directory removal.
+        fs::renameat(&dir, ".owner", &parent, receipt.as_str())?;
+        dir.sync_all()?;
+        self.finish_slot_removal(&parent, &leaf, &receipt, id)
+    }
+
+    fn finish_slot_removal(
+        &self,
+        parent: &File,
+        leaf: &str,
+        receipt: &str,
+        id: &TenantId,
+    ) -> laravel::Result<()> {
+        self.verify_marker(parent, receipt, id)?;
+        parent.sync_all()?;
+        match fs::unlinkat(parent, leaf, AtFlags::REMOVEDIR) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+            Err(err) => return Err(err.into()),
+        }
+        parent.sync_all()?;
+        fs::unlinkat(parent, receipt, AtFlags::empty())?;
+        parent.sync_all()?;
         Ok(())
     }
+}
+
+fn link_paths(id: &TenantId) -> (String, String) {
+    (
+        hex(&Sha256::digest(id.canonical_bytes())),
+        format!("../{}/objects", segments(id).join("/")),
+    )
 }

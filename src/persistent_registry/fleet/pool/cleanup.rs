@@ -162,34 +162,97 @@ impl<P: Provisioner> Pool<P> {
     }
 
     pub async fn set_link(&self, id: &TenantId, on: bool) -> Result<()> {
+        let _guard = self.registry.lock_provisioning()?;
         self.registry
             .transact(async |tx| {
                 let row = slot(tx, &self.config.name, id).await?;
                 if !matches!(row.stage.as_str(), "ready" | "active") {
                     return Err(stale());
                 }
-                self.disk.set_link(id, on)?;
-                if row.link != i64::from(on) {
-                    tx.query("UPDATE tenancy_slots SET link=? WHERE identity=?")
-                        .bind(i64::from(on))
-                        .bind(&row.identity)
-                        .statement()
-                        .await?;
-                    transition(
-                        tx,
-                        &row,
-                        &row.stage,
-                        if on {
-                            EventKind::Linked
-                        } else {
-                            EventKind::Unlinked
-                        },
-                    )
-                    .await?;
+                self.prepare_link(tx, &row, id, on).await
+            })
+            .await?;
+        self.registry
+            .transact(async |tx| {
+                let row = slot(tx, &self.config.name, id).await?;
+                if !matches!(row.stage.as_str(), "ready" | "active") {
+                    return Err(stale());
                 }
-                Ok(())
+                self.apply_link(tx, &row, id, on).await
             })
             .await
+    }
+
+    async fn prepare_link(
+        &self,
+        tx: &mut Transaction<'_>,
+        row: &Slot,
+        id: &TenantId,
+        on: bool,
+    ) -> Result<()> {
+        tx.query(
+            "INSERT INTO tenancy_link_intents(identity,enabled) VALUES(?,?)
+            ON CONFLICT(identity) DO UPDATE SET enabled=excluded.enabled",
+        )
+        .bind(&row.identity)
+        .bind(i64::from(on))
+        .statement()
+        .await?;
+        // Reconcile a previous filesystem operation whose journal write failed
+        // before applying or superseding its intent.
+        self.record_link(tx, row, self.disk.link_present(id)?).await
+    }
+
+    async fn apply_link(
+        &self,
+        tx: &mut Transaction<'_>,
+        row: &Slot,
+        id: &TenantId,
+        on: bool,
+    ) -> Result<()> {
+        // Take the registry write lock before touching the filesystem. A
+        // rollback restores the intent for reconciliation on the next call.
+        let matched = tx
+            .query("DELETE FROM tenancy_link_intents WHERE identity=? AND enabled=?")
+            .bind(&row.identity)
+            .bind(i64::from(on))
+            .delete()
+            .await?;
+        if matched != 1 {
+            let other = tx
+                .query("SELECT enabled FROM tenancy_link_intents WHERE identity=?")
+                .bind(&row.identity)
+                .scalar::<i64>()
+                .await?;
+            return if other.is_none() && row.link == i64::from(on) {
+                Ok(())
+            } else {
+                Err(stale())
+            };
+        }
+        self.disk.set_link(id, on)?;
+        self.record_link(tx, row, on).await
+    }
+
+    async fn record_link(&self, tx: &mut Transaction<'_>, row: &Slot, on: bool) -> Result<()> {
+        if row.link == i64::from(on) {
+            return Ok(());
+        }
+        tx.query("UPDATE tenancy_slots SET link=? WHERE identity=?")
+            .bind(i64::from(on))
+            .bind(&row.identity)
+            .statement()
+            .await?;
+        let event = if on {
+            EventKind::Linked
+        } else {
+            EventKind::Unlinked
+        };
+        if row.stage == "purging" {
+            emit(tx, &row.id()?, event).await
+        } else {
+            transition(tx, row, &row.stage, event).await
+        }
     }
 
     /// Only unassigned resources can be selected for age-based removal.
@@ -279,7 +342,15 @@ impl<P: Provisioner> Pool<P> {
     async fn destroy(&self, row: Slot) -> Result<()> {
         let id = row.id()?;
         let outcome: Result<()> = async {
-            self.disk.set_link(&id, false)?;
+            self.registry
+                .transact(async |tx| self.prepare_link(tx, &row, &id, false).await)
+                .await?;
+            self.registry
+                .transact(async |tx| {
+                    let current = slot(tx, &self.config.name, &id).await?;
+                    self.apply_link(tx, &current, &id, false).await
+                })
+                .await?;
             self.backend.destroy(Removal(&id)).await?;
             self.disk.delete_slot(&id)?;
             Ok(())
@@ -287,7 +358,6 @@ impl<P: Provisioner> Pool<P> {
         .await;
         self.registry.transact(async |tx|{
             if outcome.is_err(){return transition(tx,&row,"blocked",EventKind::Failed).await}
-            if row.link==1{emit(tx,&id,EventKind::Unlinked).await?;}
             emit(tx,&id,EventKind::StorageDeleted).await?;
             transition(tx,&row,"purged",EventKind::Purged).await?;
             tx.query("UPDATE tenancy_slots SET external=NULL,domain=NULL,profile='{}',link=0 WHERE identity=?")

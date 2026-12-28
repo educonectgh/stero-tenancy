@@ -227,11 +227,11 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
         let grant = match headers.next() {
             Some(value) if self.bypass && headers.next().is_none() && value.len() == 64 => {
                 let Ok(token) = value.to_str() else {
-                    return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE));
+                    return Ok(rejection(self.maintenance_status));
                 };
                 grant.with_maintenance_bypass(token)
             }
-            Some(_) => return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
+            Some(_) => return Ok(rejection(self.maintenance_status)),
             None => grant,
         };
         let mut request = request;

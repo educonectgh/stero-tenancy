@@ -2,8 +2,11 @@
 
 use laravel::{
     Application, Result,
-    config::Env,
-    db::Transaction,
+    config::{
+        Env,
+        database::{ConnectionConfig, Database, SqliteOptions},
+    },
+    db::{DatabaseManager, Transaction},
     http::Request,
     testing::{MakesConsoleRequests, MakesHttpRequests},
 };
@@ -244,6 +247,31 @@ central_test!(ten_13_cutoff_filters_migrations_and_safe_prune, f, {
     assert_eq!(f.pool.resolve("a").await?.unwrap(), a);
 });
 
+central_test!(ten_13_failed_seed_can_be_pruned, f, {
+    let ready = f.pool.prepare().await?.unwrap();
+    f.template.fail_seed.store(true, Ordering::SeqCst);
+    assert!(f.pool.prepare().await.is_err());
+    let failed = f.pool.pending(Some(PendingState::Failed), i64::MAX).await?;
+    assert_eq!(failed.len(), 1);
+    assert!(f.registry.get(&failed[0].id).await?.is_none());
+    let before = failed[0].created_ms;
+    // Give the ready sibling a distinct fate by claiming it before pruning.
+    let active = active(f.pool.claim(&signup("active")).await?);
+    assert_eq!(active.tenant_id(), &ready);
+    assert_eq!(
+        f.pool.prune(before, Purge::Preview).await?,
+        vec![failed[0].id.clone()]
+    );
+    assert_eq!(
+        f.pool.prune(before, Purge::Confirm).await?,
+        vec![failed[0].id.clone()]
+    );
+    assert!(f.pool.prune(i64::MAX, Purge::Confirm).await?.is_empty());
+    assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 1);
+    f.issuer.activate(active.tenant_id())?;
+    f.pool.catalog("active").await?;
+});
+
 #[tokio::test]
 async fn ten_11_native_refill_and_isolated_queued_pool() -> Result<()> {
     let f = Fixture::new().await?;
@@ -414,6 +442,77 @@ async fn feat_11_route_requires_membership_and_single_use_bypass() -> Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn feat_11_concealed_routes_deny_disabled_and_expired_bypass() -> Result<()> {
+    let f = Fixture::new().await?;
+    let (token, expired) = run_central(f.issuer.grant_central()?, async {
+        let a = f.register("a").await?;
+        f.register("b").await?;
+        let row = f.registry.set_maintenance(a.revision(), true).await?;
+        let token = f
+            .registry
+            .maintenance_bypass(row.revision(), Duration::from_secs(60))
+            .await?;
+        let expired = f
+            .registry
+            .maintenance_bypass(row.revision(), Duration::from_millis(1))
+            .await?;
+        Ok::<_, laravel::Error>((token, expired))
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    for enabled in [false, true] {
+        let middleware = ResolveDurableTenant::new(f.authority(), Policy).conceal_maintenance();
+        let middleware = if enabled {
+            middleware.allow_maintenance_bypass()
+        } else {
+            middleware
+        };
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_routing(move |routing, _| {
+                routing.routes(move |router| {
+                    router
+                        .prefix("/schools/{tenant}")
+                        .middleware(middleware)
+                        .group(|router| {
+                            router.get("/records", |request: Request| async move {
+                                assert!(request.header("x-tenancy-bypass").is_none());
+                                rust_tenancy_lab::current_tenant()
+                                    .unwrap()
+                                    .as_str()
+                                    .to_owned()
+                            });
+                        });
+                });
+            })
+            .create();
+        let url = "/schools/a/records";
+        app.get(url)
+            .header("x-user", "member")
+            .await
+            .assert_not_found();
+        app.get("/schools/b/records")
+            .header("x-user", "member")
+            .await
+            .assert_ok();
+        for value in ["malformed", expired.as_str()] {
+            app.get(url)
+                .header("x-user", "member")
+                .header("x-tenancy-bypass", value)
+                .await
+                .assert_not_found();
+        }
+        app.get(url)
+            .header("x-user", "member")
+            .header("x-tenancy-bypass", &token)
+            .await
+            .assert_status(if enabled { 200 } else { 404 });
+    }
+    Ok(())
+}
+
 central_test!(ten_15_retention_partial_retry_and_tombstone, f, {
     let a = f.register("a").await?;
     let b = f.register("b").await?;
@@ -468,6 +567,39 @@ fn hex_id(id: &TenantId) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
+
+central_test!(
+    ten_15_res_08_recovers_disk_removal_after_moving_the_owner_marker,
+    f,
+    {
+        let sibling = f.register("sibling").await?;
+        let root = f.dir.path().join("disk/tenant");
+        for (name, leaf_removed) in [("with-leaf", false), ("without-leaf", true)] {
+            let record = f.register(name).await?;
+            let retired = f.registry.retire(record.revision()).await?;
+            let leaf = hex_id(record.tenant_id());
+            let path = root.join(&leaf);
+            let receipt = root.join(format!(".purge-{leaf}"));
+            fs::remove_dir(path.join("objects"))?;
+            fs::rename(path.join(".owner"), &receipt)?;
+            if leaf_removed {
+                fs::remove_dir(&path)?;
+            }
+            for _ in 0..2 {
+                f.pool
+                    .purge_retired(retired.revision(), Purge::Confirm)
+                    .await?;
+            }
+            assert!(!receipt.exists());
+            assert!(!path.exists());
+        }
+        assert!(
+            root.join(hex_id(sibling.tenant_id()))
+                .join("objects")
+                .is_dir()
+        );
+    }
+);
 
 central_test!(res_08_links_reject_foreign_targets_and_clean_only_a, f, {
     let a = f.pool.prepare().await?.unwrap();
@@ -535,6 +667,66 @@ central_test!(ctx_12_only_committed_transitions_are_reported, f, {
         ]
     );
 });
+
+central_test!(
+    ctx_12_reconciles_link_after_journal_rollback_before_purge,
+    f,
+    {
+        let a = f.register("a").await?;
+        let manager = DatabaseManager::new(&Database::default(), f.dir.path());
+        manager.add_connection(
+            "fixture",
+            ConnectionConfig::sqlite(
+                SqliteOptions::new().filename(f.dir.path().join("central.sqlite")),
+            ),
+        );
+        let connection = manager.connection("fixture")?;
+        connection
+            .query(
+                "CREATE TRIGGER fail_link_event BEFORE INSERT ON tenancy_lifecycle
+        WHEN NEW.kind='Linked' BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END",
+            )
+            .statement()
+            .await?;
+        assert!(f.pool.set_link(a.tenant_id(), true).await.is_err());
+        let root = f.dir.path().join("disk/tenant/links");
+        let link = fs::read_dir(&root)?.next().unwrap()?.path();
+        assert!(link.is_symlink());
+        assert!(
+            !f.registry
+                .lifecycle_events(0)
+                .await?
+                .iter()
+                .any(|event| event.kind == EventKind::Linked)
+        );
+        connection
+            .query("DROP TRIGGER fail_link_event")
+            .statement()
+            .await?;
+        let retired = f.registry.retire(a.revision()).await?;
+        for _ in 0..2 {
+            f.pool
+                .purge_retired(retired.revision(), Purge::Confirm)
+                .await?;
+        }
+        assert!(!link.is_symlink());
+        let link_events: Vec<_> = f
+            .registry
+            .lifecycle_events(0)
+            .await?
+            .into_iter()
+            .filter(|event| matches!(event.kind, EventKind::Linked | EventKind::Unlinked))
+            .map(|event| (event.tenant, event.kind))
+            .collect();
+        assert_eq!(
+            link_events,
+            [
+                (a.tenant_id().clone(), EventKind::Linked),
+                (a.tenant_id().clone(), EventKind::Unlinked)
+            ]
+        );
+    }
+);
 
 central_test!(ten_12_reject_wait_and_instant_only_modes, f, {
     for (name, fallback) in [

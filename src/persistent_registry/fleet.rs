@@ -127,6 +127,9 @@ impl SqliteRegistry {
                 profile TEXT NOT NULL, domain TEXT, link INTEGER NOT NULL DEFAULT 0,
                 version INTEGER NOT NULL DEFAULT 1, evidence INTEGER)").statement().await?;
             tx.query("CREATE INDEX IF NOT EXISTS tenancy_slots_state ON tenancy_slots(pool,stage,created)").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_link_intents (
+                identity BLOB PRIMARY KEY REFERENCES tenancy_slots(identity),
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))").statement().await?;
             tx.query("CREATE TRIGGER IF NOT EXISTS tenancy_reserved BEFORE INSERT ON tenancy_registry
                 WHEN EXISTS(SELECT 1 FROM tenancy_slots WHERE identity=NEW.identity AND stage!='active')
                 BEGIN SELECT RAISE(ABORT,'reserved tenant identity'); END").statement().await?;
