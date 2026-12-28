@@ -12,11 +12,11 @@ Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow
 |---|---|---|
 | ID-14 | identification · `id_14_` | Distinct named ingress declarations registered with native GET handlers. Name and overlapping path rejection and denied tenant. |
 | ID-15 | identification · `id_15_` | Domain, path projection, named parameters, universal policy, failure and boot validation. |
-| RES-06 | durable_admission · `res_06_` | Local allowlisted objects, missing and traversal rejection, private no-store HTTP response. The application registers the route. |
+| RES-06 | durable_admission · `res_06_` | Local allowlisted objects, missing and traversal rejection, private no-store HTTP response. `serve_asset` admits the exact policy revision after request authorization. The application registers the route behind trusted TLS ingress. |
 | RES-07 | durable_admission · `res_07_` | Authenticated URLs tied to disk, host, tenant, object, revision and expiry. No object versioning. |
-| RES-13 | durable_admission · `res_13_` | Interleaved native Resend HTTP clients with distinct credentials and senders. Full job and HTTP request timeout and retry coverage remains open. |
+| RES-13 | durable_admission · `res_13_` | Interleaved native Resend HTTP clients with distinct credentials and senders. Native HTTP sends plus an ID-only worker test with a delayed first response and Laravel retry. Provider acceptance is outside this fixture. |
 | RES-14 | domains · `res_14_` | Dedicated encrypted proof over a canonical HTTPS URL, tenant ID, store and revision. Separate from Laravel global route signatures. |
-| RES-15 | domains · `res_15_` | Request-free generation with exactly one registered domain. An application still needs to embed this URL in its background mail. |
+| RES-15 | domains · `res_15_` | Request-free generation with exactly one registered domain. A registered worker sends the approved URL using the configured mailer. |
 | RES-16 | durable_admission · `res_16_` | Native Reverb client requests to a loopback HTTP receiver. Server acceptance of the signatures is outside this fixture. |
 | RES-17 | durable_admission · `res_17_` | Private and presence channel grammar, exact prefix and application membership. Registration with a live subscription server remains open. |
 | RES-19 | durable_admission · `res_19_` | Laravel query builder over physically separate SQLite index tables. Stale handle, invalid term, overlapping IDs, update and delete. |
@@ -29,12 +29,12 @@ Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow
 | FEAT-06 | domains and durable_admission · `feat_06_` | Kind-specific mappings, same global key, revision rejection and a typed queue registration. The pivot is a local integer ID. Custom application pivot fields remain open. |
 | FEAT-07 | domains · `feat_07_` | Source identity, action and local ID. Delivery failures record the key and target. Application reconciliation must be idempotent. |
 | FEAT-08 | domains · `feat_08_` | Policy denial, tampering, wrong tenant, concurrent single redemption and replay denial. |
-| FEAT-09 | domains · `feat_09_` | Session binding, expiry, purge and revocation on the central service. The combined OPS-13 check covers the console. HTTP session middleware remains open. |
+| FEAT-09 | domains · `feat_09_` | Session binding, expiry, purge and revocation on the central service. The combined OPS-13 check covers the console. The HTTP actor guard rotates on use and revokes on logout. |
 | FEAT-10 | domains · `feat_10_` | Exact registered domain, allowlisted literal path and bounded page query. No forwarded request credentials. |
 | FEAT-12 | secrets · `feat_12_` | Dedicated authenticated encryption for named application fields, purpose separation, redacted debug output and previous-key rotation. |
 
 ## Recovery and security
 
-Use the application's authoritative policy when accepting a source mutation and again before each delivery. Persist only public projections. Events can be coalesced to the latest version. The consumer must prevent a delayed older commit overwriting a later one, including after interruption between applying the projection and acknowledging it. There is no cross-database atomic commit. Tenant rotation invalidates mappings and requires explicit review.
+Use the application's authoritative policy when accepting a source mutation and again before each delivery. Persist only public projections. Events can be coalesced to the latest version. Use `reconcile_sync` for a fresh authorized read of the latest pending version. `TenantConnection::apply_projection` implements compare-and-swap writes to a dedicated pivot under durable tenant admission. Duplicates are harmless if the version and payload match. Reject stale versions and retry discovery after contention. This covers an interruption between the physical commit and central acknowledgement. There is no cross-database atomic commit. Tenant rotation invalidates mappings and requires explicit review.
 
-The impersonation service must remain central-only. Do not put bearers in URLs or events. Revocation terminates checks of a session secret. Independently revalidate membership and tenant admission before privileged operations. The specific expired-token CLI binding is documented in [Phase 5B](PHASE_5B.md).
+Issuance, redemption and administrative revocation must remain central-only. Mount `ActorGuard` after durable tenant admission and authenticated actor verification. Its policy must verify the actor and target independently for every request. The host-only secure cookie rotates on each successful authorization. Parallel requests sharing a cookie compete for one rotation. Call `ActingAs::logout` only from a CSRF-protected action. A lost response may require reauthentication. Do not put bearers in URLs or events. Revocation terminates checks of a session secret. Independently revalidate membership and tenant admission before privileged operations. The specific expired-token CLI binding is documented in [Phase 5B](PHASE_5B.md).

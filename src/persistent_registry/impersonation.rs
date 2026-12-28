@@ -15,6 +15,9 @@ pub struct Subject<'a> {
 
 /// Keep only in protected transport/session storage.
 pub struct Secret(String);
+
+mod http;
+pub use http::{ActingAs, ActorGuard};
 impl Secret {
     fn generate() -> Result<Self> {
         let mut bytes = [0; 32];

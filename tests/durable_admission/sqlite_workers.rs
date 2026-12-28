@@ -271,6 +271,105 @@ async fn ops_07_unsettled_operation_blocks_exhausted_callback() -> laravel::Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn res_13_res_15_mail_worker_timeout_and_retry() -> laravel::Result<()> {
+    use laravel::config::mail::Resend;
+    use rust_tenancy_lab::resources::Delivery;
+    let f = Fixture::new().await;
+    let n = &f.first;
+    let id = &f.ids[0];
+    let db = f.directory.path().join("failed.sqlite");
+    let broker = f.directory.path().join("broker.sqlite");
+    std::fs::File::create_new(&broker)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || crate::delivery::capture(listener, true));
+    let mut queue = service(n, QueueKeys::new("active".into(), queue_key(3))?)?;
+    let (routes, url) = run_central(n.issuer.grant_central()?, async {
+        let row = n.registry.get(id).await?.unwrap();
+        let row = n
+            .registry
+            .replace_domains(row.revision(), &["mail.test"])
+            .await?;
+        let url = n.registry.background_url(row.revision(), "/notice").await?;
+        let routes = Delivery::new(
+            n.registry.clone(),
+            vec![(
+                row.revision().clone(),
+                "notice".into(),
+                "school@example.test".into(),
+            )],
+        )?;
+        Ok::<_, laravel::Error>((Arc::new(routes), url))
+    })
+    .await??;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    queue.register("notice.v1", JobScope::Tenant, move |_| {
+        let routes = routes.clone();
+        let url = url.clone();
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            routes.mail("reader@example.test", &url).await
+        }
+    })?;
+    let queue = Arc::new(queue);
+    let driver = run_central(n.issuer.grant_central()?, async {
+        queue.install().await?;
+        queue.sqlite_driver(&broker).await
+    })
+    .await??;
+    let instance = queue.clone();
+    let app = queue_application(db)
+        .with_config(move |config, _| {
+            config.queue.default = "proof".into();
+            config
+                .queue
+                .add_connection("proof", QueueConnection::custom("proof").queue("proof"));
+            let mut settings = Resend::new("mail-fixture").endpoint(&endpoint);
+            settings.timeout = Duration::from_millis(800).into();
+            config.mail.add_mailer("notice", settings);
+        })
+        .with_services(move |app| {
+            app.instance(instance);
+            app.queue().extend("proof", move |_, _| {
+                let driver = driver.clone();
+                async move { Ok(driver) }
+            });
+        })
+        .create();
+    initialize_queue(&app).await?;
+    app.scope(async || {
+        run_durable_tenant(
+            n.grant(id).await,
+            queue.dispatch_tenant("notice.v1", &[], Duration::from_secs(90)),
+        )
+        .await
+    })
+    .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let captured = tokio::time::timeout(Duration::from_secs(5), async {
+        while !server.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        server.join().unwrap()
+    })
+    .await?;
+    assert_eq!(captured.len(), 2);
+    for message in captured {
+        assert!(
+            message.contains("https://mail.test/notice")
+                && message.contains("school@example.test")
+                && message.contains("Bearer mail-fixture")
+        );
+    }
+    assert!(n.drain(id).await.is_drained());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn feat_06_queued_projection_recovers() -> laravel::Result<()> {
     use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
     let f = Fixture::new().await;

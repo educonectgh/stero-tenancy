@@ -1,6 +1,124 @@
 use super::*;
 
 #[tokio::test]
+async fn feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
+    use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    let f = Fixture::new().await;
+    for (_, _, path) in &f.mappings {
+        let conn = fixture_connection(path)?;
+        conn.query("CREATE TABLE school_members(id INTEGER PRIMARY KEY, global_key TEXT UNIQUE NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL)").statement().await?;
+        conn.close().await;
+    }
+    let catalog = f.first.catalog(&f.mappings).await;
+    let r = &f.first.registry;
+    let key = GlobalId::new("member", 8)?;
+    let schema = Schema {
+        create: &["name"],
+        update: &["name"],
+    };
+    let (row, first) = run_central(f.first.issuer.grant_central()?, async {
+        r.install_sync().await?;
+        let row = r.get(&f.ids[0]).await?.unwrap();
+        let change = Change::Create([("name".to_owned(), "first".to_owned())].into());
+        r.propagate(
+            &schema,
+            Mutation {
+                key,
+                source: None,
+                expected: 0,
+                change,
+            },
+            |_| true,
+        )
+        .await?;
+        r.propagate(
+            &schema,
+            Mutation {
+                key,
+                source: None,
+                expected: 1,
+                change: Change::Attach(row.revision(), 9),
+            },
+            |_| true,
+        )
+        .await?;
+        assert!(
+            r.reconcile_sync(key, row.revision(), |_, _| false)
+                .await
+                .is_err()
+        );
+        let event = r
+            .reconcile_sync(key, row.revision(), |_, _| true)
+            .await?
+            .unwrap();
+        Ok::<_, laravel::Error>((row, event))
+    })
+    .await??;
+    let apply =
+        async |id: &TenantId,
+               kind,
+               event: &rust_tenancy_lab::persistent_registry::sync::Delivery| {
+            run_durable_tenant(f.first.grant(id).await, async {
+                catalog
+                    .current()?
+                    .apply_projection("school_members", kind, event)
+                    .await
+            })
+            .await
+        };
+    assert!(apply(&f.ids[1], key, &first).await.is_err());
+    assert!(
+        apply(&f.ids[0], GlobalId::new("group", 8)?, &first)
+            .await
+            .is_err()
+    );
+    assert!(apply(&f.ids[0], key, &first).await?);
+    // Interrupt after the physical commit but before central acknowledgement.
+    let retry = run_central(
+        f.first.issuer.grant_central()?,
+        r.reconcile_sync(key, row.revision(), |_, _| true),
+    )
+    .await??
+    .unwrap();
+    assert!(!apply(&f.ids[0], key, &retry).await?);
+    for (expected, change) in [
+        (2, Change::Delete),
+        (3, Change::Restore),
+        (4, Change::Detach(row.revision())),
+    ] {
+        let event = run_central(f.first.issuer.grant_central()?, async {
+            r.acknowledge_sync(key, row.revision(), expected).await?;
+            r.propagate(
+                &schema,
+                Mutation {
+                    key,
+                    source: None,
+                    expected,
+                    change,
+                },
+                |_| true,
+            )
+            .await?;
+            r.reconcile_sync(key, row.revision(), |_, _| true).await
+        })
+        .await??
+        .unwrap();
+        assert!(apply(&f.ids[0], key, &event).await?);
+        assert!(apply(&f.ids[0], key, &first).await.is_err());
+    }
+    run_central(f.first.issuer.grant_central()?, async {
+        r.acknowledge_sync(key, row.revision(), 5).await?;
+        assert!(
+            r.reconcile_sync(key, row.revision(), |_, _| true)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn res_19_physical_index_isolation() -> laravel::Result<()> {
     let f = Fixture::new().await;
     for (_, _, path) in &f.mappings {
@@ -104,7 +222,7 @@ async fn res_17_subscription_membership() -> laravel::Result<()> {
     Ok(())
 }
 
-fn capture(listener: TcpListener) -> Vec<String> {
+pub(super) fn capture(listener: TcpListener, timeout_first: bool) -> Vec<String> {
     let mut requests = Vec::new();
     for stream in listener.incoming().take(2) {
         let mut stream = stream.unwrap();
@@ -134,6 +252,14 @@ fn capture(listener: TcpListener) -> Vec<String> {
             }
         }
         requests.push(String::from_utf8(data).unwrap());
+        if timeout_first && requests.len() == 1 {
+            std::thread::spawn(move || {
+                // No response before the native mailer's deadline.
+                std::thread::sleep(Duration::from_secs(3));
+                drop(stream);
+            });
+            continue;
+        }
         let body = r#"{"id":"synthetic"}"#;
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
     }
@@ -143,7 +269,7 @@ fn capture(listener: TcpListener) -> Vec<String> {
 async fn exercise(mail: bool) -> laravel::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}", listener.local_addr()?);
-    let server = std::thread::spawn(move || capture(listener));
+    let server = std::thread::spawn(move || capture(listener, false));
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |cfg, _| {
@@ -199,6 +325,68 @@ async fn exercise(mail: bool) -> laravel::Result<()> {
                         && s.contains(&format!("id\\\":{index}")))
             );
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn res_13_http_isolated_mailers() -> laravel::Result<()> {
+    let f = Fixture::new().await;
+    let delivery = Arc::new(routes(&f).await?);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || capture(listener, false));
+    let admission = ResolveDurableTenant::new(
+        f.first.authority(),
+        RotatePolicy {
+            node: Arc::new(f.second),
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            for name in ["one", "two"] {
+                config.mail.add_mailer(
+                    name,
+                    Resend::new(format!("mail-{name}")).endpoint(&endpoint),
+                );
+            }
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .group(move |router| {
+                        router.post("/notice", move || {
+                            let delivery = delivery.clone();
+                            async move {
+                                let id = current_tenant().unwrap();
+                                delivery
+                                    .mail("reader@example.test", id.as_str())
+                                    .await
+                                    .unwrap();
+                                "sent"
+                            }
+                        });
+                    });
+            });
+        })
+        .create();
+    let send = async |id: &str| {
+        app.post(format!("/schools/{id}/notice"))
+            .header("x-fixture-policy", "allow")
+            .await
+    };
+    let (a, b) = tokio::join!(send("school-a"), send("school-b"));
+    a.assert_ok();
+    b.assert_ok();
+    let captured = server.join().unwrap();
+    for (name, tenant, other) in [("one", "school-a", "two"), ("two", "school-b", "one")] {
+        assert!(captured.iter().any(|request| request.contains(tenant)
+            && request.contains(&format!("Bearer mail-{name}"))
+            && request.contains(&format!("{name}@example.test"))
+            && !request.contains(&format!("mail-{other}"))));
     }
     Ok(())
 }

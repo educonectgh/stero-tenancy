@@ -179,6 +179,8 @@ struct Link {
 }
 
 pub struct Delivery {
+    pub(crate) owner: RegistryRevision,
+    pub(crate) key: GlobalId,
     pub version: i64,
     pub local_id: i64,
     pub fields: Fields,
@@ -295,10 +297,37 @@ impl SqliteRegistry {
                 .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_one_as::<Event>().await?.ok_or(ScopeError::Conflict)?;
             if event.version!=version{return Err(ScopeError::Conflict.into())}
             if link.applied==version || link.attached==0{return Ok(None)}
-            Ok(Some(Delivery{version,local_id:link.local_id,fields:if link.attached==1{serde_json::from_str(&event.fields)?}else{Fields::new()},
+            Ok(Some(Delivery{owner:target.clone(),key,version,local_id:link.local_id,fields:if link.attached==1{serde_json::from_str(&event.fields)?}else{Fields::new()},
                 state:if link.attached==1{event.state}else{"detached".into()},
                 source:if event.source.is_empty(){None}else{Some(TenantId::from_canonical_bytes(&event.source)?)},action:event.action}))
         }).await
+    }
+
+    /// Recover the latest unacknowledged delivery after a lost push or
+    /// interrupted listener. A concurrent source change fails closed so
+    /// the caller can repeat discovery under fresh authorization.
+    pub async fn reconcile_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        permit: impl FnOnce(GlobalId, &RegistryRevision) -> bool,
+    ) -> Result<Option<Delivery>> {
+        self.verifier().require_central()?;
+        if !permit(key, target) {
+            return Err(ScopeError::Conflict.into());
+        }
+        let version = self
+            .transact(async |tx| {
+                self.sync_owner(tx, target).await?;
+                tx.query("SELECT version FROM tenancy_sync_master WHERE kind=? AND global_id=?")
+                    .bind(key.kind)
+                    .bind(key.key.to_be_bytes().to_vec())
+                    .scalar::<i64>()
+                    .await?
+                    .ok_or_else(|| ScopeError::Conflict.into())
+            })
+            .await?;
+        self.pending_sync(key, target, version).await
     }
 
     pub async fn acknowledge_sync(

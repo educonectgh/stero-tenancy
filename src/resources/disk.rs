@@ -78,6 +78,55 @@ impl Disk {
         Ok(format!("{url}?ticket={}", hex(ticket.as_bytes())))
     }
 
+    /// Mount on an HTTPS-only GET route behind a trusted ingress. Reject
+    /// absolute-form and forwarded authorities, then admit the policy owner.
+    /// The application supplies its request authorization decision.
+    pub async fn serve_asset(
+        &self,
+        policy: &AssetPolicy,
+        authority: &crate::durable::DurableAuthority,
+        request: &laravel::http::Request,
+        permit: impl FnOnce(&laravel::http::Request, &RegistryRevision) -> bool,
+    ) -> laravel::http::Response {
+        use laravel::http::{HeaderValue, Response, StatusCode, header};
+        let result: laravel::Result<Response> = async {
+            let headers = request.headers();
+            if request.method().as_str() != "GET"
+                || request.uri().authority().is_some()
+                || headers.get_all(header::HOST).iter().count() != 1
+                || headers.keys().any(|name| {
+                    name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-")
+                })
+                || !Arc::ptr_eq(authority.registry(), &self.registry)
+                || !permit(request, &policy.revision)
+            {
+                return Err(denied());
+            }
+            let host = request.header("host").ok_or_else(denied)?;
+            let path = request.uri().path_and_query().ok_or_else(denied)?.as_str();
+            let url = format!("https://{host}{path}");
+            let name = request.uri().path().rsplit('/').next().ok_or_else(denied)?;
+            let grant = crate::run_central(authority.grant_central()?, async {
+                let candidate = authority.observe(policy.revision.tenant_id()).await?;
+                if candidate.revision() != &policy.revision {
+                    return Err(denied());
+                }
+                Ok(authority.authorize(candidate)?)
+            })
+            .await??;
+            crate::durable::run_durable_tenant(grant, self.download(policy, name, &url)).await
+        }
+        .await;
+        result.unwrap_or_else(|_| {
+            let mut denied = Response::new(StatusCode::NOT_FOUND);
+            denied.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            denied
+        })
+    }
+
     /// The application passes the exact HTTPS request URL after trusted
     /// host validation. Never include query strings in request logging.
     pub async fn download(
