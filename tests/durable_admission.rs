@@ -843,5 +843,11 @@ mod phase4;
 
 #[path = "durable_admission/phase5b.rs"]
 mod phase5b;
+
+#[cfg(unix)]
+#[path = "durable_admission/assets.rs"]
+mod assets;
+#[path = "durable_admission/delivery.rs"]
+mod delivery;
 #[path = "durable_admission/queue.rs"]
 mod queue;

@@ -2,6 +2,202 @@
 //! Tenant input is a single portable object name, never a path.
 use super::*;
 mod lifecycle;
+
+use laravel::crypt::Encrypter;
+
+/// Private downloads only. Bind a distinct key to one disk and route.
+/// The caller must authorize the tenant before resolving the policy.
+pub struct AssetPolicy {
+    disk: (u64, u64),
+    revision: RegistryRevision,
+    root: String,
+    allowed: Vec<String>,
+    key: Encrypter,
+}
+
+impl Disk {
+    pub async fn asset_policy(
+        &self,
+        owner: &RegistryRevision,
+        prefix: &str,
+        allowed: Vec<String>,
+        key: Encrypter,
+    ) -> laravel::Result<AssetPolicy> {
+        label(prefix)?;
+        for name in &allowed {
+            filename(name)?;
+        }
+        let root = self
+            .registry
+            .background_url(
+                owner,
+                &format!("/{prefix}/{}", hex(&owner.tenant_id().canonical_bytes())),
+            )
+            .await?;
+        let info = self.root.metadata()?;
+        Ok(AssetPolicy {
+            disk: (info.dev(), info.ino()),
+            revision: owner.clone(),
+            root,
+            allowed,
+            key,
+        })
+    }
+
+    pub async fn asset_url(&self, policy: &AssetPolicy, name: &str) -> laravel::Result<String> {
+        filename(name)?;
+        let info = self.root.metadata()?;
+        if policy.disk != (info.dev(), info.ino()) || !policy.allowed.iter().any(|v| v == name) {
+            return Err(denied());
+        }
+        scoped(&self.registry, async |rev| {
+            if rev != &policy.revision {
+                return Err(denied());
+            }
+            Ok(format!("{}/{name}", policy.root))
+        })
+        .await
+    }
+
+    pub async fn temporary_asset(
+        &self,
+        policy: &AssetPolicy,
+        name: &str,
+        ttl: Duration,
+    ) -> laravel::Result<String> {
+        let url = self.asset_url(policy, name).await?;
+        self.with_dir(|dir| open(dir, name).map(drop)).await?;
+        let ticket = policy.key.encrypt((
+            "asset-v1",
+            &url,
+            self.registry.store_id(),
+            policy.disk,
+            policy.revision.number(),
+            expires(ttl)?,
+        ))?;
+        Ok(format!("{url}?ticket={}", hex(ticket.as_bytes())))
+    }
+
+    /// Mount on an HTTPS-only GET route behind a trusted ingress. Reject
+    /// conflicting origins and forwarded authorities, then admit the policy owner.
+    /// The application supplies its request authorization decision.
+    pub async fn serve_asset(
+        &self,
+        policy: &AssetPolicy,
+        authority: &crate::durable::DurableAuthority,
+        request: &laravel::http::Request,
+        permit: impl FnOnce(&laravel::http::Request, &RegistryRevision) -> bool,
+    ) -> laravel::http::Response {
+        use laravel::http::{HeaderValue, Response, StatusCode, header};
+        let result: laravel::Result<Response> = async {
+            let headers = request.headers();
+            if request.method().as_str() != "GET"
+                || request.uri().scheme_str().is_some_and(|s| s != "https")
+                || request
+                    .uri()
+                    .authority()
+                    .is_some_and(|a| Some(a.as_str()) != request.header("host"))
+                || headers.get_all(header::HOST).iter().count() != 1
+                || headers.keys().any(|name| {
+                    name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-")
+                })
+                || !Arc::ptr_eq(authority.registry(), &self.registry)
+                || !permit(request, &policy.revision)
+            {
+                return Err(denied());
+            }
+            let host = request.header("host").ok_or_else(denied)?;
+            let path = request.uri().path_and_query().ok_or_else(denied)?.as_str();
+            let url = format!("https://{host}{path}");
+            let name = request.uri().path().rsplit('/').next().ok_or_else(denied)?;
+            let grant = crate::run_central(authority.grant_central()?, async {
+                let candidate = authority.observe(policy.revision.tenant_id()).await?;
+                if candidate.revision() != &policy.revision {
+                    return Err(denied());
+                }
+                Ok(authority.authorize(candidate)?)
+            })
+            .await??;
+            crate::durable::run_durable_tenant(grant, self.download(policy, name, &url)).await
+        }
+        .await;
+        result.unwrap_or_else(|_| {
+            let mut denied = Response::new(StatusCode::NOT_FOUND);
+            denied.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            denied
+        })
+    }
+
+    /// The application passes the exact HTTPS request URL after trusted
+    /// host validation. Never include query strings in request logging.
+    pub async fn download(
+        &self,
+        policy: &AssetPolicy,
+        name: &str,
+        request: &str,
+    ) -> laravel::Result<laravel::http::Response> {
+        let expected = self.asset_url(policy, name).await?;
+        let (base, encoded) = request.split_once("?ticket=").ok_or_else(denied)?;
+        if base != expected
+            || encoded.len() > 16384
+            || !encoded.len().is_multiple_of(2)
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(denied());
+        }
+        let raw = (0..encoded.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| denied())?;
+        let (kind, url, store, disk, version, until): (
+            String,
+            String,
+            String,
+            (u64, u64),
+            i64,
+            u64,
+        ) = policy
+            .key
+            .decrypt(std::str::from_utf8(&raw).map_err(|_| denied())?)
+            .map_err(|_| denied())?;
+        if kind != "asset-v1"
+            || url != expected
+            || store != self.registry.store_id()
+            || disk != policy.disk
+            || version != policy.revision.number()
+            || clock()? >= until
+        {
+            return Err(denied());
+        }
+        let bytes = self
+            .with_dir(|dir| {
+                let mut bytes = Vec::new();
+                open(dir, name)?.take(4_194_305).read_to_end(&mut bytes)?;
+                if bytes.len() > 4_194_304 {
+                    return Err(denied());
+                }
+                Ok(bytes)
+            })
+            .await?;
+        Ok(laravel::http::Response::from_http(
+            laravel::axum::response::IntoResponse::into_response((
+                [
+                    ("cache-control", "private, no-store"),
+                    ("content-type", "application/octet-stream"),
+                    ("content-disposition", "attachment"),
+                    ("x-content-type-options", "nosniff"),
+                ],
+                bytes,
+            )),
+        ))
+    }
+}
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::{
     fs::File,

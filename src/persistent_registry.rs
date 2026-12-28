@@ -10,7 +10,10 @@ pub(crate) use database_events::{
 mod domains;
 pub mod fleet;
 mod generation;
+pub mod impersonation;
 mod leases;
+pub mod sync;
+mod urls;
 pub use database_events::{
     DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
     ReviewedOutcome,
@@ -671,7 +674,10 @@ impl SqliteRegistry {
         .await
     }
 
-    fn verify_store_revision(&self, expected: &RegistryRevision) -> Result<(), RegistryError> {
+    pub(crate) fn verify_store_revision(
+        &self,
+        expected: &RegistryRevision,
+    ) -> Result<(), RegistryError> {
         if expected.registry_id == self.registry_id {
             Ok(())
         } else {

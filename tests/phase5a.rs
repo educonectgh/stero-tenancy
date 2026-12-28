@@ -168,6 +168,75 @@ macro_rules! central_test {
     }
 }
 
+central_test!(ops_13_combined_expiry, f, {
+    use rust_tenancy_lab::{
+        durable::console::{FleetCommand, FleetConsole, Operator},
+        persistent_registry::impersonation::Subject,
+    };
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
+            name == "purge-expired" && id.is_none()
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<rust_tenancy_lab::durable::console::CommandOutput>>
+                    + Send,
+            >,
+        > {
+            panic!("unexpected dispatch")
+        }
+    }
+    let record = f.register("a").await?;
+    f.registry.install_impersonation().await?;
+    let who = Subject {
+        owner: record.revision(),
+        actor: 1,
+        user: 2,
+    };
+    let valid = f
+        .registry
+        .issue_impersonation(who, Duration::from_secs(60), |_| true)
+        .await?;
+    let _expired = f
+        .registry
+        .issue_impersonation(who, Duration::from_millis(1), |_| true)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let service = FleetConsole::new(f.authority(), Arc::new(Admin)).with_expiry_service(
+        |registry, preview| async move { registry.expired_impersonation(preview).await },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |s| {
+            s.instance(service);
+        })
+        .with_commands(|cmd, _| {
+            cmd.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet purge-expired --all -- --confirm")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet purge-expired --central")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet purge-expired --central -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("expired 1");
+    app.command("tenancy:fleet purge-expired --central -- --confirm")
+        .await
+        .assert_successful()
+        .assert_output_contains("expired 1");
+    assert_eq!(f.registry.expired_impersonation(true).await?, 0);
+    f.registry.redeem_impersonation(who, valid.expose()).await?;
+});
+
 central_test!(ops_14_migrate_routes_pending_opt_in, f, {
     use rust_tenancy_lab::{
         database::maintenance::Migration,

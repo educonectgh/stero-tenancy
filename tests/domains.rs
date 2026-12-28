@@ -4,6 +4,154 @@ use rust_tenancy_lab::{
     run_central,
 };
 
+use rust_tenancy_lab::persistent_registry::impersonation::Subject;
+use std::time::Duration;
+
+#[tokio::test]
+async fn res_14_tamper_and_scope() -> laravel::Result<()> {
+    use laravel::crypt::{Cipher, Encrypter};
+    let key = Encrypter::new([4; 32], Cipher::Aes256Gcm)?;
+    let dir = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let (r, a, b) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central()?, async {
+        let a = r.replace_domains(a.revision(), &["a.test"]).await?;
+        let b = r.replace_domains(b.revision(), &["b.test"]).await?;
+        let url = r
+            .temporary_url(a.revision(), "/orders", &key, Duration::from_secs(60))
+            .await?;
+        r.verify_url(a.revision(), "/orders", &key, &url).await?;
+        assert!(
+            r.verify_url(b.revision(), "/orders", &key, &url)
+                .await
+                .is_err()
+        );
+        for bad in [
+            url.replace("a.test", "evil.test"),
+            url.replace("orders", "details"),
+            url.replace("expires=", "expires=2"),
+            url.replace("tenant=", "tenant=3"),
+        ] {
+            assert!(
+                r.verify_url(a.revision(), "/orders", &key, &bad)
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn res_20_vite_public_manifest() -> laravel::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let (r, a, _) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central()?, async {
+        let a = r.replace_domains(a.revision(), &["a.test"]).await?;
+        let manifest = |file: &str| serde_json::json!({"app":{"file":file,"isEntry":true}});
+        let good = manifest("assets/app-a1b2c3d4.js");
+        assert_eq!(
+            r.vite_asset(a.revision(), &good, "app").await?,
+            "https://a.test/build/assets/app-a1b2c3d4.js"
+        );
+        for file in [
+            "https://evil.test/app.js",
+            "assets/../private-a1b2c3d4.js",
+            "assets/app.js",
+        ] {
+            assert!(
+                r.vite_asset(a.revision(), &manifest(file), "app")
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    })
+    .await?
+}
+#[path = "domains/sync.rs"]
+mod sync;
+
+#[tokio::test]
+async fn feat_08_single_redemption() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Authority::new();
+    let (r, a, b) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central().unwrap(), async {
+        r.install_impersonation().await?;
+        let who = Subject {
+            actor: 1,
+            user: 2,
+            owner: a.revision(),
+        };
+        let ttl = Duration::from_secs(60);
+        assert!(r.issue_impersonation(who, ttl, |_| false).await.is_err());
+        let token = r.issue_impersonation(who, ttl, |_| true).await?;
+        assert!(r.redeem_impersonation(who, "bad").await.is_err());
+        assert!(
+            r.redeem_impersonation(
+                Subject {
+                    owner: b.revision(),
+                    ..who
+                },
+                token.expose()
+            )
+            .await
+            .is_err()
+        );
+        let (x, y) = tokio::join!(
+            r.redeem_impersonation(who, token.expose()),
+            r.redeem_impersonation(who, token.expose())
+        );
+        assert_ne!(x.is_ok(), y.is_ok());
+        assert!(r.redeem_impersonation(who, token.expose()).await.is_err());
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn feat_09_expiration_revocation_and_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Authority::new();
+    let (r, a, _) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central().unwrap(), async {
+        r.install_impersonation().await?;
+        let who = Subject {
+            actor: 1,
+            user: 2,
+            owner: a.revision(),
+        };
+        let token = r
+            .issue_impersonation(who, Duration::from_secs(60), |_| true)
+            .await?;
+        let expired = r
+            .issue_impersonation(who, Duration::from_millis(1), |_| true)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(r.redeem_impersonation(who, expired.expose()).await.is_err());
+        assert_eq!(r.expired_impersonation(true).await?, 1);
+        assert_eq!(r.purge_expired_impersonation().await?, 1);
+        let session = r.redeem_impersonation(who, token.expose()).await?;
+        assert!(
+            r.check_session(Subject { actor: 3, ..who }, session.expose())
+                .await
+                .is_err()
+        );
+        r.check_session(who, session.expose()).await?;
+        r.revoke_impersonation(who, session.expose()).await?;
+        assert!(r.check_session(who, session.expose()).await.is_err());
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
 async fn setup(
     path: &std::path::Path,
     issuer: &Authority,
@@ -24,6 +172,70 @@ async fn setup(
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn feat_10_verified_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Authority::new();
+    let (r, a, b) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central().unwrap(), async {
+        let a = r.replace_domains(a.revision(), &["a.test"]).await.unwrap();
+        let b = r.replace_domains(b.revision(), &["b.test"]).await.unwrap();
+        let allowed = ["/orders"];
+        assert_eq!(
+            r.redirect_url(a.revision(), "a.test", "/orders?page=3", &allowed)
+                .await
+                .unwrap(),
+            "https://a.test/orders?page=3"
+        );
+        for path in [
+            "//evil.test",
+            "https://evil.test",
+            "/%2fescape",
+            "/orders?token=x",
+            "/orders?page=1&secret=x",
+            "/orders#x",
+            "/../orders",
+        ] {
+            assert!(
+                r.redirect_url(a.revision(), "a.test", path, &[path, "/orders"])
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            r.redirect_url(b.revision(), "a.test", "/orders", &allowed)
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn res_15_request_free_host_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = Authority::new();
+    let (r, a, _) = setup(&dir.path().join("registry"), &issuer).await;
+    run_central(issuer.grant_central().unwrap(), async {
+        assert!(r.background_url(a.revision(), "/orders").await.is_err());
+        let a = r.replace_domains(a.revision(), &["a.test"]).await.unwrap();
+        assert_eq!(
+            r.background_url(a.revision(), "/orders").await.unwrap(),
+            "https://a.test/orders"
+        );
+        let changed = r
+            .replace_domains(a.revision(), &["a.test", "alias.test"])
+            .await
+            .unwrap();
+        for owner in [a.revision(), changed.revision()] {
+            assert!(r.background_url(owner, "/orders").await.is_err());
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

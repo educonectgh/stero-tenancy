@@ -2,6 +2,9 @@
 
 pub mod maintenance;
 mod model;
+mod projection;
+mod search;
+pub use search::SearchIndex;
 pub mod provisioning;
 pub use model::LoadedModel;
 #[cfg(feature = "mysql")]

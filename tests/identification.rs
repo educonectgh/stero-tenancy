@@ -103,6 +103,8 @@ fn config() -> Config {
         allowed_relations: vec!["plan".into()],
         timeout: Duration::from_millis(100),
         routes: vec![
+            Route::new("/orders", Central, Entry).named("central.orders"),
+            Route::new("/org/{school}/orders", Tenant, Entry).named("tenant.orders"),
             strip,
             both,
             origin,
@@ -146,7 +148,7 @@ async fn handler(r: Request) -> String {
     } else {
         assert!(owner.related.is_empty());
     }
-    if r.uri().path().starts_with("/keep/") {
+    if r.uri().path().starts_with("/keep/") || r.uri().path().starts_with("/org/") {
         assert_eq!(
             r.current_route().unwrap().param("school"),
             Some(owner.id.as_str())
@@ -192,6 +194,8 @@ fn build(proxy: bool) -> Application {
         .with_routing(|r, _| {
             r.routes(|router| {
                 for path in [
+                    config().named_pattern("central.orders").unwrap(),
+                    config().named_pattern("tenant.orders").unwrap(),
                     "/schools/list",
                     "/both",
                     "/source",
@@ -211,7 +215,38 @@ fn build(proxy: bool) -> Application {
 }
 
 #[tokio::test]
-async fn host_boundaries_and_agreement() {
+async fn id_14_named_prefix_and_collisions() {
+    let app = app();
+    app.get("/orders")
+        .header("host", "central.test")
+        .header("x-fixture", "public")
+        .await
+        .assert_ok()
+        .assert_see("public");
+    app.get("/org/a/orders")
+        .header("host", "entry.test")
+        .header("x-fixture", "a")
+        .await
+        .assert_ok()
+        .assert_see("tenant-a");
+    app.get("/org/b/orders")
+        .header("host", "entry.test")
+        .header("x-fixture", "a")
+        .await
+        .assert_forbidden();
+    for (path, name) in [
+        ("/extra", "tenant.orders"),
+        ("/org/{other}/orders", "other.orders"),
+    ] {
+        let mut c = config();
+        c.routes
+            .push(Route::new(path, Mode::Tenant, Host::Domain).named(name));
+        assert!(c.validate().is_err());
+    }
+}
+
+#[tokio::test]
+async fn id_15_host_boundaries_and_agreement() {
     let app = app();
     for (path, host, member) in [
         ("/domain", "A.TEST", "a"),
@@ -264,7 +299,7 @@ async fn host_boundaries_and_agreement() {
     }
 }
 #[tokio::test]
-async fn path_projection_and_binding() {
+async fn id_15_path_projection_and_binding() {
     let app = app();
     for path in ["/schools/alpha/list?page=2", "/keep/a"] {
         app.get(path)
@@ -374,7 +409,7 @@ async fn origin_and_external_resolvers_have_no_authority() {
         .assert_status(403);
 }
 #[tokio::test]
-async fn universal_requires_explicit_policy_and_no_invalid_hint() {
+async fn id_15_universal_requires_explicit_policy_and_no_invalid_hint() {
     let app = app();
     for path in ["/home", "/central"] {
         app.get(path)
@@ -414,7 +449,7 @@ async fn universal_requires_explicit_policy_and_no_invalid_hint() {
         .assert_status(403);
 }
 #[test]
-fn reject_untrusted_configuration_and_route_escape() {
+fn id_15_reject_untrusted_configuration_and_route_escape() {
     for column in ["private", "slug OR 1", "slug;"] {
         let mut c = config();
         c.routes[0].column = column;

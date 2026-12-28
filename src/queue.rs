@@ -138,6 +138,26 @@ enum ListenerError {
     Registry(laravel::Error),
 }
 
+/// Internal dispatch adapters use this when retry requires reconciliation.
+#[derive(Debug)]
+pub(crate) struct TerminalHandlerError;
+impl std::fmt::Display for TerminalHandlerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ID-only queue operation requires reconciliation")
+    }
+}
+impl std::error::Error for TerminalHandlerError {}
+
+impl ListenerError {
+    fn from_handler(error: laravel::Error) -> Self {
+        if error.is::<TerminalHandlerError>() {
+            Self::Registry(error)
+        } else {
+            Self::Handler
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 enum Target {
     Tenant { id: Vec<u8>, revision: i64 },
@@ -189,6 +209,15 @@ pub struct IdQueue {
 }
 
 impl IdQueue {
+    pub(crate) fn sync_registry(&self) -> &crate::persistent_registry::SqliteRegistry {
+        self.authority.registry()
+    }
+    pub(crate) fn uses_registry(
+        &self,
+        registry: &Arc<crate::persistent_registry::SqliteRegistry>,
+    ) -> bool {
+        Arc::ptr_eq(self.authority.registry(), registry)
+    }
     pub fn new(
         authority: DurableAuthority,
         keys: QueueKeys,
@@ -312,7 +341,7 @@ impl IdQueue {
         if operation.steps.len() == 1 {
             return (operation.steps[0])(input)
                 .await
-                .map_err(|_| ListenerError::Handler);
+                .map_err(ListenerError::from_handler);
         }
         for (index, step) in operation.steps.iter().enumerate() {
             // Registration caps the plan at 32 steps.
@@ -330,7 +359,7 @@ impl IdQueue {
             }
             step(input.clone())
                 .await
-                .map_err(|_| ListenerError::Handler)?;
+                .map_err(ListenerError::from_handler)?;
             self.completed(&input.dispatch_id, index, true)
                 .await
                 .map_err(ListenerError::Registry)?;

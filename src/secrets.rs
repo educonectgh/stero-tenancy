@@ -8,12 +8,31 @@ use std::fmt;
 pub enum Field {
     Attributes,
     CredentialReference,
+    Application(Attribute),
+}
+
+/// A trusted application schema name. Callers choose the expected field
+/// from their model definition, never from the stored envelope.
+#[derive(Clone, Copy)]
+pub struct Attribute(&'static str);
+
+impl Attribute {
+    pub fn named(name: &'static str) -> Result<Self, ScopeError> {
+        if name.is_empty()
+            || name.len() > 64
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            return Err(ScopeError::Conflict);
+        }
+        Ok(Self(name))
+    }
 }
 impl Field {
-    fn purpose(self) -> &'static str {
+    fn purpose(self) -> String {
         match self {
-            Self::Attributes => "tenancy.attributes.v1",
-            Self::CredentialReference => "tenancy.credential-ref.v1",
+            Self::Attributes => "tenancy.attributes.v1".into(),
+            Self::CredentialReference => "tenancy.credential-ref.v1".into(),
+            Self::Application(name) => format!("tenancy.app.v1.{}", name.0),
         }
     }
 }
