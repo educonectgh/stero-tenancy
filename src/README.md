@@ -10,9 +10,63 @@ Use the offline SQLite dump only for an unseeded, fully migrated schema. Treat d
 
 Register `IdQueue::on_exhausted` with a versioned operation for the second settled handler failure. It runs under the admitted scope. An unresolved child lease also prevents retry. Make the callback idempotent. Optional `workflow` retains up to 1024 revision-bound targets, runs one at a time and skips completed steps on resume. Use a durable job system for restart recovery.
 
-Register `durable::console::FleetCommand` and inject `FleetConsole` only in a trusted operator application. `tenancy:fleet list --all --status active` reads the registry. Attach one authorized pool with `with_pool` for pending listings and refill. `--tenant` accepts the IDs printed by `list`, including the `key:` form for typed or namespaced identities. `down`, `up` and `link` require one explicit tenant ID. Supply an `Operator` that rejects unknown commands and validates every argument after `--` against the authenticated operator’s permissions. It receives the original argument vector and returns an exit code and operator-safe stdout and stderr. The adapter prefixes each output line with its scope. It has no interactive mode. `execute_selected` validates the entire selection before entering each scope in canonical byte order. Cancellation is observed between operations. Abrupt cancellation can require lease reconciliation.
+Register `durable::console::FleetCommand` and inject `FleetConsole` only in a trusted operator application. `tenancy:fleet list --all --status active` reads the registry. Attach one authorized pool with `with_pool` for pending listings and refill. `--tenant` accepts the IDs printed by `list`, including the `key:` form for typed or namespaced identities. `down`, `up` and `link` require one explicit tenant ID. Supply an `Operator` that rejects unknown commands and validates every argument after `--` against the authenticated operator’s permissions. It receives the original argument vector and returns an exit code and operator-safe stdout and stderr. The adapter prefixes each output line with its scope. `execute_selected` validates the entire selection before entering each scope in canonical byte order. Cancellation is observed between operations. Abrupt cancellation can require lease reconciliation.
 
 For offline SQLite use `preview_fleet` with explicit active IDs, review every report, then `confirm` with a limit of 1–32 and an application authorization decision per report. Stop applies between waves. Confirmation, schema load and compaction record durable receipts before tenant writes. Cancellation or a lost acknowledgement can leave a receipt unresolved even when a tenant commit survived. Inspect the affected ledgers and use `review_database_event` in a stopped-worker maintenance process before resuming affected tenants. Skipped work and acknowledged rollbacks may be previewed again. `preview_central_fresh` preserves tenant files. Additional cleanup requires `include_retired`, exact retired revisions and separate confirmation. Check `unresolved` and inspect physical state before retrying.
+
+## Interactive tenant shell
+
+Run `tenancy:fleet shell --tenant <id>` in the trusted operator application. Enable access through `Operator::permit("shell", &[], Some(id))` and allowlist the commands and arguments the operator may use. The prompt accepts whitespace-separated words as literal arguments. Use tenant-bound application APIs in handlers and return operator-safe output. The shell provides no host command execution or code evaluation.
+
+Each command rechecks policy and admits a fresh execution against the tenant revision observed when the shell opened. The shell rejects fleet reentry and tenant-selection options. It holds no tenant lease while waiting for input. Enter `exit` to close the session or press Ctrl+C at the prompt. Policy revocation or a failed admission closes the shell. An abrupt stop during a native operation still follows the durable quarantine and reconciliation rules.
+
+## Tenant monitoring
+
+Under the matching central grant, create a `resources::monitoring::Monitor` and share it through `ResolveDurableTenant::with_monitor` and `IdQueue::with_monitor` on the same registry handle. Mount tenant reads behind application monitoring authorization and durable admission. `tenant_events()` reads only the admitted revision. Central callers may use `tenant_events_central(id)` for an explicit tenant and `central_events()` for central jobs. Apply independent operator policy before granting central access and keep HTTP responses private.
+
+The monitor keeps the latest 128 events per observed tenant and for central jobs in process memory. Tenant rotation hides the prior revision. Traces contain timestamps, elapsed time and a coarse outcome. Job events contain a native job ID, attempt number and handler state. The monitor never stores paths, query strings, headers, bodies, operation names, model IDs, payloads or error text. An interrupted handler can leave a started event. Handler completion describes the attempt before broker acknowledgement. This feed covers completed admitted HTTP responses and admitted handler attempts on configured adapters. It has no durable or cross-process aggregation and does not expose Laravel's raw logs or failed-job store.
+
+## Tenant auth and API tokens
+
+Use Laravel's native login, identity verification and account handlers with an application-owned tenant-aware user provider. Issue a tenant session through `Sessions` after authentication and mount its guard after durable admission. Fortify and Jetstream account screens and team workflows are application features.
+
+For an API, create `Tokens` under the matching central grant and pin the issuer, audience, guard and absolute lifetime. Issue tokens only after authentication and explicit issuance policy. Implement Laravel's `RequestGuard` by calling `Tokens::authenticate` with a live membership policy and mapping the verified identity to the application's user type. Register the guard as a container service and mount `Authenticate::via` downstream of durable tenant admission. Keep bearer routes free of permissive fallback guards. Use TLS and avoid logging or caching bearer credentials. The store retains digests, identity and expiry. Use the same durable store configuration across nodes, and revoke with `Tokens::revoke` from the issuing tenant. This covers first-party personal tokens and browser sessions. OAuth delegation, refresh tokens and Passport protocol endpoints remain outside the verified scope. [Runnable guard example](../tests/durable_admission/phase4.rs)
+
+## Tenant permissions and private media
+
+Construct `Permissions` with an immutable role-to-permission manifest shared by all nodes. Pass identities from the authenticated request. Authorize calls to `assign` and `Media::set_acl` separately as administrative actions, and keep raw disk access in trusted code. Use a dedicated private disk for each ACL policy. Make object names stable and remove an existing ACL before reusing its name for different content. Applications must coordinate object writes and ACL changes because they are separate operations.
+
+`Permissions::allows` and `Media::stream` consult live, revision-scoped grants. Mutable grants are uncached, so subsequent reads observe committed changes across nodes sharing the store. The media reader checks the disk-specific object ACL and role assignments together before opening the guarded tenant file. A missing ACL denies the read. Revocation affects subsequent decisions. An admitted stream may finish.
+
+## Tenant frontend routing
+
+Enable the `inertia` feature for Laravel's native Inertia integration. On dedicated tenant frontend routes, run durable admission first, then `sessions.middleware(policy).protect_against_csrf()`, then `laravel::inertia::middleware`. Use a tenant session configured for these routes and apply CSRF protection consistently to every cookie-authenticated write. Keep guest routes under their own protection and avoid stacking Laravel's default web session group on these routes.
+
+Expose the request's `CsrfToken` only as a private authenticated page prop and send it as one `X-CSRF-TOKEN` header on mutations. A safe page request initializes the token for the session. It survives ordinary cookie rotation and expires with the session. Missing or incorrect tokens return 403 without consuming the session cookie. Keep safe methods read-only and keep responses out of shared caches.
+
+Use `SqliteRegistry::current_vite_asset` with a trusted production manifest and fixed entry name. It uses the admitted tenant revision's single registered HTTPS host and validates the fingerprinted asset path. Configure that host to serve the trusted build. The tested setup covers Inertia page visits, partial reloads and writes with public production assets. Livewire, SSR, Vite development servers and multi-origin assets are outside this coverage. [Integration test](../tests/durable_admission/phase4.rs)
+
+## Tenant admin routes
+
+Mount durable tenant admission and authenticated session middleware before tenant admin routes. Enable session CSRF protection for browser writes. Attach `permissions.require_permission("view")?` to reads and the appropriate action permission to each write. Register permissions from trusted route configuration. The middleware uses the authenticated `Identity` extension and checks current tenant roles before calling the handler.
+
+Use the checked catalog's `current()` connection in tenant handlers and accept local record IDs. Keep central actions on a separate route group with independent operator authentication and policy. Issue a matching central grant only after that policy authorizes the action. [Runnable admin integration](../tests/durable_admission/phase4.rs)
+
+## Rust scope helpers
+
+Use `within_central(&verifier, async { ... })` for an operation on a centrally bound service. Use `within_tenant(&owner_snapshot, async { ... })` for an operation bound to a tenant resource. Capture these bindings during trusted setup. The helpers check the existing scope without issuing a grant or switching tenants. Use `run_central` or `run_tenant` with an application-authorized grant to enter a scope.
+
+```rust
+let report = within_central(&registry_verifier, async {
+    registry.list().await
+}).await??;
+
+let record = within_tenant(&record_owner, async {
+    connection.find::<Record>("records", 1).await
+}).await??;
+```
+
+The outer result reports a scope error. `Missing` means there is no active scope, `Conflict` means the scope, issuer or tenant does not match, and `Stale` means authority was rotated or revoked. The inner result comes from the operation. The helpers check scope on every poll. Keep the catalog's own durable admission and lease checks in place for database work. [Runnable scope tests](../tests/foundation.rs)
 
 ## Phase 5C review boundaries
 

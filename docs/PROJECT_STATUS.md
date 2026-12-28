@@ -1,6 +1,6 @@
 # Project status
 
-**Phase 5B and 5C merged.** PR #40 merged at `a9ec967` and PR #39 at `6eb63ab`. Local evidence and the remaining decisions are recorded in the [Phase 5 sign-off review](#phase-5-sign-off-review).
+**Phase 5B and 5C signed off on 28 December 2026 for the tested Linux lab.** The owner accepted the [exact-commit local evidence](#phase-5-sign-off-evidence) for 31 mandatory requirements. PR #40 merged at `a9ec967` and PR #39 at `6eb63ab`. The [remaining full-parity work](#remaining-full-parity-work) tracks the boundaries of that approval.
 
 **Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.
 
@@ -18,9 +18,9 @@ The Phase 1 review follow-up covers concurrent writes through the durable SQLite
 
 **Repository:** [educonectgh/rust-tenancy-lab](https://github.com/educonectgh/rust-tenancy-lab)
 
-## Phase 5 sign-off review
+## Phase 5 sign-off evidence
 
-Phase 5A has eight signed-off requirements. The remaining 31 mandatory 5B and 5C rows await owner acceptance. OPS-08 is optional and has in-process workflow evidence. The [5B guide](PHASE_5B.md) and [5C guide](PHASE_5C.md) identify the relevant tests per row.
+All 39 mandatory Phase 5 rows have lab-scope approval: eight in [Phase 5A](PHASE_5A.md#owner-sign-off), nine in [Phase 5B](PHASE_5B.md#owner-sign-off) and 22 in [Phase 5C](PHASE_5C.md#owner-sign-off). Optional OPS-08 has in-process workflow evidence. Persistent scheduling and resume remain deferred.
 
 On main at `6eb63ab937bfa5e8fc44746a1c8a11bc96be05c3`, 127 local test executions passed, including the PostgreSQL, MySQL, MariaDB and Redis runs below. Formatting and strict all-feature Clippy passed.
 
@@ -34,16 +34,68 @@ The follow-up at `c7e078961188a8fa187eb7e299b173bb7129be37` adds PostgreSQL comm
 | Redis scoped store | `cargo test --locked --offline --all-features --test durable_admission res_04_ -- --ignored` |
 | Formatting and lint | `cargo fmt --all --check` and `cargo clippy --locked --offline --all-features --all-targets -- -D warnings` |
 
-The environment used Linux, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, MySQL 9.7.4.1, MariaDB 12.3.4 and a disposable Redis 7 Alpine instance. The server and Redis checks use synthetic loopback fixtures. GitHub Actions were skipped.
+The environment used Linux, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, MySQL 9.7.4.1, MariaDB 12.3.4 and a disposable Redis 7 Alpine instance. The server and Redis checks used synthetic loopback fixtures. The owner accepted these local results for the lab sign-off. GitHub Actions were skipped on the reviewed commits. The 5B and 5C guides record the earlier hosted checks and the later billing block.
 
-The proposed [Phase 5B sign-off](PHASE_5B.md#proposed-owner-sign-off) and [Phase 5C sign-off](PHASE_5C.md#proposed-owner-sign-off) are ready for owner review. The outstanding decisions are below.
+## Phase 6 regression baseline
 
-- **OPS-07/08.** Accept authorized guarded groups and checkpointed steps as the batch and chain equivalent, or require native integration. Decide whether to defer optional durable workflow scheduling.
-- **DB-29.** Accept replay from reviewed migrations and the verified catalog for the supported dedicated database strategies. Broader schema objects and shared server layouts require additional evidence.
-- **FEAT-05/06/07.** Accept the versioned application pivot and tombstone contract. Application business record cleanup and custom fields remain listener responsibilities.
-- **RES-13/16/17.** Decide whether controlled transport and signed channel authorization evidence suffice for lab sign-off or require live provider and WebSocket checks. Ambiguous sends require reconciliation before resending.
-- **RES-07/14/20.** Accept trusted HTTPS origins, application-supplied safe paths and public production Vite entries, or require storage origin overrides, shared-host path routing signatures or additional Vite modes.
-- **Evidence gate.** Decide whether exact-commit local results satisfy the Phase 5 review while hosted CI is skipped. Record any staged scope adjustment before signing off. Any mandatory behavior outside that scope remains open.
+The owner approved the [Phase 6 lab scope](PHASE_6.md#owner-approval) on 2026-12-28 using the passing local regression matrix at `c8536ee`. The earlier baseline below is retained for comparison.
+
+The local baseline passed on Linux with Rust 1.100.1 and Laravel Rust 0.7.0, using review commit `5c4fc5bda5d1c0346b964ace9abbb43d957cd27a` plus the [recovery fixture](../tests/recovery.rs) change (blob `05f54a4aaf56c5ee5866228760050a462ab29f62`). The run used locked dependencies and disposable stores.
+
+| Scope | Result |
+|---|---|
+| Default SQLite suite with loopback delivery | 196 passed with `cargo test --locked --offline --no-fail-fast -- --test-threads=4`. |
+| Driver-free suite | 48 passed with `cargo test --locked --offline --no-default-features -- --test-threads=1`. |
+| PostgreSQL 18.7 | Nine passed across `postgres_isolation`, `postgres_shared`, `postgres_shared_schema`, `postgres_replica`, and `postgres_tls` with `--all-features`. |
+| MySQL and MariaDB | Three passed per engine with [the replica fixture script](../tests/support/test_mysql_replica.sh), including isolation and physical replica routing. |
+| Redis 7 | The dedicated `res_04_` test passed against a disposable Redis instance with `--all-features -- --ignored`. |
+| Quality | Formatting and strict all-feature, all-target Clippy passed. |
+
+The synthetic recovery fixture starts a separate Laravel worker on the guarded SQLite queue, kills it during an admitted tenant transaction, and verifies rollback, live-worker reconciliation denial, offline lease archival and a write through a fresh tenant catalog. The old catalog is denied and the other tenant's record is preserved. [Recovery test](../tests/recovery.rs)
+
+DB-11 remains blocked on Laravel Rust 0.7.0. The native database API has a fixed driver set and no public driver registration. SQL Server needs an owner-approved integration path. [Driver enum](https://github.com/laravel/rust-framework/blob/8336a86f239bbc495434dc3fb99fad769ae12743/crates/database/src/db.rs#L100) · [Connection dispatch](https://github.com/laravel/rust-framework/blob/8336a86f239bbc495434dc3fb99fad769ae12743/crates/database/src/db/driver/options.rs#L45)
+
+## Interactive tenant shell evidence
+
+OPS-12 is implemented on the review branch for the Linux and SQLite lab. The native Laravel console test scripts two reads from the selected tenant, denies other-tenant and central access, and verifies that exit leaves neither tenant scope nor an execution lease. An authority rotation closes the shell before the next command runs. The ten focused operations tests passed with `cargo test --locked --offline --test durable_admission ops_`. [Test](../tests/durable_admission/phase5b.rs) · [Operator setup](../src/README.md#interactive-tenant-shell)
+
+## Tenant monitoring evidence
+
+FEAT-13 is implemented on the review branch for the Linux and SQLite lab. The test sends distinct HTTP responses and runs real guarded SQLite jobs for two tenants. Tenant A sees only its own trace and job. Tenant B's failed retry is visible only in B's view and to the explicitly authorized central operator. Prior revision events are hidden after rotation. Monitoring output omits fixture secrets from request paths, headers, query strings, job inputs and handler errors. The focused `feat_13_` test and all 198 tests in the default SQLite suite passed. [Test](../tests/durable_admission/sqlite_workers.rs) · [Setup and limits](../src/README.md#tenant-monitoring)
+
+## Tenant auth and permissions evidence
+
+FEAT-14 uses Laravel's public request guard with revision-scoped first-party bearer tokens and the existing browser session guard. The SQLite test verifies overlapping user IDs, issuer, audience and guard separation, live membership, exact-token revocation and tenant rotation. OAuth delegation and provider flows remain outside the tested contract. [Auth setup](../src/README.md#tenant-auth-and-api-tokens)
+
+FEAT-15 checks roles and per-object media ACLs against the live tenant store. Two independent registry and store handles exercise overlapping user IDs and filenames, deny an ungranted object and a different identity issuer, and observe role and ACL changes in A without affecting B. Mutable permission decisions are uncached. The focused `feat_14_` and `feat_15_` tests passed on Laravel Rust 0.7.0. [Permissions setup](../src/README.md#tenant-permissions-and-private-media) · [Tests](../tests/durable_admission/phase4.rs)
+
+## Tenant frontend evidence
+
+FEAT-16 passed locally on Laravel Rust 0.7.0 with `cargo test --locked --offline --features inertia --test durable_admission feat_16_`. The test renders native Inertia pages and a partial reload from admitted tenant scopes, resolves distinct registered Vite origins, denies cross-tenant cookies and missing or foreign CSRF tokens, and confirms a valid write changes A while leaving B's overlapping record intact. Coverage is limited to public fingerprinted production assets and the documented Inertia routes. [Integration setup](../src/README.md#tenant-frontend-routing) · [Test](../tests/durable_admission/phase4.rs)
+
+## Tenant admin evidence
+
+FEAT-17 passed locally with `cargo test --locked --offline --test durable_admission feat_17_`. Native Laravel routes authorize reads and writes separately after tenant admission and session CSRF protection. The SQLite fixture uses overlapping user and record IDs. A's editor cannot read or change B's record or create a tenant through the central operator route. B's viewer can read but cannot write B's record. Positive controls verify a scoped write and an independently authorized central action. [Admin setup](../src/README.md#tenant-admin-routes) · [Test](../tests/durable_admission/phase4.rs)
+
+## Local deployment evidence
+
+FEAT-18 passed on Linux with Podman, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, a temporary SQLite registry and Redis 7 Alpine. `TENANCY_CONTAINER_ENGINE=podman sh examples/deployment_lab.sh` verified tenant-distinct database rows and Redis values with overlapping keys, rejected missing and malformed ports, and failed readiness after each service was stopped. Readiness recovered after Redis restarted. Formatting, shell syntax and strict Clippy for the probe passed. [Reproduction and operational limits](../examples/DEPLOYMENT.md)
+
+## Rust scope helper evidence
+
+FEAT-19 exposes the existing issuer-bound central and tenant helpers as public Rust APIs. Foundation tests cover successful operations, explicit missing, conflicting and stale scope errors, and rejection when pending work is polled under a different scope. The locked driver-free foundation and default foundation and authority suites passed. [Helper setup](../src/README.md#rust-scope-helpers) · [Tests](../tests/foundation.rs)
+
+## Application integration documentation
+
+FEAT-20 documents the application's responsibilities for shared auth, billing, custom domains and HTTPS, including ownership verification, scoped authorization and failure recovery. The guide distinguishes tested package boundaries from provider workflows that require application verification. This is documentation evidence. [Application integration guide](APPLICATION_INTEGRATIONS.md)
+
+## Remaining full-parity work
+
+- **Lifecycle and fleet coverage (TEN-11–15, DB-28–30, OPS-13–14).** Additional provisioning strategies for the Phase 5A lifecycle require their own evidence. Server maintenance acceptance covers the documented dedicated database configurations. Schema replay for broader catalog objects and shared server layouts remains open. [Phase 5A](PHASE_5A.md) · [Phase 5B](PHASE_5B.md)
+- **Queue composition and scheduling (OPS-07–08).** Guarded batches and registered checkpointed steps are the accepted lab equivalent. Native batch and chain integration remains outside the verified scope. Durable scheduling and workflow resume are deferred optional work. [Queue boundaries](PHASE_5B.md#owner-sign-off)
+- **Assets, URLs and live delivery (RES-07/13/14/16/17/20).** Arbitrary storage origins, shared-host path signing, additional Vite modes, live provider acceptance and WebSocket delivery still need evidence. Ambiguous sends require reconciliation before retry. [Integration boundaries](PHASE_5C.md#owner-sign-off)
+- **Synchronization (FEAT-05–07).** Evidence covers versioned pivots and tombstones. Application business-record cleanup and custom fields remain listener responsibilities and need integration evidence if included in a parity claim. [Sync boundaries](PHASE_5C.md#recovery-and-security)
+- **Phase 6.** The owner approved OPS-12 and FEAT-13–20 for the tested lab. SQL Server (DB-11) remains the open mandatory implementation row and blocks full v4 parity. The broader gate still requires independent isolation review, benchmarks, a combined pilot, and a restore and rollback drill. Production migration, release and publication require separate owner approval. [Lab approval](PHASE_6.md#owner-approval) · [Acceptance catalog and phase gates](../SPEC.md#6-incremental-delivery-and-phase-gates)
 
 ## Completed or observed
 

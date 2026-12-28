@@ -1,16 +1,16 @@
 # Phase 5B review evidence
 
-## Proposed owner sign-off
+## Owner sign-off
 
-Approve Phase 5B for the tested Linux lab on Laravel Rust 0.7.0 and Rust 1.100.1. The acceptance scope covers CTX-05, DB-28 to DB-30, OPS-07, OPS-10, OPS-11, OPS-13 and OPS-14 within the limits below.
+On 28 December 2026, the project owner signed off Phase 5B for the tested Linux lab on Laravel Rust 0.7.0 and Rust 1.100.1. The acceptance covers CTX-05, DB-28 to DB-30, OPS-07, OPS-10, OPS-11, OPS-13 and OPS-14 within the limits below.
 
-- Accept guarded batches and registered checkpointed steps as the supported queue composition. Batch dispatch follows the caller's transaction and reports each send separately. Raw native batch and chain metadata stay blocked on the guarded connection.
-- Accept offline fleet maintenance, schema replay from reviewed migrations and reversible ledger compaction for the documented SQLite and dedicated PostgreSQL, MySQL and MariaDB configurations. Supported catalog objects define the replay scope. Operators must reconcile uncertain commits before retrying.
-- Accept the documented noninteractive console, with application authorization and explicit scope selection. Defer persistent scheduling and workflow resume under optional OPS-08. The lab evidence covers its in-process workflow only.
+- Guarded batches and registered checkpointed steps are the accepted queue composition. Batch dispatch follows the caller's transaction and reports each send separately. The guarded connection rejects raw native batch and chain metadata.
+- Acceptance covers offline fleet maintenance, schema replay from reviewed migrations and reversible ledger compaction for the documented SQLite and dedicated PostgreSQL, MySQL and MariaDB configurations. Supported catalog objects define the replay scope. Operators must reconcile uncertain commits before retrying.
+- Acceptance covers the documented noninteractive console with application authorization and explicit scope selection. Optional OPS-08 remains open for persistent scheduling and workflow resume. Its evidence covers in-process workflows.
 
-Use the [exact-commit local evidence](PROJECT_STATUS.md#phase-5-sign-off-review) for this decision while GitHub Actions are skipped. This proposal awaits owner approval, including acceptance of the local verification gate.
+The owner accepted the [exact-commit local evidence](PROJECT_STATUS.md#phase-5-sign-off-evidence) at `6eb63ab937bfa5e8fc44746a1c8a11bc96be05c3` and the follow-up checks at `c7e078961188a8fa187eb7e299b173bb7129be37` in place of hosted CI for this sign-off. The [full-parity gaps](PROJECT_STATUS.md#remaining-full-parity-work) remain open.
 
-[PR #38](https://github.com/educonectgh/rust-tenancy-lab/pull/38) was merged by the owner. [PR #40](https://github.com/educonectgh/rust-tenancy-lab/pull/40) followed at `a9ec967` and [PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) at `6eb63ab`. The target is Laravel Rust 0.7.0 on Linux with Rust 1.100.1 and locked dependencies. See the [current local evidence](PROJECT_STATUS.md#phase-5-sign-off-review).
+[PR #38](https://github.com/educonectgh/rust-tenancy-lab/pull/38) was merged by the owner. [PR #40](https://github.com/educonectgh/rust-tenancy-lab/pull/40) followed at `a9ec967` and [PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) at `6eb63ab`.
 
 The [initial SQLite run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908230) passed six named checks at `f487f21`. [Phase 4](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908216) passed after a rerun of RES-01. Local high-contention SQLite tests also encountered locked writers. Commit `ffbe3ba` queues transactions at one connection per registry handle. Independent handles still contend through SQLite. The [later hosted build](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52254804051) could not start because of the account billing gate.
 

@@ -3,11 +3,22 @@
 use super::*;
 use laravel::{
     crypt::Encrypter,
-    http::{HeaderValue, Middleware, Next, Request, Response, StatusCode, header},
+    http::{HeaderValue, Method, Middleware, Next, Request, Response, StatusCode, header},
 };
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
+use subtle::ConstantTimeEq;
+
+/// Expose only to the authenticated frontend, for its X-CSRF-TOKEN header.
+#[derive(Clone)]
+pub struct CsrfToken(String);
+
+impl CsrfToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// Request extension for a logout route. The guard invalidates the rotated
 /// stamp and expires the client cookie before returning the response.
@@ -47,6 +58,13 @@ struct Stamp {
     identity: Identity,
     until: u64,
     nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    csrf: Option<String>,
+}
+
+enum AuthenticationError {
+    Session,
+    Csrf,
 }
 
 type Active = BTreeMap<String, u64>;
@@ -113,6 +131,7 @@ impl Sessions {
                 identity,
                 until: expires(self.ttl)?,
                 nonce: nonce()?,
+                csrf: None,
             })
         })
         .await?;
@@ -153,14 +172,18 @@ impl Sessions {
         Ok(id)
     }
 
-    async fn change(&self, s: &Stamp, previous: Option<&str>, insert: bool) -> laravel::Result<()> {
+    async fn require_stamp_scope(&self, s: &Stamp) -> laravel::Result<()> {
         scoped(self.store.registry(), async |rev| {
             if rev.tenant_id().canonical_bytes() != s.tenant || rev.number() != s.revision {
                 return Err(denied());
             }
             Ok(())
         })
-        .await?;
+        .await
+    }
+
+    async fn change(&self, s: &Stamp, previous: Option<&str>, insert: bool) -> laravel::Result<()> {
+        self.require_stamp_scope(s).await?;
         self.store
             .update("session", false, |active: &mut Active| {
                 let now = clock()?;
@@ -190,7 +213,16 @@ impl Sessions {
         request: &Request,
         policy: &impl Membership,
     ) -> laravel::Result<(Identity, String)> {
-        let mut s = self.open(cookie)?;
+        let (identity, cookie, _) = self.rotate(self.open(cookie)?, request, policy).await?;
+        Ok((identity, cookie))
+    }
+
+    async fn rotate(
+        &self,
+        mut s: Stamp,
+        request: &Request,
+        policy: &impl Membership,
+    ) -> laravel::Result<(Identity, String, Option<CsrfToken>)> {
         let old = std::mem::replace(&mut s.nonce, nonce()?);
         self.change(&s, Some(&old), true).await?;
         let tenant = crate::current_tenant()?;
@@ -203,13 +235,14 @@ impl Sessions {
             return Err(denied());
         }
         let next = self.key.encrypt(&s)?;
-        Ok((s.identity, next))
+        Ok((s.identity, next, s.csrf.map(CsrfToken)))
     }
 
     pub fn middleware<P: Membership>(self: Arc<Self>, policy: P) -> SessionGuard<P> {
         SessionGuard {
             sessions: self,
             policy,
+            csrf: false,
         }
     }
 }
@@ -217,9 +250,17 @@ impl Sessions {
 pub struct SessionGuard<P> {
     sessions: Arc<Sessions>,
     policy: P,
+    csrf: bool,
 }
 impl<P: Membership> SessionGuard<P> {
-    async fn authorize(&self, request: &Request) -> laravel::Result<(Identity, String)> {
+    /// Require a session-bound X-CSRF-TOKEN header for unsafe methods, even
+    /// when browser fetch metadata reports the request as same-origin.
+    pub fn protect_against_csrf(mut self) -> Self {
+        self.csrf = true;
+        self
+    }
+
+    fn cookie<'a>(&self, request: &'a Request) -> laravel::Result<&'a str> {
         let mut found = None;
         for header in request.headers().get_all(header::COOKIE) {
             for item in header.to_str()?.split(';') {
@@ -229,18 +270,63 @@ impl<P: Membership> SessionGuard<P> {
                 }
             }
         }
+        found.ok_or_else(denied)
+    }
+
+    async fn authorize(
+        &self,
+        request: &Request,
+    ) -> Result<(Identity, String, Option<CsrfToken>), AuthenticationError> {
+        let mut stamp = self
+            .cookie(request)
+            .and_then(|value| self.sessions.open(value))
+            .map_err(|_| AuthenticationError::Session)?;
+        if self.csrf {
+            if matches!(
+                *request.method(),
+                Method::GET | Method::HEAD | Method::OPTIONS
+            ) {
+                if stamp.csrf.is_none() {
+                    stamp.csrf = Some(nonce().map_err(|_| AuthenticationError::Session)?);
+                }
+            } else {
+                self.sessions
+                    .require_stamp_scope(&stamp)
+                    .await
+                    .map_err(|_| AuthenticationError::Session)?;
+                let mut headers = request.headers().get_all("x-csrf-token").iter();
+                let valid = headers.next().is_some_and(|header| {
+                    stamp
+                        .csrf
+                        .as_ref()
+                        .is_some_and(|csrf| bool::from(csrf.as_bytes().ct_eq(header.as_bytes())))
+                }) && headers.next().is_none();
+                if !valid {
+                    return Err(AuthenticationError::Csrf);
+                }
+            }
+        }
         self.sessions
-            .authenticate(found.ok_or_else(denied)?, request, &self.policy)
+            .rotate(stamp, request, &self.policy)
             .await
+            .map_err(|_| AuthenticationError::Session)
     }
 }
 impl<P: Membership> Middleware for SessionGuard<P> {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let mut response = match self.authorize(&request).await {
-            Ok((identity, token)) if request.extension::<Identity>().is_none() => {
+            Ok((identity, token, csrf))
+                if request.extension::<Identity>().is_none()
+                    && request.extension::<CsrfToken>().is_none() =>
+            {
                 let control = SessionControl::default();
                 request.extensions_mut().insert(control.clone());
                 request.extensions_mut().insert(identity);
+                if self.csrf
+                    && let Some(csrf) = csrf
+                {
+                    request.extensions_mut().insert(csrf);
+                }
                 let mut response = next.run(request).await;
                 let value = if control.0.load(Ordering::Acquire) {
                     self.sessions.end(&token).await?;
@@ -254,6 +340,13 @@ impl<P: Membership> Middleware for SessionGuard<P> {
                 ))?;
                 header.set_sensitive(true);
                 response.headers_mut().append(header::SET_COOKIE, header);
+                response
+            }
+            Err(AuthenticationError::Csrf) => {
+                let mut response = Response::new(StatusCode::FORBIDDEN);
+                response
+                    .headers_mut()
+                    .insert("x-csrf-error", HeaderValue::from_static("token-mismatch"));
                 response
             }
             _ => Response::new(StatusCode::UNAUTHORIZED),

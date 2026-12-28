@@ -12,6 +12,7 @@ use crate::{
 use crate::{
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
     persistent_registry::RegistryError,
+    resources::monitoring::{EventKind, Monitor},
 };
 
 /// Application policy for a caller and the tenant identifier selected by a route.
@@ -144,6 +145,7 @@ pub struct ResolveDurableTenant<A> {
     maintenance_status: StatusCode,
     authorizer: A,
     key_parser: Box<KeyParser>,
+    monitor: Option<std::sync::Arc<Monitor>>,
 }
 
 #[cfg(feature = "sqlite")]
@@ -155,7 +157,15 @@ impl<A> ResolveDurableTenant<A> {
             maintenance_status: StatusCode::SERVICE_UNAVAILABLE,
             authorizer,
             key_parser: Box::new(str::parse),
+            monitor: None,
         }
+    }
+
+    /// Record minimal trace metadata for admitted routes.
+    pub fn with_monitor(mut self, monitor: std::sync::Arc<Monitor>) -> laravel::Result<Self> {
+        monitor.check_registry(self.authority.registry())?;
+        self.monitor = Some(monitor);
+        Ok(self)
     }
 
     /// Opt in to a single x-tenancy-bypass header on this route.
@@ -236,7 +246,32 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
         };
         let mut request = request;
         request.headers_mut().remove("x-tenancy-bypass");
-        match run_durable_tenant(grant, async { Ok(next.run(request).await) }).await {
+        match run_durable_tenant(grant, async {
+            let Some(monitor) = &self.monitor else {
+                return Ok(next.run(request).await);
+            };
+            use crate::resources::Outcome;
+            let start = std::time::Instant::now();
+            let response = next.run(request).await;
+            let status = response.status();
+            let outcome = if status.is_server_error() {
+                Outcome::Failed
+            } else if status.is_client_error() {
+                Outcome::Denied
+            } else {
+                Outcome::Success
+            };
+            let elapsed_ms = start.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            let _ = monitor
+                .record_tenant(EventKind::Trace {
+                    outcome,
+                    elapsed_ms,
+                })
+                .await;
+            Ok(response)
+        })
+        .await
+        {
             Ok(response) => Ok(no_store(response)),
             Err(error)
                 if error.downcast_ref::<RegistryError>() == Some(&RegistryError::Maintenance) =>

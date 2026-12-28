@@ -212,23 +212,21 @@ impl SqliteRegistry {
     pub async fn domains(&self, owner: &RegistryRevision) -> laravel::Result<Vec<String>> {
         self.authority.require_central()?;
         self.verify_store_revision(owner)?;
-        self.transact(async |tx| {
-            let row = tx
-                .query(
-                    "SELECT identity, revision, active, metadata
-                     FROM tenancy_registry WHERE identity = ?",
-                )
-                .bind(owner.tenant_id().canonical_bytes())
-                .select_one_as::<StoredRecord>()
-                .await?
-                .ok_or(RegistryError::StaleRevision)?
-                .validate(&self.registry_id)?;
-            if !row.is_active() || row.revision() != owner {
-                return Err(RegistryError::StaleRevision.into());
-            }
-            names(tx, owner.tenant_id()).await
-        })
-        .await
+        self.transact(async |tx| self.active_domains(tx, owner).await)
+            .await
+    }
+
+    pub(crate) async fn active_domains(
+        &self,
+        tx: &mut Transaction<'_>,
+        owner: &RegistryRevision,
+    ) -> laravel::Result<Vec<String>> {
+        let row = self
+            .read_record(tx, owner.tenant_id())
+            .await?
+            .filter(|row| row.is_active() && row.revision() == owner)
+            .ok_or(RegistryError::StaleRevision)?;
+        names(tx, row.tenant_id()).await
     }
 
     /// Move one name under central authority, fencing both observations.

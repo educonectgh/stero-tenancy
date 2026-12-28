@@ -292,6 +292,17 @@ impl DurableExecution {
         Ok(())
     }
 
+    pub(crate) async fn domains(&self, registry: &SqliteRegistry) -> laravel::Result<Vec<String>> {
+        if !std::ptr::eq(self.registry.as_ref(), registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        registry
+            .tenant_transaction(&self.owner, async |tx| {
+                registry.active_domains(tx, self.lease.revision()).await
+            })
+            .await
+    }
+
     pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {
         self.registry.acquire_operation(owner, &self.lease).await
     }

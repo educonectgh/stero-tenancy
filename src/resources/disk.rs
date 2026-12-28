@@ -209,9 +209,10 @@ use std::{
 pub struct Disk {
     registry: Arc<SqliteRegistry>,
     root: File,
+    binding: String,
 }
 
-fn filename(name: &str) -> laravel::Result<()> {
+pub(super) fn filename(name: &str) -> laravel::Result<()> {
     if name.is_empty()
         || name.len() > 128
         || name.starts_with('.')
@@ -305,7 +306,18 @@ impl Disk {
             return Err(denied());
         }
         let root = child(&root, suffix)?;
-        Ok(Self { registry, root })
+        Ok(Self {
+            registry,
+            root,
+            binding,
+        })
+    }
+
+    pub(super) fn binding(&self, registry: &Arc<SqliteRegistry>) -> laravel::Result<&str> {
+        if !Arc::ptr_eq(registry, &self.registry) {
+            return Err(denied());
+        }
+        Ok(&self.binding)
     }
 
     async fn with_dir<T>(

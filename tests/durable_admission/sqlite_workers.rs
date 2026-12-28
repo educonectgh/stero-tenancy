@@ -170,6 +170,230 @@ async fn sqlite_worker_app(
     Ok((app, queue))
 }
 
+struct MonitorPolicy;
+
+impl TenantAuthorizer for MonitorPolicy {
+    async fn allows(&self, request: &Request, id: &TenantId) -> laravel::Result<bool> {
+        Ok(request
+            .headers()
+            .get("x-fixture-tenant")
+            .and_then(|value| value.to_str().ok())
+            == Some(id.as_str()))
+    }
+}
+
+#[tokio::test]
+async fn feat_13_monitor_scopes_http_traces_and_job_attempts() -> laravel::Result<()> {
+    use rust_tenancy_lab::resources::{
+        Outcome,
+        monitoring::{AttemptState, EventKind, Monitor},
+    };
+
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let monitor = Arc::new(
+        run_central(node.issuer.grant_central()?, async {
+            Monitor::new(node.registry.clone())
+        })
+        .await??,
+    );
+    let resolver =
+        ResolveDurableTenant::new(node.authority(), MonitorPolicy).with_monitor(monitor.clone())?;
+    assert!(
+        ResolveDurableTenant::new(fixture.second.authority(), MonitorPolicy)
+            .with_monitor(monitor.clone())
+            .is_err()
+    );
+    let reads = monitor.clone();
+    let http = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(resolver)
+                    .group(|router| {
+                        router.get("/trace-secret", || async {
+                            use laravel::http::{Response, StatusCode};
+                            let status = if current_tenant()?.as_str() == "school-a" {
+                                StatusCode::OK
+                            } else {
+                                StatusCode::UNPROCESSABLE_ENTITY
+                            };
+                            Ok::<_, laravel::Error>(Response::new(status))
+                        });
+                        router.get("/monitor", move || {
+                            let reads = reads.clone();
+                            async move {
+                                let events = reads.tenant_events().await?;
+                                Ok::<_, laravel::Error>(serde_json::to_string(&events)?)
+                            }
+                        });
+                    });
+            });
+        })
+        .create();
+    for (id, status) in [(a, 200), (b, 422)] {
+        http.get(format!(
+            "/schools/{}/trace-secret?token=query-secret",
+            id.as_str()
+        ))
+        .header("x-fixture-tenant", id.as_str())
+        .header("authorization", "Bearer header-secret")
+        .await
+        .assert_status(status);
+    }
+    http.get("/schools/school-b/monitor")
+        .header("x-fixture-tenant", a.as_str())
+        .await
+        .assert_not_found();
+
+    let dir = fixture.directory.path();
+    let broker = dir.join("monitor-queue.sqlite");
+    std::fs::File::create_new(&broker)?;
+    let mut queue = service(node, QueueKeys::new("monitor".into(), queue_key(3))?)?
+        .with_monitor(monitor.clone())?;
+    queue.register("operation-secret", JobScope::Tenant, |_| async {
+        if current_tenant()?.as_str() == "school-b" {
+            return Err(io::Error::other("handler-secret").into());
+        }
+        Ok(())
+    })?;
+    queue.register("central-probe", JobScope::Central, |_| async { Ok(()) })?;
+    let (worker, queue) =
+        sqlite_worker_app(node, &dir.join("monitor-failed.sqlite"), &broker, queue).await?;
+    initialize_queue(&worker).await?;
+    let ttl = Duration::from_secs(300);
+    let mut jobs = Vec::new();
+    for id in [a, b] {
+        jobs.push(
+            worker
+                .scope(async || {
+                    run_durable_tenant(node.grant(id).await, async {
+                        queue
+                            .dispatch_tenant("operation-secret", &["input-secret".parse()?], ttl)
+                            .await
+                    })
+                    .await
+                })
+                .await?,
+        );
+    }
+    let central = worker
+        .scope(async || {
+            run_central(
+                node.issuer.grant_central()?,
+                queue.dispatch_central("central-probe", &[], ttl),
+            )
+            .await?
+        })
+        .await?;
+    drain_queue(&worker).await;
+    drain_queue(&worker).await;
+
+    let own = run_durable_tenant(node.grant(a).await, async {
+        assert!(monitor.tenant_events_central(b).await.is_err());
+        assert!(monitor.central_events().is_err());
+        monitor.tenant_events().await
+    })
+    .await?;
+    assert_eq!(own.len(), 3);
+    assert!(matches!(
+        own[0].kind,
+        EventKind::Trace {
+            outcome: Outcome::Success,
+            ..
+        }
+    ));
+    for (event, state) in own[1..]
+        .iter()
+        .zip([AttemptState::Started, AttemptState::HandlerSucceeded])
+    {
+        assert_eq!(
+            event.kind,
+            EventKind::Job {
+                id: jobs[0],
+                attempt: 1,
+                state
+            }
+        );
+    }
+    let for_b = run_durable_tenant(node.grant(b).await, monitor.tenant_events()).await?;
+    assert_eq!(for_b.len(), 5);
+    assert!(matches!(
+        for_b[0].kind,
+        EventKind::Trace {
+            outcome: Outcome::Denied,
+            ..
+        }
+    ));
+    assert!(
+        for_b[1..]
+            .iter()
+            .all(|event| matches!(event.kind, EventKind::Job { id, .. } if id == jobs[1]))
+    );
+    assert!(matches!(
+        for_b[4].kind,
+        EventKind::Job {
+            state: AttemptState::HandlerFailed,
+            attempt: 2,
+            ..
+        }
+    ));
+
+    run_central(node.issuer.grant_central()?, async {
+        assert_eq!(monitor.tenant_events_central(b).await?, for_b);
+        let events = monitor.central_events()?;
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event.kind, EventKind::Job { id, .. } if id == central))
+        );
+        assert!(monitor.tenant_events().await.is_err());
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    assert!(monitor.tenant_events().await.is_err());
+    let serialized = serde_json::to_string(&own)?;
+    let response = http
+        .get("/schools/school-a/monitor")
+        .header("x-fixture-tenant", a.as_str())
+        .await;
+    response
+        .assert_ok()
+        .assert_header("cache-control", "no-store")
+        .assert_see(&serialized);
+    for secret in [
+        "trace-secret",
+        "query-secret",
+        "header-secret",
+        "operation-secret",
+        "input-secret",
+        "handler-secret",
+        "school-a",
+        "school-b",
+    ] {
+        assert!(!serialized.contains(secret));
+        assert!(!serde_json::to_string(&for_b)?.contains(secret));
+    }
+    response
+        .assert_dont_see(&jobs[1].to_string())
+        .assert_dont_see(&central.to_string());
+    node.rotate(a).await;
+    assert!(
+        run_durable_tenant(node.grant(a).await, monitor.tenant_events())
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        run_durable_tenant(node.grant(b).await, monitor.tenant_events()).await?,
+        for_b
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ops_07_mixed_batch_scope_and_uniqueness() -> laravel::Result<()> {
     use rust_tenancy_lab::queue::BatchMember;

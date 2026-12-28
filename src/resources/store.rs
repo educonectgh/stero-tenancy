@@ -162,14 +162,41 @@ impl Store {
         }
     }
 
+    pub(super) async fn read<T, S: Default + serde::de::DeserializeOwned>(
+        &self,
+        class: &str,
+        read: impl FnOnce(S) -> laravel::Result<T>,
+    ) -> laravel::Result<T> {
+        scoped(self.registry(), async |rev| {
+            if self.owner.as_ref().is_some_and(|id| id != rev.tenant_id()) {
+                return Err(denied());
+            }
+            let key = self.tenant_key(class, rev);
+            let state = match self.load(&key).await? {
+                Some(value) => serde_json::from_str(&value).map_err(|_| denied())?,
+                None => S::default(),
+            };
+            read(state)
+        })
+        .await
+    }
+
+    fn tenant_key(&self, class: &str, rev: &RegistryRevision) -> String {
+        format!(
+            "{}:{class}:{}:{}",
+            self.prefix,
+            hex(&rev.tenant_id().canonical_bytes()),
+            rev.number()
+        )
+    }
+
     pub(super) async fn update<T, S: Default + Serialize + serde::de::DeserializeOwned>(
         &self,
         class: &str,
         central: bool,
         apply: impl Fn(&mut S) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
-        let edit = async |suffix: String| {
-            let key = format!("{}:{class}:{suffix}", self.prefix);
+        let edit = async |key: String| {
             for _ in 0..32 {
                 let prepared = async {
                     let old = self.load(&key).await?;
@@ -201,19 +228,14 @@ impl Store {
             if self.owner.is_some() {
                 return Err(denied());
             }
-            return crate::scope::within_central(self.registry.verifier(), edit("central".into()))
-                .await??;
+            let key = format!("{}:{class}:central", self.prefix);
+            return crate::scope::within_central(self.registry.verifier(), edit(key)).await??;
         }
         scoped_operation(&self.registry, async |rev| {
             if self.owner.as_ref().is_some_and(|id| id != rev.tenant_id()) {
                 return Ok(Err(denied()));
             }
-            edit(format!(
-                "{}:{}",
-                hex(&rev.tenant_id().canonical_bytes()),
-                rev.number()
-            ))
-            .await
+            edit(self.tenant_key(class, rev)).await
         })
         .await
     }

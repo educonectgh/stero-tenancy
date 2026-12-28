@@ -186,7 +186,12 @@ async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Outpu
     run_scoped(scope, parent, operation).await
 }
 
-pub(crate) async fn within_central<F: Future>(
+/// Poll an operation only inside the verifier's already-authorized central scope.
+///
+/// Callers without that scope receive [`ScopeError::Missing`] or
+/// [`ScopeError::Conflict`] before the operation runs. This helper cannot
+/// enter central scope. Use [`run_central`] with a grant for scope entry.
+pub async fn within_central<F: Future>(
     verifier: &AuthorityVerifier,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
@@ -199,8 +204,13 @@ pub(crate) fn require_owner(owner: &TenantSnapshot) -> Result<(), ScopeError> {
     owner.matches(&current()?.credential)
 }
 
-#[cfg(feature = "sqlite")]
-pub(crate) async fn within_tenant<F: Future>(
+/// Poll an operation only inside the already-authorized tenant scope that
+/// matches the owner's issuer, identity and generation.
+///
+/// Capture the owner snapshot in trusted code. A snapshot cannot enter a
+/// scope or replace resource-specific checks such as durable database leases.
+/// Use [`run_tenant`] with a grant for scope entry.
+pub async fn within_tenant<F: Future>(
     owner: &TenantSnapshot,
     operation: F,
 ) -> Result<F::Output, ScopeError> {

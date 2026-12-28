@@ -1,12 +1,18 @@
 use laravel::{
+    Application,
+    config::Env,
     config::database::{ConnectionConfig, Database, SqliteOptions},
-    db::DatabaseManager,
+    config::queue::ConnectionConfig as QueueConnection,
+    crypt::{Cipher, Encrypter},
+    db::{self, DatabaseManager},
+    testing::MakesConsoleRequests,
 };
 use rust_tenancy_lab::{
     Authority,
     database::TenantDatabases,
     durable::{DurableAuthority, run_durable_tenant},
     persistent_registry::{Reconciliation, RegistryError, SqliteRegistry, TenantMetadata},
+    queue::{IdQueue, JobScope, QueueKeys},
     run_central,
 };
 use std::{
@@ -112,32 +118,96 @@ async fn crash_fixture() -> laravel::Result<()> {
     let issuer = Authority::new();
     let id = "school-a".parse()?;
     issuer.activate(&id)?;
-    let (grant, catalog) = run_central(issuer.grant_central()?, async {
+    let (grant, queue, driver) = run_central(issuer.grant_central()?, async {
         let registry = Arc::new(
             SqliteRegistry::open_sqlite(&issuer.verifier(), dir.join("central.sqlite")).await?,
         );
         let authority = DurableAuthority::new(issuer.clone(), registry.clone())?;
         let grant = authority.authorize(authority.observe(&id).await?)?;
-        let catalog = TenantDatabases::sqlite_durable_writable(
-            registry,
-            [(id, "school".into(), dir.join("a.sqlite"))],
-        )
-        .await?;
-        Ok::<_, laravel::Error>((grant, catalog))
+        let catalog = Arc::new(
+            TenantDatabases::sqlite_durable_writable(
+                registry,
+                [(id, "school".into(), dir.join("a.sqlite"))],
+            )
+            .await?,
+        );
+        let mut queue = IdQueue::new(
+            authority,
+            QueueKeys::new(
+                "fixture".into(),
+                Encrypter::new([3; 32], Cipher::Aes256Gcm)?,
+            )?,
+            "recovery".into(),
+            "recovery".into(),
+        )?;
+        let ready = dir.join("ready");
+        queue.register("interrupt-write", JobScope::Tenant, move |_| {
+            let catalog = catalog.clone();
+            let ready = ready.clone();
+            async move {
+                catalog
+                    .current()?
+                    .transaction(async |tx| {
+                        tx.update_text("records", 1, "marker", "uncommitted")
+                            .await?;
+                        std::fs::write(ready, "ready")?;
+                        std::future::pending::<laravel::Result<()>>().await
+                    })
+                    .await
+            }
+        })?;
+        let queue = Arc::new(queue);
+        queue.install().await?;
+        let broker = dir.join("queue.sqlite");
+        std::fs::File::create_new(&broker)?;
+        let driver = queue.sqlite_driver(&broker).await?;
+        Ok::<_, laravel::Error>((grant, queue, driver))
     })
     .await??;
-    run_durable_tenant(grant, async {
-        catalog
-            .current()?
-            .transaction(async |tx| {
-                tx.update_text("records", 1, "marker", "uncommitted")
-                    .await?;
-                std::fs::write(dir.join("ready"), "ready")?;
-                std::future::pending::<laravel::Result<()>>().await
-            })
-            .await
+    mod queue_tables {
+        laravel::queue::tables!();
+    }
+
+    let worker_database = dir.join("worker.sqlite");
+    let instance = queue.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.database.default = "recovery".into();
+            config.database.connections.insert(
+                "recovery".into(),
+                ConnectionConfig::sqlite(
+                    SqliteOptions::new()
+                        .filename(&worker_database)
+                        .create_if_missing(true),
+                ),
+            );
+            config.queue.add_connection(
+                "recovery",
+                QueueConnection::custom("recovery").queue("recovery"),
+            );
+        })
+        .with_services(move |app| {
+            app.instance(instance);
+            app.queue().extend("recovery", move |_, _| {
+                let driver = driver.clone();
+                async move { Ok(driver) }
+            });
+        })
+        .create();
+    app.scope(async || {
+        db::transaction(queue_tables::migrate).await?;
+        run_durable_tenant(
+            grant,
+            queue.dispatch_tenant("interrupt-write", &[], Duration::from_secs(300)),
+        )
+        .await
     })
-    .await
+    .await?;
+    app.command("queue:work recovery --queue=recovery --stop-when-empty --sleep=0")
+        .await
+        .assert_successful();
+    Err(std::io::Error::other("fixture worker exited before interruption").into())
 }
 
 struct Worker(std::process::Child);
@@ -253,7 +323,7 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
             .as_deref(),
         Some("initial")
     );
-    let grant = run_central(issuer.grant_central()?, async {
+    let (grant, resumed_catalog) = run_central(issuer.grant_central()?, async {
         assert!(
             registry
                 .reconcile_stopped_workers(record.revision(), review)
@@ -300,7 +370,13 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
             .await?;
         assert_eq!(rows, Some(2));
         let durable = DurableAuthority::new(issuer.clone(), registry.clone())?;
-        Ok::<_, laravel::Error>(durable.authorize(durable.observe(&id).await?)?)
+        let grant = durable.authorize(durable.observe(&id).await?)?;
+        let resumed_catalog = TenantDatabases::sqlite_durable_writable(
+            registry.clone(),
+            [(id.clone(), "a".into(), dir.path().join("a.sqlite"))],
+        )
+        .await?;
+        Ok::<_, laravel::Error>((grant, resumed_catalog))
     })
     .await??;
     // The SQLite engine removes A's sidecars on clean close after the stopped
@@ -318,5 +394,16 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
             .as_deref(),
         Some("other")
     );
-    run_durable_tenant(grant, async { Ok(()) }).await
+    run_durable_tenant(grant, async {
+        assert!(catalog.current().is_err());
+        assert_eq!(
+            resumed_catalog
+                .current()?
+                .update_text("records", 1, "marker", "recovered")
+                .await?,
+            1
+        );
+        Ok(())
+    })
+    .await
 }

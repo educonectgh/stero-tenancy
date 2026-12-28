@@ -1,7 +1,8 @@
 //! Register only in the trusted operator application.
 use super::{
-    DurableAuthority,
+    DurableAuthority, DurableCandidate,
     execution::{FailurePolicy, Outcome, Selection},
+    run_durable_tenant,
 };
 use crate::{
     ScopeError, TenantId,
@@ -10,7 +11,7 @@ use crate::{
 };
 use laravel::{
     Result,
-    console::{Console, clap},
+    console::{Console, PromptError, clap},
     container::Inject,
 };
 use std::{
@@ -226,6 +227,81 @@ fn parse_target(value: &str) -> Result<TenantId> {
 }
 
 impl FleetCommand {
+    async fn shell(&self, console: &mut Console, service: &FleetConsole) -> Result<u8> {
+        let [target] = self.tenant.as_slice() else {
+            return Ok(2);
+        };
+        if self.central || self.all || self.status.is_some() || !self.args.is_empty() {
+            return Ok(2);
+        }
+        let id = parse_target(target)?;
+        let issuer = &service.issuer;
+        let operator = &service.operator;
+        let candidate = run_central(issuer.grant_central()?, async {
+            if !operator.permit("shell", &[], Some(&id)) {
+                return Err(ScopeError::Conflict.into());
+            }
+            issuer.observe(&id).await
+        })
+        .await??;
+        let target = label(&id);
+        let prompt = format!("{target}>");
+        loop {
+            let line = match console.ask(prompt.clone()).await {
+                Ok(line) => line,
+                Err(PromptError::Cancelled) => return Ok(130),
+                Err(error) => {
+                    console.error(error.to_string());
+                    return Ok(1);
+                }
+            };
+            let mut words = line.split_ascii_whitespace();
+            let Some(command) = words.next() else {
+                continue;
+            };
+            let args = words.map(str::to_owned).collect::<Vec<_>>();
+            if command == "exit" && args.is_empty() {
+                return Ok(0);
+            }
+            if matches!(command, "exit" | "shell" | "tenancy:fleet")
+                || !command.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+                || args.iter().any(|arg| {
+                    let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+                    matches!(name, "--central" | "--tenant" | "--all")
+                })
+            {
+                console.error("Shell command denied.");
+                continue;
+            }
+
+            let result = run_central(issuer.grant_central()?, async {
+                if !operator.permit("shell", &[], Some(&id)) {
+                    return Err(ScopeError::Conflict.into());
+                }
+                if !operator.permit(command, &args, Some(&id)) {
+                    return Ok(None);
+                }
+                // Reissue against the opening observation, so policy can deny
+                // new commands without refreshing either tenant generation.
+                let grant = issuer.authorize(DurableCandidate {
+                    registry: candidate.registry.clone(),
+                    owner: candidate.owner.clone(),
+                    revision: candidate.revision.clone(),
+                })?;
+                run_durable_tenant(grant, async {
+                    operator.invoke(command.to_owned(), args).await
+                })
+                .await
+                .map(Some)
+            })
+            .await??;
+            match result {
+                Some(result) => result.report(console, &target),
+                None => console.error("Shell command denied."),
+            }
+        }
+    }
+
     async fn dispatch(&self, console: &mut Console, service: &FleetConsole) -> Result<u8> {
         let ids = self
             .tenant
@@ -457,6 +533,12 @@ impl FleetCommand {
 #[laravel::console::command]
 impl FleetCommand {
     async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
+        if self.command == "shell" {
+            return self.shell(console, &service).await.unwrap_or_else(|_| {
+                console.error("Tenant shell closed.");
+                1
+            });
+        }
         let Ok(grant) = service.issuer.authority.grant_central() else {
             return 1;
         };

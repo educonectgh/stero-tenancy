@@ -740,6 +740,643 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     Ok(())
 }
 
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn feat_16_inertia_frontend_isolates_pages_csrf_and_vite_urls() -> Result {
+    use laravel::inertia::{self, props};
+
+    struct PageDefaults;
+    impl inertia::Middleware for PageDefaults {
+        fn version(&self) -> Option<String> {
+            Some("fixture".into())
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let manifest = serde_json::json!({"app":{"file":"assets/app-a1b2c3d4.js","isEntry":true}});
+    run_central(node.issuer.grant_central()?, async {
+        for (id, host) in [(a, "a.test"), (b, "b.test")] {
+            let row = node.registry.get(id).await?.unwrap();
+            node.registry
+                .replace_domains(row.revision(), &[host])
+                .await?;
+        }
+        assert!(
+            node.registry
+                .current_vite_asset(&manifest, "app")
+                .await
+                .is_err()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    let sessions = login(&fixture, shared(&fixture).await?, None, "frontend", TTL).await?;
+    let cookie_a = format!("__Host-tenant={}", issue(&fixture, a, &sessions).await?);
+    let cookie_b = format!("__Host-tenant={}", issue(&fixture, b, &sessions).await?);
+    let catalog = node.catalog(&fixture.mappings).await;
+    let registry = node.registry.clone();
+    let admission = ResolveDurableTenant::new(
+        node.authority(),
+        RotatePolicy {
+            node: Arc::new(fixture.second),
+        },
+    );
+    let writes = Arc::new(AtomicUsize::new(0));
+    let handler_writes = writes.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                let writer = catalog.clone();
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .middleware(sessions.middleware(Policy(true)).protect_against_csrf())
+                    .middleware(inertia::middleware(PageDefaults))
+                    .group(|router| {
+                        router.get("/page", move |request: Request| {
+                            let catalog = catalog.clone();
+                            let registry = registry.clone();
+                            let manifest = manifest.clone();
+                            async move {
+                                let asset = registry.current_vite_asset(&manifest, "app").await?;
+                                let row = catalog.current()?.find::<Record>("records", 1).await?.unwrap();
+                                let csrf = request.extension::<CsrfToken>().unwrap().as_str();
+                                Ok::<_, laravel::Error>(inertia::render("School/Record", props! {
+                                    marker => row.marker, asset => asset, csrf => csrf.to_owned()
+                                }))
+                            }
+                        });
+                        router.post("/update", move || {
+                            let writer = writer.clone();
+                            let handler_writes = handler_writes.clone();
+                            async move {
+                                handler_writes.fetch_add(1, Ordering::SeqCst);
+                                let count = writer.current()?.update_text("records", 1, "marker", "updated").await?;
+                                assert_eq!(count, 1);
+                                Ok::<_, laravel::Error>("updated")
+                            }
+                        });
+                    });
+            });
+        })
+        .create();
+    let page = async |id: &str, cookie: &str| {
+        app.get(format!("/schools/{id}/page"))
+            .header("x-fixture-policy", "allow")
+            .header("x-inertia", "true")
+            .header("x-inertia-version", "fixture")
+            .header("cookie", cookie)
+            .await
+    };
+    let submit = async |id: &str, cookie: &str, csrf: &str| {
+        app.post(format!("/schools/{id}/update"))
+            .header("x-fixture-policy", "allow")
+            .header("x-inertia", "true")
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", cookie)
+            .header("x-csrf-token", csrf)
+            .await
+    };
+
+    page("school-b", &cookie_a).await.assert_status(401);
+    let first = page("school-a", &cookie_a).await;
+    let second = page("school-b", &cookie_b).await;
+    for (response, marker, host) in [(&first, "A", "a.test"), (&second, "B", "b.test")] {
+        response
+            .assert_ok()
+            .assert_header("x-inertia", "true")
+            .assert_header("cache-control", "no-store")
+            .assert_json_path("component", "School/Record")
+            .assert_json_path("props.marker", marker)
+            .assert_json_path(
+                "props.asset",
+                format!("https://{host}/build/assets/app-a1b2c3d4.js"),
+            );
+    }
+    let first_data = first.json();
+    let second_data = second.json();
+    let first_token = first_data["props"]["csrf"].as_str().unwrap();
+    let second_token = second_data["props"]["csrf"].as_str().unwrap();
+    assert_ne!(first_token, second_token);
+    let cookie_a = first
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let cookie_b = second
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    app.post("/schools/school-a/update")
+        .header("x-fixture-policy", "allow")
+        .header("x-inertia", "true")
+        .header("cookie", cookie_a)
+        .await
+        .assert_status(403);
+    submit("school-b", cookie_a, first_token)
+        .await
+        .assert_status(401);
+    for wrong in ["", second_token] {
+        submit("school-a", cookie_a, wrong)
+            .await
+            .assert_status(403)
+            .assert_header("x-csrf-error", "token-mismatch");
+    }
+    submit("school-b", cookie_b, first_token)
+        .await
+        .assert_status(403);
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    let updated = submit("school-a", cookie_a, first_token).await;
+    updated.assert_ok();
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    let cookie_a = updated
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let partial = app
+        .get("/schools/school-a/page")
+        .header("x-fixture-policy", "allow")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "fixture")
+        .header("x-inertia-partial-component", "School/Record")
+        .header("x-inertia-partial-data", "marker")
+        .header("cookie", cookie_a)
+        .await;
+    partial
+        .assert_ok()
+        .assert_json_path("props.marker", "updated");
+    assert!(partial.json()["props"].get("asset").is_none());
+    assert!(partial.json()["props"].get("csrf").is_none());
+    page("school-b", cookie_b)
+        .await
+        .assert_json_path("props.marker", "B");
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ApiUser(u64);
+
+impl laravel::auth::Authenticatable for ApiUser {
+    type Id = u64;
+    fn auth_id(&self) -> u64 {
+        self.0
+    }
+    fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+        None
+    }
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+struct TenantApiGuard {
+    tokens: Arc<Tokens>,
+}
+
+struct ApiMembership;
+impl Membership for ApiMembership {
+    async fn allows(&self, request: &Request, _: &TenantId, identity: &Identity) -> Result<bool> {
+        Ok(request.header("x-member") == Some("yes")
+            && matches!(identity, Identity::Local { user: 7 }))
+    }
+}
+
+impl laravel::auth::RequestGuard for TenantApiGuard {
+    type User = ApiUser;
+
+    async fn user(&self, request: &mut Request) -> Result<Option<ApiUser>> {
+        match self.tokens.authenticate(request, &ApiMembership).await? {
+            Some(Identity::Local { user }) => Ok(Some(ApiUser(user))),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[tokio::test]
+async fn feat_14_native_request_guard_checks_scope_membership_and_revocation() -> Result {
+    use laravel::auth::Authenticate;
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let store = shared(&fixture).await?;
+    let (tokens, other_issuer, other_audience, other_guard) =
+        run_central(node.issuer.grant_central()?, async {
+            let make =
+                |issuer, audience, guard| Tokens::new(store.clone(), issuer, audience, guard, TTL);
+            Ok::<_, laravel::Error>((
+                Arc::new(make("school", "records", "api")?),
+                make("other", "records", "api")?,
+                make("school", "other", "api")?,
+                make("school", "records", "other")?,
+            ))
+        })
+        .await??;
+    let issue = async |id| {
+        run_durable_tenant(
+            node.grant(id).await,
+            tokens.issue(Identity::Local { user: 7 }),
+        )
+        .await
+    };
+    let first = issue(a).await?;
+    let second = issue(b).await?;
+    let make_request = || {
+        let mut request = request();
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {first}").parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-member", "yes".parse().unwrap());
+        request
+    };
+    run_durable_tenant(node.grant(a).await, async {
+        for wrong in [&other_issuer, &other_audience, &other_guard] {
+            assert!(
+                wrong
+                    .authenticate(&make_request(), &ApiMembership)
+                    .await?
+                    .is_none()
+            );
+        }
+        let mut duplicate = make_request();
+        duplicate
+            .headers_mut()
+            .append("authorization", format!("Bearer {first}").parse().unwrap());
+        assert!(
+            tokens
+                .authenticate(&duplicate, &ApiMembership)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    })
+    .await?;
+    let injected = tokens.clone();
+    let admission = ResolveDurableTenant::new(
+        node.authority(),
+        RotatePolicy {
+            node: Arc::new(fixture.second),
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(TenantApiGuard { tokens: injected });
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .group(|router| {
+                        router
+                            .get("/api", |request: Request| async move {
+                                let user = request.user::<ApiUser>().await?.unwrap();
+                                Ok::<_, laravel::Error>(format!(
+                                    "{}:{}",
+                                    current_tenant()?.as_str(),
+                                    user.0
+                                ))
+                            })
+                            .middleware(Authenticate::via::<TenantApiGuard>());
+                    });
+            });
+        })
+        .create();
+    let send = async |id: &TenantId, token: &str, member: &str| {
+        app.get(format!("/schools/{}/api", id.as_str()))
+            .header("x-fixture-policy", "allow")
+            .header("accept", "application/json")
+            .header("x-member", member)
+            .header("authorization", format!("Bearer {token}"))
+            .await
+    };
+    send(a, &first, "yes")
+        .await
+        .assert_ok()
+        .assert_see("school-a:7");
+    send(b, &second, "yes")
+        .await
+        .assert_ok()
+        .assert_see("school-b:7");
+    send(b, &first, "yes").await.assert_status(401);
+    send(a, &first, "no").await.assert_status(401);
+    assert!(!run_durable_tenant(node.grant(b).await, tokens.revoke(&first)).await?);
+    assert!(run_durable_tenant(node.grant(a).await, tokens.revoke(&first)).await?);
+    send(a, &first, "yes")
+        .await
+        .assert_status(401)
+        .assert_dont_see(&first);
+    send(b, &second, "yes").await.assert_ok();
+    node.rotate(b).await;
+    send(b, &second, "yes").await.assert_status(401);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn feat_15_roles_and_media_acl_isolate_overlapping_ids_and_observe_changes() -> Result {
+    let fixture = Fixture::new().await;
+    let file = fixture.directory.path().join("permissions.sqlite");
+    std::fs::File::create_new(&file)?;
+    let root = tempfile::tempdir()?;
+    let roles: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        [("reader".into(), ["read".into()].into())].into();
+    let setup = async |node: &Node| -> Result<_> {
+        let store = sqlite(node, &file, None).await?;
+        run_central(node.issuer.grant_central()?, async {
+            let permissions = Arc::new(Permissions::new(store, "documents", roles.clone())?);
+            let disk = Arc::new(Disk::new(
+                node.registry.clone(),
+                root.path(),
+                "documents",
+                "private",
+            )?);
+            let media = Media::new(permissions.clone(), disk.clone())?;
+            Ok((permissions, disk, media))
+        })
+        .await?
+    };
+    let first = &fixture.first;
+    let second = &fixture.second;
+    let [a, b] = &fixture.ids;
+    let (permissions, disk, media) = setup(first).await?;
+    let (peer_permissions, _, peer_media) = setup(second).await?;
+    assert!(
+        permissions
+            .assign(&Identity::Local { user: 7 }, &["reader"])
+            .await
+            .is_err()
+    );
+    let user = Identity::Local { user: 7 };
+    let shared = Identity::Shared {
+        issuer: "school".into(),
+        user: 7,
+    };
+    for (id, marker) in [(a, b"A"), (b, b"B")] {
+        run_durable_tenant(first.grant(id).await, async {
+            disk.put("same.txt", marker.as_slice()).await?;
+            let mut output = Vec::new();
+            assert!(media.stream(&user, "same.txt", &mut output).await.is_err());
+            assert!(output.is_empty());
+            permissions.assign(&user, &["reader"]).await?;
+            media.set_acl("same.txt", Some("read")).await?;
+            assert!(
+                media
+                    .stream(&shared, "same.txt", &mut output)
+                    .await
+                    .is_err()
+            );
+            assert!(output.is_empty());
+            assert_eq!(media.stream(&user, "same.txt", &mut output).await?, 1);
+            assert_eq!(&output, marker);
+            Ok(())
+        })
+        .await?;
+    }
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(peer_permissions.allows(&user, "read").await?);
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(first.grant(a).await, permissions.assign(&user, &[])).await?;
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(!peer_permissions.allows(&user, "read").await?);
+        let mut output = Vec::new();
+        assert!(
+            peer_media
+                .stream(&user, "same.txt", &mut output)
+                .await
+                .is_err()
+        );
+        assert!(output.is_empty());
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(first.grant(a).await, async {
+        permissions.assign(&user, &["reader"]).await?;
+        media.set_acl("same.txt", None).await
+    })
+    .await?;
+    run_durable_tenant(second.grant(a).await, async {
+        assert!(peer_permissions.allows(&user, "read").await?);
+        let mut output = Vec::new();
+        assert!(
+            peer_media
+                .stream(&user, "same.txt", &mut output)
+                .await
+                .is_err()
+        );
+        assert!(output.is_empty());
+        Ok(())
+    })
+    .await?;
+    run_durable_tenant(second.grant(b).await, async {
+        let mut output = Vec::new();
+        assert!(peer_permissions.allows(&user, "read").await?);
+        peer_media.stream(&user, "same.txt", &mut output).await?;
+        assert_eq!(output, b"B");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn feat_17_admin_routes_separate_tenant_data_and_central_actions() -> Result {
+    use laravel::http::{Response, StatusCode};
+
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let [a, b] = &fixture.ids;
+    let store = shared(&fixture).await?;
+    let permissions = run_central(node.issuer.grant_central()?, async {
+        Permissions::new(
+            store.clone(),
+            "admin",
+            [
+                ("editor".into(), ["view".into(), "edit".into()].into()),
+                ("viewer".into(), ["view".into()].into()),
+            ]
+            .into(),
+        )
+        .map(Arc::new)
+    })
+    .await??;
+    assert!(permissions.require_permission("unknown").is_err());
+    let identity = Identity::Local { user: 7 };
+    for (id, role) in [(a, "editor"), (b, "viewer")] {
+        run_durable_tenant(node.grant(id).await, permissions.assign(&identity, &[role])).await?;
+    }
+    let sessions = login(&fixture, store, None, "admin", TTL).await?;
+    let cookie_a = format!("__Host-tenant={}", issue(&fixture, a, &sessions).await?);
+    let cookie_b = format!("__Host-tenant={}", issue(&fixture, b, &sessions).await?);
+    let tenant_auth = ResolveDurableTenant::new(
+        node.authority(),
+        RotatePolicy {
+            node: Arc::new(fixture.second),
+        },
+    );
+    let catalog = node.catalog(&fixture.mappings).await;
+    let view = permissions.require_permission("view")?;
+    let edit = permissions.require_permission("edit")?;
+    let writes = Arc::new(AtomicUsize::new(0));
+    let tenant_writes = writes.clone();
+    let central_authority = node.issuer.clone();
+    let registry = node.registry.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                let writer = catalog.clone();
+                router
+                    .prefix("/schools/{tenant}/admin")
+                    .middleware(tenant_auth)
+                    .middleware(sessions.middleware(Policy(true)).protect_against_csrf())
+                    .group(|router| {
+                        router
+                            .get("/record", move |request: Request| {
+                                let catalog = catalog.clone();
+                                async move {
+                                    let row = catalog
+                                        .current()?
+                                        .find::<Record>("records", 1)
+                                        .await?
+                                        .unwrap();
+                                    let csrf = request.extension::<CsrfToken>().unwrap().as_str();
+                                    Ok::<_, laravel::Error>(
+                                        serde_json::json!({"marker":row.marker,"csrf":csrf})
+                                            .to_string(),
+                                    )
+                                }
+                            })
+                            .middleware(view);
+                        router
+                            .post("/record", move || {
+                                let writer = writer.clone();
+                                let tenant_writes = tenant_writes.clone();
+                                async move {
+                                    writer
+                                        .current()?
+                                        .update_text("records", 1, "marker", "edited")
+                                        .await?;
+                                    tenant_writes.fetch_add(1, Ordering::SeqCst);
+                                    Ok::<_, laravel::Error>("edited")
+                                }
+                            })
+                            .middleware(edit);
+                    });
+                router.post("/operator/tenants", move |request: Request| {
+                    let registry = registry.clone();
+                    let issuer = central_authority.clone();
+                    async move {
+                        // Synthetic operator credential. The tenant cookie is
+                        // irrelevant to the actual operator policy.
+                        if request.header("x-fixture-operator") != Some("approved") {
+                            return Ok::<_, laravel::Error>(Response::new(StatusCode::FORBIDDEN));
+                        }
+                        run_central(issuer.grant_central()?, async {
+                            registry
+                                .create(&"central-created".parse()?, &TenantMetadata::default())
+                                .await
+                        })
+                        .await??;
+                        Ok(Response::new(StatusCode::CREATED))
+                    }
+                });
+            });
+        })
+        .create();
+
+    let read = async |id: &str, cookie: &str| {
+        app.get(format!("/schools/{id}/admin/record"))
+            .header("x-fixture-policy", "allow")
+            .header("cookie", cookie)
+            .await
+    };
+    let write = async |id: &str, cookie: &str, token: &str| {
+        app.post(format!("/schools/{id}/admin/record"))
+            .header("x-fixture-policy", "allow")
+            .header("cookie", cookie)
+            .header("x-csrf-token", token)
+            .await
+    };
+    read("school-b", &cookie_a)
+        .await
+        .assert_status(401)
+        .assert_dont_see("\"marker\":\"B\"");
+    let a_page = read("school-a", &cookie_a).await;
+    let b_page = read("school-b", &cookie_b).await;
+    a_page.assert_ok().assert_json_path("marker", "A");
+    b_page.assert_ok().assert_json_path("marker", "B");
+    let a_cookie = admin_cookie(&a_page);
+    let b_cookie = admin_cookie(&b_page);
+    let a_data = a_page.json();
+    let b_data = b_page.json();
+    let a_csrf = a_data["csrf"].as_str().unwrap();
+    let b_csrf = b_data["csrf"].as_str().unwrap();
+    write("school-b", a_cookie, a_csrf).await.assert_status(401);
+    let b_denied = write("school-b", b_cookie, b_csrf).await;
+    b_denied.assert_status(403);
+    app.post("/operator/tenants")
+        .header("cookie", a_cookie)
+        .header("x-csrf-token", a_csrf)
+        .await
+        .assert_status(403);
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    run_central(node.issuer.grant_central()?, async {
+        assert!(
+            node.registry
+                .get(&"central-created".parse()?)
+                .await?
+                .is_none()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    let a_edited = write("school-a", a_cookie, a_csrf).await;
+    a_edited.assert_ok();
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    read("school-a", admin_cookie(&a_edited))
+        .await
+        .assert_json_path("marker", "edited");
+    read("school-b", admin_cookie(&b_denied))
+        .await
+        .assert_json_path("marker", "B");
+    app.post("/operator/tenants")
+        .header("x-fixture-operator", "approved")
+        .await
+        .assert_status(201);
+    run_central(node.issuer.grant_central()?, async {
+        assert!(
+            node.registry
+                .get(&"central-created".parse()?)
+                .await?
+                .is_some()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+fn admin_cookie(response: &laravel::testing::TestResponse) -> &str {
+    response
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn res_05_storage_root_streams_and_traversal() -> Result {

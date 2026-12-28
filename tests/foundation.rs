@@ -15,6 +15,7 @@ use std::{
 use rust_tenancy_lab::{
     BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry,
     current_tenant, lookup_tenant, require_central, require_tenant, run_central, run_tenant,
+    within_central, within_tenant,
 };
 
 fn tenant(value: &str) -> TenantId {
@@ -64,6 +65,137 @@ async fn missing_or_conflicting_scope_fails_closed() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn feat_19_helpers_require_the_matching_active_scope() {
+    let issuer = authority(&["a", "b"]);
+    let foreign = authority(&["a"]);
+    let verifier = issuer.verifier();
+    let a = tenant("a");
+    let b = tenant("b");
+    let owner = verifier.snapshot_tenant(&a).unwrap();
+    let denied = async || panic!("scope rejection must precede polling");
+
+    assert_eq!(
+        within_central(&verifier, denied()).await,
+        Err(ScopeError::Missing)
+    );
+    assert_eq!(
+        within_tenant(&owner, denied()).await,
+        Err(ScopeError::Missing)
+    );
+    run_central(issuer.grant_central().unwrap(), async {
+        assert_eq!(
+            within_central(&verifier, async {
+                tokio::task::yield_now().await;
+                require_central().unwrap();
+                "central"
+            })
+            .await,
+            Ok("central")
+        );
+        assert_eq!(
+            within_tenant(&owner, denied()).await,
+            Err(ScopeError::Conflict)
+        );
+    })
+    .await
+    .unwrap();
+    run_central(foreign.grant_central().unwrap(), async {
+        assert_eq!(
+            within_central(&verifier, denied()).await,
+            Err(ScopeError::Conflict)
+        );
+    })
+    .await
+    .unwrap();
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(
+            within_tenant(&owner, async {
+                tokio::task::yield_now().await;
+                current_tenant().unwrap()
+            })
+            .await,
+            Ok(a.clone())
+        );
+        assert_eq!(
+            within_central(&verifier, denied()).await,
+            Err(ScopeError::Conflict)
+        );
+    })
+    .await
+    .unwrap();
+    run_tenant(grant(&issuer, &b), async {
+        assert_eq!(
+            within_tenant(&owner, denied()).await,
+            Err(ScopeError::Conflict)
+        );
+    })
+    .await
+    .unwrap();
+    run_tenant(grant(&foreign, &a), async {
+        assert_eq!(
+            within_tenant(&owner, denied()).await,
+            Err(ScopeError::Conflict)
+        );
+    })
+    .await
+    .unwrap();
+    issuer.rotate_tenant(&a).unwrap();
+    run_tenant(grant(&issuer, &a), async {
+        assert_eq!(
+            within_tenant(&owner, denied()).await,
+            Err(ScopeError::Stale)
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+}
+
+#[tokio::test]
+async fn feat_19_pending_helper_cannot_resume_in_another_scope() {
+    let issuer = authority(&["a", "b"]);
+    let a = tenant("a");
+    let b = tenant("b");
+    let verifier = issuer.verifier();
+    let owner = verifier.snapshot_tenant(&a).unwrap();
+    let mut central = pin!(within_central(&verifier, async {
+        tokio::task::yield_now().await;
+        unreachable!("central work may not resume under a new grant");
+    }));
+    run_central(issuer.grant_central().unwrap(), async {
+        tokio::select! {
+            biased;
+            _ = central.as_mut() => unreachable!(),
+            _ = ready(()) => {}
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        run_central(issuer.grant_central().unwrap(), central).await,
+        Ok(Err(ScopeError::Conflict))
+    );
+
+    let mut tenant = pin!(within_tenant(&owner, async {
+        tokio::task::yield_now().await;
+        unreachable!("tenant A work may not resume under tenant B");
+    }));
+    run_tenant(grant(&issuer, &a), async {
+        tokio::select! {
+            biased;
+            _ = tenant.as_mut() => unreachable!(),
+            _ = ready(()) => {}
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        run_tenant(grant(&issuer, &b), tenant).await,
+        Ok(Err(ScopeError::Conflict))
+    );
 }
 
 struct Registry {
