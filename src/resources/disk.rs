@@ -79,7 +79,7 @@ impl Disk {
     }
 
     /// Mount on an HTTPS-only GET route behind a trusted ingress. Reject
-    /// absolute-form and forwarded authorities, then admit the policy owner.
+    /// conflicting origins and forwarded authorities, then admit the policy owner.
     /// The application supplies its request authorization decision.
     pub async fn serve_asset(
         &self,
@@ -92,7 +92,11 @@ impl Disk {
         let result: laravel::Result<Response> = async {
             let headers = request.headers();
             if request.method().as_str() != "GET"
-                || request.uri().authority().is_some()
+                || request.uri().scheme_str().is_some_and(|s| s != "https")
+                || request
+                    .uri()
+                    .authority()
+                    .is_some_and(|a| Some(a.as_str()) != request.header("host"))
                 || headers.get_all(header::HOST).iter().count() != 1
                 || headers.keys().any(|name| {
                     name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-")

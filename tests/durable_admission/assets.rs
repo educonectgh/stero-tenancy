@@ -44,6 +44,9 @@ async fn res_06_native_route_checks_request_and_admission() -> laravel::Result<(
     let service = Arc::new((disk, p, f.first.authority()));
     let app = Application::configure()
         .replace_env(Env::default())
+        .with_config(|cfg, _| {
+            cfg.app.url = "https://a.test".into();
+        })
         .with_middleware(|mw, _| {
             mw.trust_hosts(["a.test", "b.test"]);
         })
@@ -70,6 +73,10 @@ async fn res_06_native_route_checks_request_and_admission() -> laravel::Result<(
             .header("x-fixture-policy", "allow")
             .await
     };
+    app.get(format!("http://a.test{path}"))
+        .header("x-fixture-policy", "allow")
+        .await
+        .assert_status(404);
     get("a.test", path)
         .await
         .assert_ok()
