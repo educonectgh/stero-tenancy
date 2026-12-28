@@ -168,6 +168,97 @@ macro_rules! central_test {
     }
 }
 
+central_test!(ops_14_migrate_routes_pending_opt_in, f, {
+    use rust_tenancy_lab::{
+        database::maintenance::Migration,
+        durable::console::{FleetCommand, FleetConsole, Operator},
+    };
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], _: Option<&TenantId>) -> bool {
+            name == "migrate"
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<Output = Result<rust_tenancy_lab::durable::console::CommandOutput>>
+                    + Send,
+            >,
+        > {
+            panic!("unexpected dispatch")
+        }
+    }
+    let migration = || Migration {
+        name: "audit_table",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE audit_table(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE audit_table").statement().await?;
+                Ok(())
+            })
+        },
+    };
+    f.register("a").await?;
+    let pending = f.pool.prepare().await?.unwrap();
+    let service = FleetConsole::new(f.authority(), Arc::new(Admin)).with_migrations(
+        f.pool.clone(),
+        vec![migration()],
+        vec![migration()],
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |s| {
+            s.instance(service);
+        })
+        .with_commands(|cmd, _| {
+            cmd.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet migrate --central")
+        .await
+        .assert_successful()
+        .assert_output_contains("central 1 changes");
+    app.command("tenancy:fleet migrate --all")
+        .await
+        .assert_successful()
+        .assert_output_contains("a 0");
+    assert!(
+        f.pool
+            .migrate_allocation(&pending, false, true, &[migration()])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.pool
+            .migrate_allocation(&pending, true, true, &[migration()])
+            .await?
+            .changes
+            .len(),
+        1
+    );
+    app.command("tenancy:fleet migrate --all -- --include-pending")
+        .await
+        .assert_successful();
+    assert!(
+        f.pool
+            .migrate_allocation(&pending, true, true, &[migration()])
+            .await?
+            .changes
+            .is_empty()
+    );
+    assert!(f.registry.get(&pending).await?.is_none());
+});
+
 central_test!(ops_13_native_maintenance_links_refill, f, {
     use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
     struct Admin;

@@ -2,6 +2,8 @@
 
 ## Phase 5B review boundaries
 
+See [the maintenance guide](../docs/PHASE_5B.md) for pending migrations, RLS administration and expiry callbacks. Server runs and pool file migration reserve the central registry writer before validating revisions. Keep confirmation callbacks short and avoid reentering the registry. A server commit and its central transaction are separate. Reconcile server ledgers after an interrupted operation before selecting retries.
+
 Use the offline SQLite dump only for an unseeded, fully migrated schema. Treat dump contents as sensitive schema metadata. Loading replays trusted migrations and compares SQLite version, manifest and definitions inside the transaction. Compaction rejects pending allocations and requires every active registry identity to be in the catalog and match the dump. The registry writer lock keeps the active set fixed while histories are compacted. Older package versions cannot read compact checkpoints.
 
 Register `IdQueue::on_exhausted` with a versioned operation for the second settled handler failure. It runs under the admitted scope. An unresolved child lease also prevents retry. Make the callback idempotent. Optional `workflow` retains up to 1024 revision-bound targets, runs one at a time and skips completed steps on resume. Use a durable job system for restart recovery.

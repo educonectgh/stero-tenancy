@@ -425,6 +425,18 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         let all = provisioner.maintain_selection(ServerSelection::AllActiveAllocations,
             &migrations, &seeders, Operation::Migrate, Mode::Preview).await?;
         assert_eq!(all.iter().map(|report| &report.tenant).collect::<Vec<_>>(), [&a, &b]);
+
+        {
+            use rust_tenancy_lab::{database::maintenance::parallel::ServerRun,durable::execution::{FailurePolicy,Outcome}};
+            let targets=[b_record.revision().clone(),a_record.revision().clone()];
+            let request=|operation|ServerRun{targets:&targets,migrations:&migrations,seeders:&seeders,operation,limit:2,policy:FailurePolicy::Continue};
+            assert!(provisioner.maintain_parallel(request(Operation::Migrate),|_|false).await.is_err());
+            for operation in [Operation::Migrate,Operation::Fresh,Operation::RollbackLast]{
+                let result=provisioner.maintain_parallel(request(operation),|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+                assert_eq!(result.len(),2);
+                assert!(result.iter().all(|(_,status)|matches!(status,Outcome::Completed(report) if report.applied)));
+            }
+        }
         assert!(provisioner.maintain_selection(ServerSelection::Selected(&[]),
             &migrations, &seeders, Operation::Migrate, Mode::Apply).await.is_err());
         let applied = provisioner.maintain_selection(ServerSelection::Selected(std::slice::from_ref(a_record.revision())),

@@ -174,6 +174,49 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
 }
 
 impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
+    /// Explicit IDs from the pool selector only. Pending files have no
+    /// registry record, grant or routable identity. A claim cannot overlap.
+    pub async fn migrate_allocation(
+        &self,
+        id: &TenantId,
+        include_pending: bool,
+        preview: bool,
+        migrations: &[crate::database::maintenance::Migration],
+    ) -> Result<crate::database::maintenance::Report> {
+        let _guard = self.registry.lock_stopped_workers()?;
+        self.registry
+            .transact(async |tx| {
+                // Reserve the registry writer before checking lifecycle state.
+                tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
+                    .statement()
+                    .await?;
+                let allocation = slot(tx, &self.config.name, id).await?;
+                let row = self.registry.read_record(tx, id).await?;
+                match (allocation.stage.as_str(), row) {
+                    ("active", Some(record)) => {
+                        self.registry
+                            .check_drained(tx, record.revision(), true, None)
+                            .await?
+                    }
+                    ("ready", None) if include_pending && allocation.created > self.cutoff()? => (),
+                    _ => return Err(stale()),
+                }
+                self.backend.apply(id, None, None).await?;
+                let connection = private_connection(&self.backend.file(id)?)?;
+                let result = crate::database::maintenance::migrate_pool_file(
+                    &self.registry,
+                    id,
+                    &connection,
+                    migrations,
+                    preview,
+                )
+                .await;
+                connection.close().await;
+                result
+            })
+            .await
+    }
+
     /// Open the Phase 3 durable catalog only for a committed active tenant.
     pub async fn catalog(&self, external: &str) -> Result<TenantDatabases> {
         let record = self.resolve(external).await?.ok_or_else(stale)?;

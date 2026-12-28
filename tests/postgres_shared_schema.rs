@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use laravel::{
     config::database::{ConnectionConfig, Database, PostgresOptions, SslMode},
-    db::{self, AssertSqlSafe, Connection, DatabaseManager},
+    db::{self, Connection, DatabaseManager},
 };
 use rust_tenancy_lab::{
     Authority, ScopeError, TenantId,
@@ -130,12 +130,60 @@ async fn exercise() -> laravel::Result<()> {
     let statements = manifest.policy_statements();
     assert_eq!(statements.len(), 16);
     assert!(!statements.iter().any(|sql| sql.contains("shared_global")));
+    use laravel::testing::MakesConsoleRequests;
+    use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
+            name == "rls" && id.is_none()
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn Future<
+                        Output = laravel::Result<rust_tenancy_lab::durable::console::CommandOutput>,
+                    > + Send,
+            >,
+        > {
+            panic!("unexpected dispatch")
+        }
+    }
+    let admin_dir = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let registry = run_central(
+        issuer.grant_central()?,
+        SqliteRegistry::create_sqlite(&issuer.verifier(), admin_dir.path().join("registry")),
+    )
+    .await??;
+    let service = FleetConsole::new(
+        DurableAuthority::new(issuer, Arc::new(registry))?,
+        Arc::new(Admin),
+    )
+    .with_rls(admin.clone(), &manifest);
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_services(move |s| {
+            s.instance(service);
+        })
+        .with_commands(|cmd, _| {
+            cmd.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet rls --all -- --confirm")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet rls --central -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("16 policy statements");
+    app.command("tenancy:fleet rls --central -- --confirm")
+        .await
+        .assert_successful();
     admin
         .transaction(async |_| {
-            for sql in statements {
-                // All identifiers have passed the manifest's closed grammar.
-                admin.query(AssertSqlSafe(sql)).statement().await?;
-            }
             admin
                 .query("DROP POLICY tenancy_admission ON public.shared_unpoliced")
                 .statement()

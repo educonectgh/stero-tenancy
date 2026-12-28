@@ -4,6 +4,116 @@ use super::*;
 use crate::durable::execution::{FailurePolicy, Outcome};
 use std::task::Poll;
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub struct ServerRun<'a> {
+    pub targets: &'a [RegistryRevision],
+    pub migrations: &'a [Migration],
+    pub seeders: &'a [Seeder],
+    pub operation: Operation,
+    pub limit: usize,
+    pub policy: FailurePolicy,
+}
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+impl ServerRun<'_> {
+    pub(in crate::database) async fn execute(
+        self,
+        registry: &SqliteRegistry,
+        confirm: impl FnOnce(&[Report]) -> bool,
+        run: impl AsyncFn(&RegistryRevision, &Plan<'_>) -> laravel::Result<Report>,
+    ) -> laravel::Result<Vec<(TenantId, Outcome<Report>)>> {
+        registry.verifier().require_central()?;
+        let attempt =
+            registry
+                .verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            if self.targets.is_empty()
+                || !(1..=32).contains(&self.limit)
+                || self.operation == Operation::Seed
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let mut targets = self.targets.to_vec();
+            targets.sort_by_cached_key(|rev| rev.tenant_id().canonical_bytes());
+            if targets
+                .windows(2)
+                .any(|w| w[0].tenant_id() == w[1].tenant_id())
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let preview = Plan::new(self.migrations, self.seeders, self.operation, Mode::Preview)?;
+            let apply = Plan::new(
+                self.migrations,
+                self.seeders,
+                self.operation,
+                Mode::ConfirmDestructive,
+            )?;
+            let _guard = registry.lock_stopped_workers()?;
+            registry
+                .transact(async |tx| {
+                    // Reserve the registry writer before checking lifecycle state.
+                    tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
+                        .statement()
+                        .await?;
+                    let mut reports = Vec::new();
+                    for rev in &targets {
+                        registry.check_drained(tx, rev, true, None).await?;
+                        reports.push(run(rev, &preview).await?);
+                    }
+                    if !confirm(&reports) {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    let mut output = Vec::new();
+                    let mut stopped = false;
+                    for chunk in targets.chunks(self.limit) {
+                        if stopped {
+                            output.extend(
+                                chunk
+                                    .iter()
+                                    .map(|rev| (rev.tenant_id().clone(), Outcome::Skipped)),
+                            );
+                            continue;
+                        }
+                        let mut jobs: Vec<_> = chunk
+                            .iter()
+                            .map(|rev| Some(Box::pin(run(rev, &apply))))
+                            .collect();
+                        let mut statuses: Vec<_> = chunk
+                            .iter()
+                            .map(|rev| (rev.tenant_id().clone(), Outcome::Failed))
+                            .collect();
+                        std::future::poll_fn(|cx| {
+                            for (job, (_, status)) in jobs.iter_mut().zip(&mut statuses) {
+                                if let Some(future) = job
+                                    && let Poll::Ready(outcome) = future.as_mut().poll(cx)
+                                {
+                                    *job = None;
+                                    match outcome {
+                                        Ok(report) => *status = Outcome::Completed(report),
+                                        Err(_) => {
+                                            stopped = matches!(self.policy, FailurePolicy::Stop)
+                                        }
+                                    }
+                                }
+                            }
+                            if jobs.iter().all(Option::is_none) {
+                                Poll::Ready(())
+                            } else {
+                                Poll::Pending
+                            }
+                        })
+                        .await;
+                        output.extend(statuses);
+                    }
+                    Ok(output)
+                })
+                .await
+        }
+        .await;
+        attempt.finish(result)
+    }
+}
+
 pub struct Preview<'a> {
     catalog: &'a TenantDatabases,
     operation: Operation,

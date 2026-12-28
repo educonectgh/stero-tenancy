@@ -610,6 +610,61 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                 [&a, &b]
             );
             let unknown = [a_revision.clone(), a_revision.clone()];
+
+            {
+                use rust_tenancy_lab::{
+                    database::maintenance::parallel::ServerRun,
+                    durable::execution::{FailurePolicy, Outcome},
+                };
+                let targets = [b_revision.clone(), a_revision.clone()];
+                let request = |operation| ServerRun {
+                    targets: &targets,
+                    migrations: &migrations,
+                    seeders: &seeders,
+                    operation,
+                    limit: 2,
+                    policy: FailurePolicy::Continue,
+                };
+                assert!(
+                    provisioner
+                        .maintain_parallel(request(Operation::Migrate), |_| false)
+                        .await
+                        .is_err()
+                );
+                let interrupted=[Migration{
+                    name:"records",
+                    up:|tx|Box::pin(async move{
+                        if tx.query("SELECT current_database()").scalar::<String>().await?.as_deref()==Some("newtenant_b_db"){
+                            return Err(std::io::Error::other("synthetic interruption").into())
+                        }
+                        tx.query("CREATE TABLE records (id bigint PRIMARY KEY, marker text)").unprepared().await?;
+                        Ok(())
+                    }),
+                    down:migrations[0].down,
+                }];
+                let partial=provisioner.maintain_parallel(ServerRun{migrations:&interrupted,..request(Operation::Migrate)},|_|true).await?;
+                assert!(matches!(partial[0].1,Outcome::Completed(_)));
+                assert!(matches!(partial[1].1,Outcome::Failed));
+                for operation in [
+                    Operation::Migrate,
+                    Operation::Fresh,
+                    Operation::RollbackLast,
+                ] {
+                    let result = provisioner
+                        .maintain_parallel(request(operation), |reports| {
+                            reports.len() == 2 && reports.iter().all(|r| !r.applied)
+                        })
+                        .await?;
+                    assert_eq!(result.len(), 2);
+                    if operation==Operation::Migrate{
+                        assert!(matches!(&result[0].1,Outcome::Completed(report) if report.changes.is_empty()));
+                        assert!(matches!(&result[1].1,Outcome::Completed(report) if report.changes.len()==1));
+                    }
+                    assert!(result.iter().all(
+                        |(_, status)| matches!(status,Outcome::Completed(report) if report.applied)
+                    ));
+                }
+            }
             assert!(
                 provisioner
                     .maintain_selection(

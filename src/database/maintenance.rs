@@ -140,6 +140,25 @@ struct History {
 const LEDGER: &str = "tenancy_lab_maintenance";
 
 pub mod parallel;
+
+/// Reuse normal ledger planning for a pool allocation while the caller
+/// holds both the offline worker lock and the central store transaction.
+pub(crate) async fn migrate_pool_file(
+    registry: &SqliteRegistry,
+    tenant: &TenantId,
+    connection: &Connection,
+    migrations: &[Migration],
+    preview: bool,
+) -> laravel::Result<Report> {
+    Plan::new(
+        migrations,
+        &[],
+        Operation::Migrate,
+        if preview { Mode::Preview } else { Mode::Apply },
+    )?
+    .execute(registry, tenant, connection)
+    .await
+}
 mod snapshot;
 
 // The caller holds the exclusive worker lock from preflight through settlement.

@@ -241,6 +241,35 @@ impl MySqlProvisioner {
         plan: &Plan<'_>,
         operation_id: Option<Uuid>,
     ) -> laravel::Result<Report> {
+        self.registry
+            .while_drained(
+                expected,
+                true,
+                operation_id,
+                self.maintain_admitted(expected, plan),
+            )
+            .await
+    }
+
+    /// Validate and preview all targets before invoking the application
+    /// confirmation policy. Only the supplied exact revisions can run.
+    pub async fn maintain_parallel(
+        &self,
+        request: super::maintenance::parallel::ServerRun<'_>,
+        confirm: impl FnOnce(&[Report]) -> bool,
+    ) -> laravel::Result<Vec<(TenantId, crate::durable::execution::Outcome<Report>)>> {
+        request
+            .execute(&self.registry, confirm, async |rev, plan| {
+                self.maintain_admitted(rev, plan).await
+            })
+            .await
+    }
+
+    async fn maintain_admitted(
+        &self,
+        expected: &RegistryRevision,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<Report> {
         let target = self
             .targets
             .get(expected.tenant_id())
@@ -251,38 +280,36 @@ impl MySqlProvisioner {
             self.flavor
                 .connection(self.admin.clone().database(&target.database)),
         )?;
-        let result = self
-            .registry
-            .while_drained(expected, true, operation_id, async {
-                self.verify_flavor(&control).await?;
-                Self::verify_marker(&control, target).await?;
-                let preview = plan
-                    .preview()
-                    .execute(&self.registry, expected.tenant_id(), &connection)
-                    .await?;
-                if plan.is_preview() {
-                    return Ok(preview);
-                }
-                if preview.changes.is_empty() {
-                    return Ok(Report {
-                        applied: true,
-                        ..preview
-                    });
-                }
-                connection.close().await;
-                self.lock_drained_login(&control, target).await?;
-                let connection = manager.connect(connection.configuration().clone())?;
-                Self::set_pending(&control, target, 1).await?;
-                let report = plan
-                    .execute(&self.registry, expected.tenant_id(), &connection)
-                    .await;
-                connection.close().await;
-                let report = report.map_err(|_| MySqlProvisioningError::MaintenanceUnconfirmed)?;
-                self.registry.verifier().require_central()?;
-                Self::set_pending(&control, target, 0).await?;
-                Ok(report)
-            })
-            .await;
+        let result = async {
+            self.verify_flavor(&control).await?;
+            Self::verify_marker(&control, target).await?;
+            let preview = plan
+                .preview()
+                .execute(&self.registry, expected.tenant_id(), &connection)
+                .await?;
+            if plan.is_preview() {
+                return Ok(preview);
+            }
+            if preview.changes.is_empty() {
+                return Ok(Report {
+                    applied: true,
+                    ..preview
+                });
+            }
+            connection.close().await;
+            self.lock_drained_login(&control, target).await?;
+            let connection = manager.connect(connection.configuration().clone())?;
+            Self::set_pending(&control, target, 1).await?;
+            let report = plan
+                .execute(&self.registry, expected.tenant_id(), &connection)
+                .await;
+            connection.close().await;
+            let report = report.map_err(|_| MySqlProvisioningError::MaintenanceUnconfirmed)?;
+            self.registry.verifier().require_central()?;
+            Self::set_pending(&control, target, 0).await?;
+            Ok(report)
+        }
+        .await;
         control.close().await;
         connection.close().await;
         result
