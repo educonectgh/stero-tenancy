@@ -28,6 +28,15 @@ use tokio::sync::oneshot;
 
 type Mapping = Vec<(TenantId, String, PathBuf)>;
 
+fn fixture_connection(path: &Path) -> laravel::Result<db::Connection> {
+    let manager = DatabaseManager::new(&Database::default(), ".");
+    manager.add_connection(
+        "fixture",
+        ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+    );
+    manager.connection("fixture")
+}
+
 struct Node {
     issuer: Authority,
     registry: Arc<SqliteRegistry>,

@@ -10,7 +10,7 @@ use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
     persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},
     run_tenant,
-    scope::{current_durable, with_durable_scope},
+    scope::{current_durable, with_durable_scope, within_tenant},
 };
 
 /// Privileged issuer for a durable registry and its matching local authority.
@@ -235,16 +235,19 @@ impl DurableExecution {
     pub(crate) async fn resource<T>(
         &self,
         registry: &Arc<SqliteRegistry>,
-        work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<T>,
+        work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<laravel::Result<T>>,
     ) -> laravel::Result<T> {
         if !Arc::ptr_eq(registry, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }
-        self.owner.require_current()?;
-        let lease = self.acquire_operation(&self.owner).await?;
-        let result = work(self.lease.revision()).await;
-        self.finish_operation(&self.owner, lease).await?;
-        result
+        within_tenant(&self.owner, async {
+            let lease = self.acquire_operation(&self.owner).await?;
+            // An outer error leaves the operation's effects unconfirmed.
+            let result = work(lease.revision()).await?;
+            self.finish_operation(&self.owner, lease).await?;
+            result
+        })
+        .await?
     }
 
     pub(crate) fn matches(
@@ -282,5 +285,68 @@ impl DurableExecution {
         lease: Lease,
     ) -> laravel::Result<()> {
         self.registry.finish_lease(owner, &lease).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{persistent_registry::TenantMetadata, run_central};
+    use std::{cell::Cell, future::poll_fn, task::Poll};
+
+    #[tokio::test]
+    async fn pending_resource_cannot_resume_outside_its_execution() -> laravel::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("registry.sqlite");
+        let issuer = Authority::new();
+        let id = "school-a".parse()?;
+        issuer.activate(&id)?;
+        let (authority, registry) = run_central(issuer.grant_central()?, async {
+            let registry =
+                Arc::new(SqliteRegistry::create_sqlite(&issuer.verifier(), &path).await?);
+            registry.create(&id, &TenantMetadata::default()).await?;
+            Ok::<_, laravel::Error>((
+                DurableAuthority::new(issuer.clone(), registry.clone())?,
+                registry,
+            ))
+        })
+        .await??;
+        let grant = run_central(issuer.grant_central()?, async {
+            Ok::<_, laravel::Error>(authority.authorize(authority.observe(&id).await?)?)
+        })
+        .await??;
+        let polls = Cell::new(0);
+        let mut resource = Box::pin(async {
+            current_durable()?
+                .ok_or(ScopeError::Missing)?
+                .resource(&registry, async |_| {
+                    poll_fn(|_| {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 1 {
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(())
+                        }
+                    })
+                    .await;
+                    Ok(Ok(()))
+                })
+                .await
+        });
+        run_durable_tenant(
+            grant,
+            poll_fn(|cx| {
+                assert!(resource.as_mut().poll(cx).is_pending());
+                if polls.get() == 1 {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            }),
+        )
+        .await?;
+        assert!(resource.await.is_err());
+        assert_eq!(polls.get(), 1);
+        Ok(())
     }
 }

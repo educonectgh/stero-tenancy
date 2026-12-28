@@ -62,6 +62,7 @@ impl NativeModelJob {
 struct Transport {
     pending: Mutex<VecDeque<(String, u32)>>,
     rejected: Mutex<Vec<JobId>>,
+    lose_release: bool,
 }
 
 struct TestDriver {
@@ -141,12 +142,17 @@ impl ReservedJob for Reserved {
 
     async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
         assert!(delay.is_zero());
+        // Model a delivery that reappears when its reservation expires.
         self.transport
             .pending
             .lock()
             .unwrap()
             .push_back((self.payload.clone(), self.attempts));
-        Ok(Reservation::Held)
+        Ok(if self.transport.lose_release {
+            Reservation::Lost
+        } else {
+            Reservation::Held
+        })
     }
 }
 
@@ -259,6 +265,46 @@ fn protected_app(database: &Path, service: Arc<IdQueue>, transport: Arc<Transpor
 
 fn service(node: &Node, keys: QueueKeys) -> laravel::Result<IdQueue> {
     IdQueue::new(node.authority(), keys, "proof".into(), "proof".into())
+}
+
+#[tokio::test]
+async fn standalone_queue_api_lost_release_keeps_retry_closed() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let transport = Arc::new(Transport {
+        lose_release: true,
+        ..Transport::default()
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut queue = service(node, QueueKeys::new("active".into(), queue_key(3))?)?;
+    queue.register("work", JobScope::Tenant, {
+        let calls = calls.clone();
+        move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Err(io::Error::other("returned handler error").into()) }
+        }
+    })?;
+    let queue = Arc::new(queue);
+    run_central(node.issuer.grant_central()?, queue.install()).await??;
+    let app = protected_app(
+        &fixture.directory.path().join("failed.sqlite"),
+        queue.clone(),
+        transport.clone(),
+    );
+    initialize_queue(&app).await?;
+    app.scope(async || {
+        run_durable_tenant(
+            node.grant(&fixture.ids[0]).await,
+            queue.dispatch_tenant("work", &[], Duration::from_secs(30)),
+        )
+        .await
+    })
+    .await?;
+
+    drain_queue(&app).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(transport.pending.lock().unwrap().is_empty());
+    Ok(())
 }
 
 #[tokio::test]

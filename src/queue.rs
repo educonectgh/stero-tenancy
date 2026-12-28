@@ -124,6 +124,11 @@ struct Operation {
     steps: Vec<Handler>,
 }
 
+enum ListenerError {
+    Handler,
+    Registry(laravel::Error),
+}
+
 #[derive(Serialize, Deserialize)]
 enum Target {
     Tenant { id: Vec<u8>, revision: i64 },
@@ -242,18 +247,32 @@ impl IdQueue {
         Ok(())
     }
 
-    async fn listeners(&self, operation: &Operation, input: JobInput) -> laravel::Result<()> {
+    async fn listeners(&self, operation: &Operation, input: JobInput) -> Result<(), ListenerError> {
         if operation.steps.len() == 1 {
-            return (operation.steps[0])(input).await;
+            return (operation.steps[0])(input)
+                .await
+                .map_err(|_| ListenerError::Handler);
         }
         for (index, step) in operation.steps.iter().enumerate() {
-            let index = i64::try_from(index)?;
-            self.authority.dispatch_revision().await?;
-            if self.completed(&input.dispatch_id, index, false).await? {
+            // Registration caps the plan at 32 steps.
+            let index = index as i64;
+            self.authority
+                .dispatch_revision()
+                .await
+                .map_err(ListenerError::Registry)?;
+            if self
+                .completed(&input.dispatch_id, index, false)
+                .await
+                .map_err(ListenerError::Registry)?
+            {
                 continue;
             }
-            step(input.clone()).await?;
-            self.completed(&input.dispatch_id, index, true).await?;
+            step(input.clone())
+                .await
+                .map_err(|_| ListenerError::Handler)?;
+            self.completed(&input.dispatch_id, index, true)
+                .await
+                .map_err(ListenerError::Registry)?;
         }
         Ok(())
     }
@@ -386,7 +405,7 @@ impl IdQueue {
         let outcome = match envelope.target {
             Target::Central => {
                 run_central(self.authority.grant_central()?, async {
-                    (operation.steps[0])(input).await
+                    self.listeners(operation, input).await
                 })
                 .await?
             }
@@ -405,19 +424,23 @@ impl IdQueue {
                 run_durable_tenant(grant, async {
                     let work = self.listeners(operation, input);
                     match &self.bootstrap {
-                        Some(pipeline) => pipeline.run_current(async { Ok(work.await) }).await,
+                        Some(pipeline) => pipeline.run_current(work).await,
                         None => Ok(work.await),
                     }
                 })
                 .await?
             }
         };
-        if outcome.is_err() {
-            self.mark_retryable(&envelope.dispatch, native, attempt, &job.receipt)
-                .await?;
+        match outcome {
+            Ok(()) => Ok(Ok(())),
+            Err(ListenerError::Registry(error)) => Err(error),
+            Err(ListenerError::Handler) => {
+                self.mark_retryable(&envelope.dispatch, native, attempt, &job.receipt)
+                    .await?;
+                // Application errors may contain secrets. Never persist them.
+                Ok(Err(io::Error::other("ID-only queue handler failed").into()))
+            }
         }
-        // Application errors may contain secrets. Do not persist them on the queue.
-        Ok(outcome.map_err(|_| io::Error::other("ID-only queue handler failed").into()))
     }
 }
 

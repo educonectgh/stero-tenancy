@@ -68,6 +68,13 @@ async fn scoped<T>(
     registry: &Arc<SqliteRegistry>,
     work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<T>,
 ) -> laravel::Result<T> {
+    scoped_operation(registry, async |revision| Ok(work(revision).await)).await
+}
+
+async fn scoped_operation<T>(
+    registry: &Arc<SqliteRegistry>,
+    work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<laravel::Result<T>>,
+) -> laravel::Result<T> {
     current_durable()?
         .ok_or_else(denied)?
         .resource(registry, work)

@@ -102,6 +102,13 @@ async fn res_01_cache_tags_and_authorized_global() -> Result {
     isolation(&f, &memory(&f.first).await?).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn res_02_res_10_memory_and_sqlite_concurrent_cache_and_sessions() -> Result {
+    let f = Fixture::new().await;
+    concurrent_cache_and_sessions(&f, memory(&f.first).await?).await?;
+    concurrent_cache_and_sessions(&f, shared(&f).await?).await
+}
+
 #[tokio::test]
 async fn res_02_sqlite_prefix_bulk_and_concurrent_cas() -> Result {
     let f = Fixture::new().await;
@@ -183,6 +190,41 @@ async fn res_03_database_placement_and_outage() -> Result {
             .await
             .is_err()
     );
+    assert!(f.first.drain(a).await.is_drained());
+    Ok(())
+}
+
+#[tokio::test]
+async fn res_03_unacknowledged_store_write_retains_operation_fence() -> Result {
+    let f = Fixture::new().await;
+    let file = f.directory.path().join("store.sqlite");
+    std::fs::File::create_new(&file)?;
+    let store = sqlite(&f.first, &file, None).await?;
+    let [a, b] = &f.ids;
+    let conn = fixture_connection(&file)?;
+    conn.query(
+        "CREATE TRIGGER failed_write BEFORE INSERT ON tenancy_resources
+                BEGIN SELECT RAISE(ABORT, 'store write failed'); END",
+    )
+    .statement()
+    .await?;
+    let cache = store.cache();
+    assert!(
+        run_durable_tenant(f.first.grant(a).await, cache.put("x", "A", None, TTL))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.first.drain(a).await.operations, 1);
+
+    conn.query("DROP TRIGGER failed_write").statement().await?;
+    f.second.rotate(a).await;
+    assert_eq!(f.first.drain(a).await.stale, 1);
+    let denied = run_durable_tenant(f.first.grant(a).await, cache.get("x"))
+        .await
+        .unwrap_err();
+    assert!(denied.is::<RegistryError>());
+    run_durable_tenant(f.first.grant(b).await, cache.put("x", "B", None, TTL)).await?;
+    assert!(f.first.drain(b).await.is_drained());
     Ok(())
 }
 
@@ -210,7 +252,8 @@ async fn res_04_redis_selected_connection_and_scoped_script() -> Result {
     })
     .await??;
     isolation(&f, &store).await?;
-    session_contract(&f, store).await?;
+    session_contract(&f, store.clone()).await?;
+    concurrent_cache_and_sessions(&f, store).await?;
     assert_eq!(conn.command::<String>("GET").arg(&key).await?, "original");
     conn.command::<i64>("DEL").arg(&key).await?;
     Ok(())
@@ -258,20 +301,47 @@ async fn id_09_cached_domain_transfer_update_retirement() -> Result {
         registry.replace_domains(owner.revision(), &[host]).await
     })
     .await??;
-    let store = memory(&f.first).await?;
-    let resolver = run_central(f.first.issuer.grant_central()?, async {
-        assert!(Resolver::new(store.clone(), Duration::ZERO).is_err());
-        Resolver::new(store, TTL)
-    })
-    .await??;
-    let read = async || -> Result<_> {
-        run_central(f.first.issuer.grant_central()?, resolver.resolve(host)).await?
+    let paths =
+        ["resolver-a.sqlite", "resolver-b.sqlite"].map(|name| f.directory.path().join(name));
+    let nodes = [&f.first, &f.second];
+    let mut resolvers = Vec::new();
+    for (node, path) in nodes.into_iter().zip(&paths) {
+        std::fs::File::create_new(path)?;
+        let store = sqlite(node, path, None).await?;
+        resolvers.push(
+            run_central(node.issuer.grant_central()?, async {
+                assert!(Resolver::new(store.clone(), Duration::ZERO).is_err());
+                Resolver::new(store, Duration::from_secs(1))
+            })
+            .await??,
+        );
+    }
+    let read = async |index: usize| -> Result<_> {
+        run_central(
+            nodes[index].issuer.grant_central()?,
+            resolvers[index].resolve(host),
+        )
+        .await?
     };
-    let before = read().await?.unwrap();
-    assert_eq!(read().await?.unwrap().revision(), before.revision());
+    let expiry = async |index: usize| -> Result<i64> {
+        Ok(fixture_connection(&paths[index])?
+            .query("SELECT json_extract(v, '$.\"school.test\"[2]') FROM tenancy_resources")
+            .scalar::<i64>()
+            .await?
+            .unwrap())
+    };
+    let before = read(0).await?.unwrap();
+    assert_eq!(read(1).await?.unwrap().revision(), before.revision());
+    let expiries = [expiry(0).await?, expiry(1).await?];
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+    for (index, earliest) in expiries.into_iter().enumerate() {
+        assert_eq!(read(index).await?.unwrap().revision(), before.revision());
+        assert!(expiry(index).await? > earliest);
+    }
     f.second.rotate(a).await;
-    let next = read().await?.unwrap();
+    let next = read(0).await?.unwrap();
     assert_ne!(next.revision(), before.revision());
+    assert_eq!(read(1).await?.unwrap().revision(), next.revision());
     run_central(f.second.issuer.grant_central()?, async {
         registry
             .transfer_domain(
@@ -282,14 +352,17 @@ async fn id_09_cached_domain_transfer_update_retirement() -> Result {
             .await
     })
     .await??;
-    let transferred = read().await?.unwrap();
+    let transferred = read(0).await?.unwrap();
     assert_eq!(transferred.tenant_id(), b);
+    assert_eq!(read(1).await?.unwrap().revision(), transferred.revision());
     run_central(
         f.second.issuer.grant_central()?,
         registry.retire(transferred.revision()),
     )
     .await??;
-    assert!(read().await?.is_none());
+    for index in 0..2 {
+        assert!(read(index).await?.is_none());
+    }
     Ok(())
 }
 
@@ -678,11 +751,27 @@ async fn res_18_concurrent_log_tags_and_cache_isolation() -> Result {
     let ctx = Arc::new(context(&f, Arc::clone(&events)).await?);
     let cache = memory(&f.first).await?.cache();
     let [a, b] = &f.ids;
+    #[cfg(unix)]
+    let disk = Arc::new(
+        run_central(f.first.issuer.grant_central()?, async {
+            let root = f.directory.path().join("objects");
+            std::fs::create_dir(&root)?;
+            Disk::new(
+                f.first.registry.clone(),
+                &root.canonicalize()?,
+                "local",
+                "private",
+            )
+        })
+        .await??,
+    );
     for id in &f.ids {
-        run_durable_tenant(
-            f.first.grant(id).await,
-            cache.put("same", id.as_str(), None, TTL),
-        )
+        run_durable_tenant(f.first.grant(id).await, async {
+            cache.put("same", id.as_str(), None, TTL).await?;
+            #[cfg(unix)]
+            disk.put("same.txt", id.as_str().as_bytes()).await?;
+            Ok(())
+        })
         .await?;
     }
     let mut jobs = tokio::task::JoinSet::new();
@@ -690,6 +779,8 @@ async fn res_18_concurrent_log_tags_and_cache_isolation() -> Result {
     for n in 0..1000 {
         let ctx = ctx.clone();
         let cache = cache.clone();
+        #[cfg(unix)]
+        let disk = disk.clone();
         let start = start.clone();
         let id = f.ids[n % 2].clone();
         let grant = f.first.grant(&id).await;
@@ -704,6 +795,14 @@ async fn res_18_concurrent_log_tags_and_cache_isolation() -> Result {
                 let (log, read) = tokio::join!(ctx.log(Channel::Http, outcome), cache.get("same"));
                 log?;
                 assert_eq!(read?.as_deref(), Some(id.as_str()));
+                let preferences = ctx.preferences().await?;
+                assert_eq!(preferences.locale, if n % 2 == 0 { "en" } else { "fr" });
+                #[cfg(unix)]
+                {
+                    let mut bytes = Vec::new();
+                    disk.stream("same.txt", &mut bytes).await?;
+                    assert_eq!(bytes, id.as_str().as_bytes());
+                }
                 Ok(())
             })
             .await
@@ -739,5 +838,61 @@ async fn res_18_concurrent_log_tags_and_cache_isolation() -> Result {
     assert_eq!(entries[1002].tenant_tag, None);
     let json = serde_json::to_string(&*entries)?;
     assert!(!json.contains("school-"));
+    Ok(())
+}
+
+async fn concurrent_cache_and_sessions(f: &Fixture, store: Store) -> Result {
+    let cache = store.cache();
+    let sessions = Arc::new(login(f, store, None, "concurrent", TTL).await?);
+    let mut cookies = Vec::new();
+    for id in &f.ids {
+        run_durable_tenant(
+            f.first.grant(id).await,
+            cache.put("stress", id.as_str(), None, TTL),
+        )
+        .await?;
+    }
+    for n in 0..1000 {
+        cookies.push(issue(f, &f.ids[n % 2], &sessions).await?);
+    }
+
+    let mut jobs = tokio::task::JoinSet::new();
+    let start = Arc::new(tokio::sync::Barrier::new(cookies.len() + 1));
+    // Bound concurrent writers to the deliberately single-key session map.
+    let writers = Arc::new(tokio::sync::Semaphore::new(8));
+    for (n, cookie) in cookies.into_iter().enumerate() {
+        let id = f.ids[n % 2].clone();
+        let grant = f.first.grant(&id).await;
+        let (cache, sessions, start, writers) = (
+            cache.clone(),
+            sessions.clone(),
+            start.clone(),
+            writers.clone(),
+        );
+        jobs.spawn(async move {
+            start.wait().await;
+            run_durable_tenant(grant, async {
+                let request = request();
+                let rotate = async {
+                    let _permit = writers.acquire().await?;
+                    sessions
+                        .authenticate(&cookie, &request, &Policy(true))
+                        .await
+                };
+                let (cached, session) = tokio::join!(cache.get("stress"), rotate);
+                assert_eq!(cached?.as_deref(), Some(id.as_str()));
+                assert!(matches!(session?.0, Identity::Local { user: 7 }));
+                Ok(())
+            })
+            .await
+        });
+    }
+    start.wait().await;
+    while let Some(job) = jobs.join_next().await {
+        job??;
+    }
+    for id in &f.ids {
+        assert!(f.first.drain(id).await.is_drained());
+    }
     Ok(())
 }
