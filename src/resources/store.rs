@@ -67,12 +67,13 @@ impl Store {
                 .map(|id| hex(&id.canonical_bytes()))
                 .unwrap_or_default()
         );
-        conn.transaction(async |tx|{
-            tx.query("CREATE TABLE IF NOT EXISTS tenancy_resources (k TEXT PRIMARY KEY, v TEXT NOT NULL)").statement().await?;
-            tx.query("INSERT OR IGNORE INTO tenancy_resources(k,v) VALUES ('binding',?)").bind(&binding).statement().await?;
-            if tx.query("SELECT v FROM tenancy_resources WHERE k='binding'").scalar::<String>().await?.as_ref()!=Some(&binding) {return Err(denied())}
+        super::bind_file(&conn, &binding, async |tx| {
+            tx.query("CREATE TABLE tenancy_resources (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+                .statement()
+                .await?;
             Ok(())
-        }).await?;
+        })
+        .await?;
         Self::new(registry, name, "sqlite", Backend::Sqlite(conn), owner)
     }
 
@@ -146,7 +147,13 @@ impl Store {
             #[cfg(feature = "redis")]
             Backend::Redis(conn) => {
                 // One declared key. No caller-provided commands, globs or scripts.
-                const CAS: &str = "local v=redis.call('GET',KEYS[1]); if (not v and ARGV[1]=='') or v==ARGV[1] then redis.call('SET',KEYS[1],ARGV[2]); return 1 end; return 0";
+                const CAS: &str = "
+                    local v = redis.call('GET', KEYS[1])
+                    if (not v and ARGV[1] == '') or v == ARGV[1] then
+                        redis.call('SET', KEYS[1], ARGV[2])
+                        return 1
+                    end
+                    return 0";
                 Ok(conn
                     .eval::<i64>(CAS)
                     .key(key)

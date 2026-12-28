@@ -86,7 +86,7 @@ jobs:
         env:
           REQUIREMENT: ${{ matrix.id }}
           CASES: ${{ matrix.tests }}
-          TENANCY_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+          TENANCY_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
         run: |
           chmod +x durable_admission bootstrap
           if [[ "$REQUIREMENT" == TEN-10 ]]; then ./bootstrap; fi

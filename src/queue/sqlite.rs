@@ -43,15 +43,23 @@ impl IdQueue {
     ) -> laravel::Result<GuardedDriver<SqliteTransport>> {
         self.authority.registry().verifier().require_central()?;
         let connection = private_connection(path)?;
-        connection
-            .query(
-                "CREATE TABLE IF NOT EXISTS tenancy_transport (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, payload TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL, receipt TEXT
-        )",
+        let binding = serde_json::to_string(&(
+            self.authority.registry().store_id(),
+            &self.connection,
+            &self.queue,
+        ))?;
+        crate::resources::bind_file(&connection, &binding, async |tx| {
+            tx.query(
+                "CREATE TABLE tenancy_transport (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, payload TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL, receipt TEXT
+            )",
             )
             .statement()
             .await?;
+            Ok(())
+        })
+        .await?;
         Ok(self.guard(SqliteTransport {
             connection,
             queue: self.queue.clone(),
@@ -79,10 +87,15 @@ impl Driver for SqliteTransport {
             return Err(rejected());
         }
         let receipt = random_id()?;
-        let row=self.connection.query("UPDATE tenancy_transport SET attempts=attempts+1,receipt=?,available=?
+        let row = self.connection.query("UPDATE tenancy_transport SET attempts=attempts+1,receipt=?,available=?
             WHERE id=(SELECT id FROM tenancy_transport WHERE queue=? AND available<=? ORDER BY id LIMIT 1)
             RETURNING id,payload,attempts")
-            .bind(&receipt).bind(deadline(LEASE)?).bind(&self.queue).bind(now()?).update_returning_as::<Message>().await?;
+            .bind(&receipt)
+            .bind(deadline(LEASE)?)
+            .bind(&self.queue)
+            .bind(now()?)
+            .update_returning_as::<Message>()
+            .await?;
         Ok(row.map(|message| Delivery {
             transport: self.clone(),
             message,
@@ -122,8 +135,19 @@ impl ReservedJob for Delivery {
         self.message.attempts.try_into().unwrap_or(u32::MAX)
     }
     async fn renew(&self) -> laravel::Result<Reservation> {
-        Ok(held(self.transport.connection.query("UPDATE tenancy_transport SET available=? WHERE id=? AND receipt=? AND available>?")
-            .bind(deadline(LEASE)?).bind(self.message.id).bind(&self.receipt).bind(now()?).statement().await?.rows_affected()))
+        let result = self
+            .transport
+            .connection
+            .query(
+                "UPDATE tenancy_transport SET available=? WHERE id=? AND receipt=? AND available>?",
+            )
+            .bind(deadline(LEASE)?)
+            .bind(self.message.id)
+            .bind(&self.receipt)
+            .bind(now()?)
+            .statement()
+            .await?;
+        Ok(held(result.rows_affected()))
     }
     async fn delete(&self) -> laravel::Result<Reservation> {
         Ok(held(
@@ -139,7 +163,19 @@ impl ReservedJob for Delivery {
         ))
     }
     async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
-        Ok(held(self.transport.connection.query("UPDATE tenancy_transport SET receipt=NULL,available=? WHERE id=? AND receipt=? AND available>?")
-            .bind(deadline(delay)?).bind(self.message.id).bind(&self.receipt).bind(now()?).statement().await?.rows_affected()))
+        let result = self
+            .transport
+            .connection
+            .query(
+                "UPDATE tenancy_transport SET receipt=NULL,available=?
+             WHERE id=? AND receipt=? AND available>?",
+            )
+            .bind(deadline(delay)?)
+            .bind(self.message.id)
+            .bind(&self.receipt)
+            .bind(now()?)
+            .statement()
+            .await?;
+        Ok(held(result.rows_affected()))
     }
 }

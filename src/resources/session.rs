@@ -7,6 +7,17 @@ use laravel::{
 };
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Request extension for a logout route. The guard invalidates the rotated
+/// stamp and expires the client cookie before returning the response.
+#[derive(Clone, Default)]
+pub struct SessionControl(Arc<AtomicBool>);
+impl SessionControl {
+    pub fn logout(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Identity {
@@ -106,6 +117,9 @@ impl Sessions {
         })
         .await?;
         let cookie = self.key.encrypt(&stamp)?;
+        if cookie.len() > 3800 {
+            return Err(denied());
+        }
         self.change(&stamp, None, true).await?;
         Ok(cookie)
     }
@@ -205,7 +219,7 @@ pub struct SessionGuard<P> {
     policy: P,
 }
 impl<P: Membership> SessionGuard<P> {
-    async fn authorize(&self, request: &Request) -> laravel::Result<(Identity, HeaderValue)> {
+    async fn authorize(&self, request: &Request) -> laravel::Result<(Identity, String)> {
         let mut found = None;
         for header in request.headers().get_all(header::COOKIE) {
             for item in header.to_str()?.split(';') {
@@ -215,25 +229,30 @@ impl<P: Membership> SessionGuard<P> {
                 }
             }
         }
-        let (identity, token) = self
-            .sessions
+        self.sessions
             .authenticate(found.ok_or_else(denied)?, request, &self.policy)
-            .await?;
-        Ok((
-            identity,
-            HeaderValue::from_str(&format!(
-                "{}={token}; Path=/; Secure; HttpOnly; SameSite=Strict",
-                self.sessions.name
-            ))?,
-        ))
+            .await
     }
 }
 impl<P: Membership> Middleware for SessionGuard<P> {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let mut response = match self.authorize(&request).await {
-            Ok((identity, header)) if request.extension::<Identity>().is_none() => {
+            Ok((identity, token)) if request.extension::<Identity>().is_none() => {
+                let control = SessionControl::default();
+                request.extensions_mut().insert(control.clone());
                 request.extensions_mut().insert(identity);
                 let mut response = next.run(request).await;
+                let value = if control.0.load(Ordering::Acquire) {
+                    self.sessions.end(&token).await?;
+                    "; Max-Age=0"
+                } else {
+                    &token
+                };
+                let mut header = HeaderValue::from_str(&format!(
+                    "{}={value}; Path=/; Secure; HttpOnly; SameSite=Strict",
+                    self.sessions.name
+                ))?;
+                header.set_sensitive(true);
                 response.headers_mut().append(header::SET_COOKIE, header);
                 response
             }

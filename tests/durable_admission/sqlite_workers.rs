@@ -1,5 +1,6 @@
 use super::*;
 use rust_tenancy_lab::lifecycle::{Event as Lifecycle, Pipeline};
+use rust_tenancy_lab::resources::{Channel, Context, Outcome as LogOutcome};
 
 #[derive(Default)]
 struct Calls {
@@ -8,6 +9,7 @@ struct Calls {
     started: Mutex<Vec<TenantId>>,
     activated: Mutex<Vec<TenantId>>,
     central: AtomicUsize,
+    logged: AtomicUsize,
 }
 
 async fn worker(
@@ -30,10 +32,27 @@ async fn worker(
             .is_err()
     );
     queue.bootstrap(plan)?;
+    let log = calls.clone();
+    let logger = Arc::new(
+        run_central(node.issuer.grant_central()?, async {
+            let issuer = node.issuer.clone();
+            Context::new(node.registry.clone(), HashMap::new(), move |event| {
+                assert_eq!(
+                    event.tenant_tag,
+                    Some(issuer.audit_tag(&current_tenant().unwrap()))
+                );
+                assert_eq!(event.channel, Channel::Worker);
+                log.logged.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .await??,
+    );
     let seen = calls.clone();
     queue.register("activate.v1", JobScope::Tenant, move |input| {
         let seen = seen.clone();
+        let logger = logger.clone();
         async move {
+            logger.log(Channel::Worker, LogOutcome::Success).await?;
             let id = current_tenant()?;
             assert_eq!(input.ids, vec![id.clone()]);
             seen.started.lock().unwrap().push(id);
@@ -137,6 +156,7 @@ async fn concurrent_workers_commit_rollback_retry_and_recycle() -> laravel::Resu
     tokio::join!(drain_queue(&first), drain_queue(&second));
     drain_queue(&second).await;
     assert_eq!(calls.central.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.logged.load(Ordering::SeqCst), 2);
     assert_eq!(calls.ready.load(Ordering::SeqCst), 3);
     assert_eq!(calls.attempts.load(Ordering::SeqCst), 3);
     for log in [&calls.started, &calls.activated] {
@@ -148,5 +168,27 @@ async fn concurrent_workers_commit_rollback_retry_and_recycle() -> laravel::Resu
         assert!(fixture.first.drain(id).await.is_drained());
     }
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    // Delete after dispatch. Reservation and failure must never reactivate the
+    // old tenant or invoke the first listener on a recycled worker.
+    let id = &fixture.ids[0];
+    first
+        .scope(async || {
+            run_durable_tenant(
+                fixture.first.grant(id).await,
+                queue.dispatch_tenant("activate.v1", std::slice::from_ref(id), ttl),
+            )
+            .await
+        })
+        .await?;
+    run_central(fixture.second.issuer.grant_central()?, async {
+        let registry = &fixture.second.registry;
+        registry
+            .retire(registry.get(id).await?.unwrap().revision())
+            .await
+    })
+    .await??;
+    drain_queue(&second).await;
+    assert_eq!(calls.logged.load(Ordering::SeqCst), 2);
+    assert!(fixture.first.drain(id).await.is_drained());
     Ok(())
 }

@@ -130,6 +130,16 @@ async fn res_03_database_placement_and_outage() -> Result {
     let f = Fixture::new().await;
     let [a, b] = &f.ids;
     let file = f.directory.path().join("a.sqlite");
+    assert!(
+        sqlite(&f.first, &f.directory.path().join("central.sqlite"), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlite(&f.first, &f.mappings[0].2, Some(b.clone()))
+            .await
+            .is_err()
+    );
     std::fs::File::create_new(&file)?;
     let store = sqlite(&f.first, &file, Some(a.clone())).await?;
     assert!(sqlite(&f.first, &file, Some(b.clone())).await.is_err());
@@ -213,6 +223,8 @@ async fn res_21_locks_quotas_flags_and_reset() -> Result {
     for id in &f.ids {
         run_durable_tenant(f.first.grant(id).await, async {
             assert!(!cache.flag("trial").await?);
+            assert_eq!(cache.remember("memo", id.as_str(), TTL).await?, id.as_str());
+            assert_eq!(cache.remember("memo", "wrong", TTL).await?, id.as_str());
             cache.set_flag("trial", true).await?;
             assert!(cache.allow("api", 1, TTL).await?);
             assert!(!cache.allow("api", 1, TTL).await?);
@@ -278,6 +290,41 @@ async fn id_09_cached_domain_transfer_update_retirement() -> Result {
     )
     .await??;
     assert!(read().await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn id_09_unavailable_cache_denies_stale_lookup() -> Result {
+    let f = Fixture::new().await;
+    let store = shared(&f).await?;
+    let registry = &f.first.registry;
+    let host = "stale.test";
+    let resolver = run_central(f.first.issuer.grant_central()?, async {
+        let record = registry.get(&f.ids[0]).await?.unwrap();
+        registry.replace_domains(record.revision(), &[host]).await?;
+        let resolver = Resolver::new(store, TTL)?;
+        assert!(resolver.resolve(host).await?.is_some());
+        Ok::<_, laravel::Error>(resolver)
+    })
+    .await??;
+    f.second.rotate(&f.ids[0]).await;
+    let manager = DatabaseManager::new(&Database::default(), ".");
+    manager.add_connection(
+        "cut",
+        ConnectionConfig::sqlite(
+            SqliteOptions::new().filename(f.directory.path().join("store.sqlite")),
+        ),
+    );
+    manager
+        .connection("cut")?
+        .query("DROP TABLE tenancy_resources")
+        .statement()
+        .await?;
+    assert!(
+        run_central(f.first.issuer.grant_central()?, resolver.resolve(host))
+            .await?
+            .is_err()
+    );
     Ok(())
 }
 
@@ -481,6 +528,9 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
                                 request.extension::<Identity>(),
                                 Some(Identity::Local { user: 7 })
                             ));
+                            if request.header("x-logout") == Some("true") {
+                                request.extension::<SessionControl>().unwrap().logout();
+                            }
                             current_tenant().unwrap().as_str().to_owned()
                         });
                     });
@@ -505,9 +555,16 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     let fresh = response.header("set-cookie").unwrap();
     assert!(fresh.ends_with("; Path=/; Secure; HttpOnly; SameSite=Strict"));
     send("school-a", &cookie).await.assert_status(401);
-    send("school-a", fresh.split(';').next().unwrap())
-        .await
-        .assert_ok();
+    let rotated = fresh.split(';').next().unwrap();
+    let logout = app
+        .get("/schools/school-a/records")
+        .header("cookie", rotated)
+        .header("x-fixture-policy", "allow")
+        .header("x-logout", "true")
+        .await;
+    logout.assert_ok();
+    assert!(logout.header("set-cookie").unwrap().contains("Max-Age=0"));
+    send("school-a", rotated).await.assert_status(401);
     Ok(())
 }
 

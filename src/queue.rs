@@ -150,7 +150,13 @@ struct Envelope {
     expires: i64,
     target: Target,
     operation: String,
+    #[serde(default = "single_step")]
+    steps: usize,
     ids: Vec<Vec<u8>>,
+}
+
+fn single_step() -> usize {
+    1
 }
 
 /// Trusted queue configuration. Bind the same service to the Laravel container
@@ -295,7 +301,7 @@ impl IdQueue {
         ids: &[TenantId],
         lifetime: Duration,
     ) -> laravel::Result<JobId> {
-        self.operation(operation, target.scope())?;
+        let steps = self.operation(operation, target.scope())?.steps.len();
         let expires = now()?
             .checked_add(lifetime.as_secs().try_into()?)
             .ok_or_else(rejected)?;
@@ -312,6 +318,7 @@ impl IdQueue {
             expires,
             target,
             operation: operation.to_owned(),
+            steps,
             ids: ids.iter().map(TenantId::canonical_bytes).collect(),
         };
         let sealed = self.keys.keys[&envelope.key].0.encrypt(&envelope)?;
@@ -346,7 +353,14 @@ impl IdQueue {
         {
             return Err(rejected());
         }
-        self.operation(&envelope.operation, envelope.target.scope())?;
+        if self
+            .operation(&envelope.operation, envelope.target.scope())?
+            .steps
+            .len()
+            != envelope.steps
+        {
+            return Err(rejected());
+        }
         Ok(envelope)
     }
 

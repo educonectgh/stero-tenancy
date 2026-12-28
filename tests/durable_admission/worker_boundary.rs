@@ -358,6 +358,13 @@ async fn standalone_queue_api_guards_reservations_and_replays_across_workers() -
                     .await?
                     .unwrap();
                 assert_eq!(row.marker, "A");
+                assert!(
+                    databases
+                        .current()?
+                        .find::<Record>("records", 9999)
+                        .await?
+                        .is_none()
+                );
                 let mut calls = calls.lock().unwrap();
                 calls.push((row.marker, input.dispatch_id));
                 if calls.iter().filter(|(marker, _)| marker == "A").count() == 1 {

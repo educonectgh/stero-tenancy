@@ -57,6 +57,24 @@ impl Cache {
         self.edit(|s| Ok(s.entries.get(key).map(|e| e.value.clone())))
             .await
     }
+    /// Return the winning memo when concurrent callers offer different values.
+    /// The supplied value is computed outside the store and may be discarded.
+    pub async fn remember(&self, key: &str, value: &str, ttl: Duration) -> laravel::Result<String> {
+        label(key)?;
+        if value.len() > 8192 {
+            return Err(denied());
+        }
+        let until = expires(ttl)?;
+        self.edit(|s| {
+            let entry = s.entries.entry(key.into()).or_insert_with(|| Entry {
+                value: value.into(),
+                tag: None,
+                until,
+            });
+            Ok(entry.value.clone())
+        })
+        .await
+    }
     pub async fn get_many(&self, keys: &[&str]) -> laravel::Result<Vec<Option<String>>> {
         if keys.len() > 128 {
             return Err(denied());
@@ -247,6 +265,7 @@ impl Resolver {
             if let Some(record) = registry.get(&tenant).await?
                 && record.is_active()
                 && record.revision().number() == rev
+                && registry.domains(record.revision()).await?.contains(&name)
             {
                 return Ok(Some(record));
             }
