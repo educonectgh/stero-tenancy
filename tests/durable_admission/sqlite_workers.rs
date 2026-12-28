@@ -336,6 +336,245 @@ async fn feat_06_queued_projection_recovers() -> laravel::Result<()> {
     Ok(())
 }
 
+const SYNC_SCHEMA: rust_tenancy_lab::persistent_registry::sync::Schema =
+    rust_tenancy_lab::persistent_registry::sync::Schema {
+        create: &["name"],
+        update: &["name"],
+    };
+
+async fn projection_worker<F, Fut>(
+    fixture: &Fixture,
+    apply: F,
+) -> laravel::Result<(
+    Application,
+    Arc<IdQueue>,
+    rust_tenancy_lab::persistent_registry::RegistryRecord,
+    rust_tenancy_lab::persistent_registry::sync::GlobalId,
+)>
+where
+    F: Fn(
+            rust_tenancy_lab::persistent_registry::sync::GlobalId,
+            rust_tenancy_lab::persistent_registry::sync::Delivery,
+        ) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+{
+    use rust_tenancy_lab::persistent_registry::sync::{self, Change, GlobalId, Mutation};
+    let node = &fixture.first;
+    let mut queue = service(node, QueueKeys::new("active".into(), queue_key(3))?)?;
+    sync::listen(
+        &mut queue,
+        Arc::new(node.authority()),
+        "profile",
+        |_, _| true,
+        apply,
+    )?;
+    let dir = fixture.directory.path();
+    let broker = dir.join("broker.sqlite");
+    std::fs::File::create_new(&broker)?;
+    let (app, queue) = sqlite_worker_app(node, &dir.join("failed.sqlite"), &broker, queue).await?;
+    initialize_queue(&app).await?;
+    let key = GlobalId::new("profile", 42)?;
+    let owner = run_central(node.issuer.grant_central()?, async {
+        let registry = &node.registry;
+        registry.install_sync().await?;
+        let owner = registry.get(&fixture.ids[0]).await?.unwrap();
+        registry
+            .propagate(
+                &SYNC_SCHEMA,
+                Mutation {
+                    key,
+                    expected: 0,
+                    source: None,
+                    change: Change::Create([("name".into(), "public".into())].into()),
+                },
+                |_| true,
+            )
+            .await?;
+        registry
+            .propagate(
+                &SYNC_SCHEMA,
+                Mutation {
+                    key,
+                    expected: 1,
+                    source: None,
+                    change: Change::Attach(owner.revision(), 7),
+                },
+                |_| true,
+            )
+            .await?;
+        Ok::<_, laravel::Error>(owner)
+    })
+    .await??;
+    Ok((app, queue, owner, key))
+}
+
+#[tokio::test]
+async fn feat_06_feat_07_uncertain_write_and_failed_ack_remain_claimed() -> laravel::Result<()> {
+    for fail_write in [true, false] {
+        let fixture = Fixture::new().await;
+        let node = &fixture.first;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let databases = node.catalog(&fixture.mappings).await;
+        let (app, queue, owner, key) = projection_worker(&fixture, {
+            let attempts = attempts.clone();
+            move |_, _| {
+                let attempts = attempts.clone();
+                let databases = databases.clone();
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    databases
+                        .current()?
+                        .update_text("records", 1, "marker", "projection")
+                        .await?;
+                    Ok(())
+                }
+            }
+        })
+        .await?;
+        let central = fixture_connection(&fixture.directory.path().join("central.sqlite"))?;
+        if fail_write {
+            let target = fixture_connection(&fixture.mappings[0].2)?;
+            target
+                .query(
+                    "CREATE TRIGGER fail_projection BEFORE UPDATE ON records
+                BEGIN SELECT RAISE(ABORT,'fixture denied'); END",
+                )
+                .statement()
+                .await?;
+            target.close().await;
+        } else {
+            central
+                .query(
+                    "CREATE TRIGGER fail_ack BEFORE UPDATE OF applied ON tenancy_sync_links
+                BEGIN SELECT RAISE(ABORT,'fixture denied'); END",
+                )
+                .statement()
+                .await?;
+        }
+        for _ in 0..2 {
+            app.scope(async || {
+                run_central(
+                    node.issuer.grant_central()?,
+                    key.enqueue(&queue, owner.revision(), 2),
+                )
+                .await?
+            })
+            .await?;
+            drain_queue(&app).await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let phase = central
+            .query("SELECT phase FROM tenancy_sync_failures WHERE identity=? AND version=2")
+            .bind(owner.tenant_id().canonical_bytes())
+            .scalar::<String>()
+            .await?;
+        assert_eq!(
+            phase.as_deref(),
+            Some(if fail_write {
+                "unsettled"
+            } else {
+                "acknowledge"
+            })
+        );
+        let claim = run_central(
+            node.issuer.grant_central()?,
+            node.registry.sync_claim(key, owner.revision()),
+        )
+        .await??;
+        assert_eq!(claim.unwrap().version, 2);
+        assert_eq!(
+            node.drain(owner.tenant_id()).await.operations,
+            i64::from(fail_write)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::Result<()> {
+    use rust_tenancy_lab::persistent_registry::sync::{Change, Mutation};
+    use tokio::sync::Notify;
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let (app, queue, owner, key) = projection_worker(&fixture, {
+        let (started, release, effects) = (started.clone(), release.clone(), effects.clone());
+        move |_, event| {
+            let (started, release, effects) = (started.clone(), release.clone(), effects.clone());
+            async move {
+                if event.version == 2 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+                effects.lock().unwrap().push((event.version, event.state));
+                Ok(())
+            }
+        }
+    })
+    .await?;
+    let app = Arc::new(app);
+    app.scope(async || {
+        run_central(
+            node.issuer.grant_central()?,
+            key.enqueue(&queue, owner.revision(), 2),
+        )
+        .await?
+    })
+    .await?;
+    let initial_app = app.clone();
+    let first = tokio::spawn(async move {
+        initial_app
+            .command("queue:work --max-jobs=1 --sleep=0")
+            .await
+            .assert_successful();
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified()).await?;
+    app.scope(async || {
+        run_central(node.issuer.grant_central()?, async {
+            for (expected, change) in [(2, Change::Delete), (3, Change::ForceDelete)] {
+                node.registry
+                    .propagate(
+                        &SYNC_SCHEMA,
+                        Mutation {
+                            key,
+                            expected,
+                            source: None,
+                            change,
+                        },
+                        |_| true,
+                    )
+                    .await?;
+            }
+            key.enqueue(&queue, owner.revision(), 4).await
+        })
+        .await?
+    })
+    .await?;
+    drain_queue(&app).await;
+    assert!(effects.lock().unwrap().is_empty());
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), first).await??;
+    app.scope(async || {
+        run_central(
+            node.issuer.grant_central()?,
+            key.enqueue(&queue, owner.revision(), 4),
+        )
+        .await?
+    })
+    .await?;
+    drain_queue(&app).await;
+    assert_eq!(
+        *effects.lock().unwrap(),
+        [(2, "active".into()), (4, "purged".into())]
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_workers_commit_rollback_retry_and_recycle() -> laravel::Result<()> {
     let fixture = Fixture::new().await;

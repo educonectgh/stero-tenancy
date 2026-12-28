@@ -1,0 +1,287 @@
+use super::*;
+use crate::{
+    durable::{DurableAuthority, run_durable_tenant},
+    queue::{IdQueue, JobScope, TerminalHandlerError},
+};
+use std::{num::NonZeroU32, sync::Arc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, laravel::db::FromRow)]
+pub struct SyncClaim {
+    pub revision: i64,
+    pub version: i64,
+}
+
+/// Register one fixed type and policy. A durable claim serializes each
+/// destination across workers. The callback must be idempotent by version.
+pub fn listen<F, Fut>(
+    queue: &mut IdQueue,
+    authority: Arc<DurableAuthority>,
+    kind: &'static str,
+    permit: impl Fn(GlobalId, &RegistryRevision) -> bool + Send + Sync + 'static,
+    apply: F,
+) -> Result<()>
+where
+    F: Fn(GlobalId, Delivery) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    if !valid(kind) || !queue.uses_registry(authority.registry()) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let apply = Arc::new(apply);
+    let permit = Arc::new(permit);
+    queue.register(
+        &format!("sync.{kind}.v1"),
+        JobScope::Central,
+        move |input| {
+            let authority = authority.clone();
+            let apply = apply.clone();
+            let permit = permit.clone();
+            async move {
+                let [target, key, version, revision] = input.ids.as_slice() else {
+                    return Err(ScopeError::Conflict.into());
+                };
+                let key = GlobalId::new(kind, key.as_str().parse()?)?;
+                let version = version.as_str().parse()?;
+                let candidate = authority.observe(target).await?;
+                let owner = candidate.revision().clone();
+                if owner.number() != revision.as_str().parse::<i64>()? || !permit(key, &owner) {
+                    return Err(ScopeError::Conflict.into());
+                }
+                let grant = authority.authorize(candidate)?;
+                let registry = authority.registry();
+                let Some(event) = registry.claim_sync(key, &owner, version).await? else {
+                    return Ok(());
+                };
+                let version = event.version;
+                let result = run_durable_tenant(grant, async {
+                    let result = apply(key, event).await;
+                    // Outer errors preserve uncertain native effects across the
+                    // nested tenant to central queue transition.
+                    authority.require_settled_execution().await?;
+                    Ok(result)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => {
+                        if registry
+                            .finish_sync(key, &owner, version, true)
+                            .await
+                            .is_err()
+                        {
+                            registry
+                                .note_sync_failure(key, &owner, version, "acknowledge")
+                                .await;
+                            return Err(TerminalHandlerError.into());
+                        }
+                        Ok(())
+                    }
+                    Ok(Err(_)) => {
+                        if registry
+                            .finish_sync(key, &owner, version, false)
+                            .await
+                            .is_err()
+                        {
+                            registry
+                                .note_sync_failure(key, &owner, version, "apply")
+                                .await;
+                            return Err(TerminalHandlerError.into());
+                        }
+                        Err(ScopeError::Conflict.into())
+                    }
+                    Err(_) => {
+                        registry
+                            .note_sync_failure(key, &owner, version, "unsettled")
+                            .await;
+                        Err(TerminalHandlerError.into())
+                    }
+                }
+            }
+        },
+    )
+}
+
+impl SqliteRegistry {
+    async fn claim_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<Option<Delivery>> {
+        self.verifier().require_central()?;
+        self.register_worker()?;
+        self.transact(async |tx| {
+            ensure_unclaimed(tx, key, target).await?;
+            let event = self.pending_sync_in(tx, key, target, version).await?;
+            if let Some(event) = &event {
+                tx.query("INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,?)")
+                    .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
+                    .bind(target.number()).bind(event.version).statement().await?;
+            }
+            Ok(event)
+        }).await
+    }
+
+    async fn finish_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+        applied: bool,
+    ) -> Result<()> {
+        self.transact(async |tx| {
+            remove_claim(
+                tx,
+                key,
+                target,
+                SyncClaim {
+                    revision: target.number(),
+                    version,
+                },
+            )
+            .await?;
+            if applied {
+                self.sync_owner(tx, target).await?;
+                acknowledge_link(tx, key, target, version).await?;
+            } else {
+                journal(tx, key, target, version, "apply", None).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn note_sync_failure(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+        phase: &str,
+    ) {
+        // If the journal itself is unavailable, the committed claim remains
+        // as the recovery record. Never discard it on this path.
+        let _ = self
+            .transact(async |tx| journal(tx, key, target, version, phase, None).await)
+            .await;
+    }
+
+    /// Inspect an unresolved delivery using the current registry observation.
+    pub async fn sync_claim(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+    ) -> Result<Option<SyncClaim>> {
+        self.verify_store_revision(target)?;
+        self.transact(async |tx| {
+            self.require_sync_review_target(tx, target).await?;
+            tx.query("SELECT revision,version FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?")
+                .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
+                .select_one_as::<SyncClaim>().await
+        }).await
+    }
+
+    /// Release a quarantined delivery only after all workers stop and an
+    /// authorized operator reconciles the actual destination state.
+    /// Pass the current registry observation and the exact recorded claim.
+    pub async fn review_sync_claim(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        claim: SyncClaim,
+        evidence: NonZeroU32,
+    ) -> Result<()> {
+        self.verify_store_revision(target)?;
+        let _guard = self.lock_stopped_workers()?;
+        self.transact(async |tx| {
+            self.require_sync_review_target(tx, target).await?;
+            remove_claim(tx, key, target, claim).await?;
+            journal(tx, key, target, claim.version, "reviewed", Some(evidence)).await
+        })
+        .await
+    }
+
+    async fn require_sync_review_target(
+        &self,
+        tx: &mut Transaction<'_>,
+        target: &RegistryRevision,
+    ) -> Result<()> {
+        if !self
+            .read_record(tx, target.tenant_id())
+            .await?
+            .is_some_and(|record| record.revision() == target)
+        {
+            return Err(ScopeError::Conflict.into());
+        }
+        Ok(())
+    }
+}
+
+async fn remove_claim(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+    claim: SyncClaim,
+) -> Result<()> {
+    let count = tx.query("DELETE FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=? AND revision=? AND version=?")
+        .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
+        .bind(claim.revision).bind(claim.version).delete().await?;
+    if count != 1 {
+        return Err(ScopeError::Conflict.into());
+    }
+    Ok(())
+}
+
+async fn journal(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+    version: i64,
+    phase: &str,
+    evidence: Option<NonZeroU32>,
+) -> Result<()> {
+    tx.query("INSERT INTO tenancy_sync_failures(kind,global_id,identity,version,phase,evidence) VALUES(?,?,?,?,?,?)")
+        .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
+        .bind(version).bind(phase).bind(evidence.map(|value| i64::from(value.get()))).statement().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Authority, persistent_registry::TenantMetadata, run_central};
+
+    #[tokio::test]
+    async fn offline_review_matches_an_exact_claim_after_rotation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let issuer = Authority::new();
+        let tenant = "school-a".parse::<TenantId>()?;
+        let key = GlobalId::new("profile", 42)?;
+        let evidence = NonZeroU32::new(7).unwrap();
+        run_central(issuer.grant_central()?, async {
+            let registry = SqliteRegistry::create_sqlite(
+                &issuer.verifier(), directory.path().join("registry.sqlite"),
+            ).await?;
+            registry.install_sync().await?;
+            let old = registry.create(&tenant, &TenantMetadata::default()).await?;
+            registry.transact(async |tx| {
+                tx.query("INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,2)")
+                    .bind(key.kind).bind(key.key.to_be_bytes().to_vec())
+                    .bind(tenant.canonical_bytes()).bind(old.revision().number()).statement().await?;
+                Ok(())
+            }).await?;
+            let current = registry.rotate(old.revision()).await?;
+            let claim = registry.sync_claim(key, current.revision()).await?.unwrap();
+            assert_eq!(claim, SyncClaim { revision: old.revision().number(), version: 2 });
+            assert!(registry.review_sync_claim(key, old.revision(), claim, evidence).await.is_err());
+            let wrong = SyncClaim { version: 3, ..claim };
+            assert!(registry.review_sync_claim(key, current.revision(), wrong, evidence).await.is_err());
+            registry.review_sync_claim(key, current.revision(), claim, evidence).await?;
+            assert_eq!(registry.sync_claim(key, current.revision()).await?, None);
+            let receipt = registry.transact(async |tx| {
+                tx.query("SELECT evidence FROM tenancy_sync_failures WHERE phase='reviewed'")
+                    .scalar::<i64>().await
+            }).await?;
+            assert_eq!(receipt, Some(7));
+            Ok(())
+        }).await?
+    }
+}

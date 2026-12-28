@@ -60,14 +60,17 @@ impl Delivery {
         Ok((name, from))
     }
     pub async fn mail(&self, to: &str, body: &str) -> laravel::Result<()> {
-        scoped(&self.registry, async |rev| {
-            let (name, from) = self.route(rev)?;
+        scoped_operation(&self.registry, async |rev| {
+            let (name, from) = match self.route(rev) {
+                Ok(route) => route,
+                Err(error) => return Ok(Err(error)),
+            };
             let cfg = laravel::config();
             let Some(MailerConfig::Resend(settings)) = cfg.mail.mailers.get(name) else {
-                return Err(denied());
+                return Ok(Err(denied()));
             };
             if settings.key.is_empty() {
-                return Err(denied());
+                return Ok(Err(denied()));
             }
             mail::to(to.to_owned())
                 .mailer(name)
@@ -77,7 +80,7 @@ impl Delivery {
                 })
                 .await
                 .map_err(|_| denied())?;
-            Ok(())
+            Ok(Ok(()))
         })
         .await
     }
@@ -134,26 +137,32 @@ impl Delivery {
         public_id: u64,
         permit: impl FnOnce(&TenantId, &str) -> bool,
     ) -> laravel::Result<()> {
-        scoped(&self.registry, async |rev| {
-            let channel = self.channel(rev, topic, false)?;
-            if !permit(rev.tenant_id(), topic) {
-                return Err(denied());
-            }
-            let (name, _) = self.route(rev)?;
+        scoped_operation(&self.registry, async |rev| {
+            let preflight = (|| {
+                let channel = self.channel(rev, topic, false)?;
+                if !permit(rev.tenant_id(), topic) {
+                    return Err(denied());
+                }
+                Ok((channel, self.route(rev)?.0))
+            })();
+            let (channel, name) = match preflight {
+                Ok(target) => target,
+                Err(error) => return Ok(Err(error)),
+            };
             let cfg = laravel::config();
             let Some(ConnectionConfig::Reverb(reverb)) = cfg.broadcasting.connections.get(name)
             else {
-                return Err(denied());
+                return Ok(Err(denied()));
             };
             if reverb.app_id.is_empty() || reverb.key.is_empty() || reverb.secret.is_empty() {
-                return Err(denied());
+                return Ok(Err(denied()));
             }
             broadcast::private(channel.name())
                 .send_now("updated", serde_json::json!({"id":public_id}))
                 .via(name)
                 .await
                 .map_err(|_| denied())?;
-            Ok(())
+            Ok(Ok(()))
         })
         .await
     }

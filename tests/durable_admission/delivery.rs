@@ -104,9 +104,9 @@ async fn res_17_subscription_membership() -> laravel::Result<()> {
     Ok(())
 }
 
-fn capture(listener: TcpListener) -> Vec<String> {
+fn capture(listener: TcpListener, count: usize, reply: bool) -> Vec<String> {
     let mut requests = Vec::new();
-    for stream in listener.incoming().take(2) {
+    for stream in listener.incoming().take(count) {
         let mut stream = stream.unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -134,6 +134,9 @@ fn capture(listener: TcpListener) -> Vec<String> {
             }
         }
         requests.push(String::from_utf8(data).unwrap());
+        if !reply {
+            continue;
+        }
         let body = r#"{"id":"synthetic"}"#;
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
     }
@@ -143,7 +146,7 @@ fn capture(listener: TcpListener) -> Vec<String> {
 async fn exercise(mail: bool) -> laravel::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}", listener.local_addr()?);
-    let server = std::thread::spawn(move || capture(listener));
+    let server = std::thread::spawn(move || capture(listener, 2, true));
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |cfg, _| {
@@ -210,4 +213,44 @@ async fn res_13_native_mail() -> laravel::Result<()> {
 #[tokio::test]
 async fn res_16_native_broadcast() -> laravel::Result<()> {
     exercise(false).await
+}
+
+#[tokio::test]
+async fn res_13_res_16_unacknowledged_transport_keeps_lease() -> laravel::Result<()> {
+    for mail in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let server = std::thread::spawn(move || capture(listener, 1, false));
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(move |cfg, _| {
+                cfg.mail
+                    .add_mailer("one", Resend::new("mail-one").endpoint(&endpoint));
+                cfg.broadcasting.add_connection(
+                    "one",
+                    Reverb::new("one", "key-one", "secret-one").endpoint(&endpoint),
+                );
+            })
+            .create();
+        let f = Fixture::new().await;
+        let routes = routes(&f).await?;
+        let id = &f.ids[0];
+        let result = app
+            .scope(async || {
+                run_durable_tenant(f.first.grant(id).await, async {
+                    if mail {
+                        routes.mail("reader@example.test", "fixture").await
+                    } else {
+                        assert!(routes.publish("news", 1, |_, _| false).await.is_err());
+                        routes.publish("news", 1, |_, _| true).await
+                    }
+                })
+                .await
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(f.first.drain(id).await.operations, 1);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+    Ok(())
 }

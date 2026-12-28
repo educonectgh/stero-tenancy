@@ -117,16 +117,25 @@ scenario!(feat_04_pivot_recovery, r, key, a, b, {
     );
     r.propagate(&SCHEMA, command(key, 3, None, Detach(a)), |_| true)
         .await?;
-    for _ in 0..2 {
-        let e = r.pending_sync(key, a, 4).await?.unwrap();
+    r.acknowledge_sync(key, b, 4).await?;
+    r.propagate(
+        &SCHEMA,
+        command(key, 4, Some(b), Update(field("name", "after detach"))),
+        |_| true,
+    )
+    .await?;
+    for requested in [4, 5] {
+        let e = r.pending_sync(key, a, requested).await?.unwrap();
+        assert_eq!(e.version, 4);
         assert_eq!(e.state, "detached");
         assert!(e.fields.is_empty());
+        assert_eq!(e.action, "detach");
+        assert!(e.source.is_none());
     }
     r.acknowledge_sync(key, a, 4).await?;
-    r.acknowledge_sync(key, b, 4).await?;
-    r.propagate(&SCHEMA, command(key, 4, Some(b), Detach(b)), |_| true)
+    r.propagate(&SCHEMA, command(key, 5, Some(b), Detach(b)), |_| true)
         .await?;
-    assert!(r.pending_sync(key, a, 5).await?.is_none());
+    assert!(r.pending_sync(key, a, 6).await?.is_none());
 });
 scenario!(feat_05_tombstone, r, key, a, _b, {
     for (v, change, state) in [
@@ -168,7 +177,20 @@ scenario!(feat_06_typed_mapping, r, key, a, _b, {
         r.pending_sync(key, a, 2).await?.unwrap().fields["origin"],
         "initial"
     );
-    r.rotate(a).await?;
+    let current = r.rotate(a).await?;
+    assert!(r.pending_sync(key, a, 2).await.is_err());
+    assert!(r.pending_sync(key, current.revision(), 2).await.is_err());
+    assert!(
+        r.rebind_sync(key, current.revision(), |_, _| false)
+            .await
+            .is_err()
+    );
+    r.rebind_sync(key, current.revision(), |revision, local| {
+        revision == current.revision() && local == 17
+    })
+    .await?;
+    let event = r.pending_sync(key, current.revision(), 2).await?.unwrap();
+    assert_eq!(event.local_id, 17);
     assert!(r.pending_sync(key, a, 2).await.is_err());
 });
 scenario!(feat_07_event_origin, r, key, a, b, {

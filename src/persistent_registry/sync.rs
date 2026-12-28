@@ -6,11 +6,11 @@ use crate::{ScopeError, TenantId};
 use laravel::{Result, db::Transaction};
 use std::collections::BTreeMap;
 
-use crate::{
-    durable::{DurableAuthority, run_durable_tenant},
-    queue::{IdQueue, JobScope},
-};
-use std::{sync::Arc, time::Duration};
+use crate::queue::IdQueue;
+use std::time::Duration;
+
+mod queued;
+pub use queued::{SyncClaim, listen};
 
 impl GlobalId {
     pub fn kind(self) -> &'static str {
@@ -46,51 +46,6 @@ impl GlobalId {
             .await?;
         Ok(())
     }
-}
-
-/// Register one fixed type and policy. The listener runs inside a new
-/// durable admission. Commit idempotently by resource, tenant and version.
-pub fn listen<F, Fut>(
-    queue: &mut IdQueue,
-    authority: Arc<DurableAuthority>,
-    kind: &'static str,
-    permit: impl Fn(GlobalId, &RegistryRevision) -> bool + Send + Sync + 'static,
-    apply: F,
-) -> Result<()>
-where
-    F: Fn(GlobalId, Delivery) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    if !valid(kind) || !queue.uses_registry(authority.registry()) {
-        return Err(ScopeError::Conflict.into());
-    }
-    let apply = Arc::new(apply);
-    let permit = Arc::new(permit);
-    queue.register(&format!("sync.{kind}.v1"),JobScope::Central,move |input|{
-        let authority=authority.clone();
-        let apply=apply.clone();
-        let permit=permit.clone();
-        async move{
-            let [target,key,version,revision]=input.ids.as_slice() else{return Err(ScopeError::Conflict.into())};
-            let key=GlobalId::new(kind,key.as_str().parse()?)?;
-            let version=version.as_str().parse()?;
-            let candidate=authority.observe(target).await?;
-            let owner=candidate.revision().clone();
-            if owner.number()!=revision.as_str().parse::<i64>()? || !permit(key,&owner){return Err(ScopeError::Conflict.into())}
-            let registry=authority.registry();
-            let Some(event)=registry.pending_sync(key,&owner,version).await? else{return Ok(())};
-            let grant=authority.authorize(candidate)?;
-            if run_durable_tenant(grant,async{apply(key,event).await}).await.is_err(){
-                registry.transact(async |tx|{
-                    tx.query("INSERT INTO tenancy_sync_failures(kind,global_id,identity,version) VALUES(?,?,?,?)")
-                        .bind(kind).bind(key.key.to_be_bytes().to_vec()).bind(target.canonical_bytes()).bind(version).statement().await?;
-                    Ok(())
-                }).await?;
-                return Err(ScopeError::Conflict.into())
-            }
-            registry.acknowledge_sync(key,&owner,version).await
-        }
-    })
 }
 
 pub type Fields = BTreeMap<String, String>;
@@ -176,6 +131,7 @@ struct Link {
     local_id: i64,
     attached: i64,
     applied: i64,
+    detach_version: Option<i64>,
 }
 
 pub struct Delivery {
@@ -188,8 +144,19 @@ pub struct Delivery {
 }
 
 async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
-    tx.query("SELECT identity, revision, local_id, attached, applied FROM tenancy_sync_links WHERE kind=? AND global_id=? ORDER BY identity")
+    tx.query("SELECT identity, revision, local_id, attached, applied, detach_version FROM tenancy_sync_links WHERE kind=? AND global_id=? ORDER BY identity")
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_as::<Link>().await
+}
+
+async fn add_column(
+    tx: &mut Transaction<'_>,
+    exists: &'static str,
+    alter: &'static str,
+) -> Result<()> {
+    if tx.query(exists).scalar::<i64>().await?.is_none() {
+        tx.query(alter).statement().await?;
+    }
+    Ok(())
 }
 
 impl SqliteRegistry {
@@ -199,6 +166,10 @@ impl SqliteRegistry {
             tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_master(kind TEXT,global_id BLOB,version INTEGER NOT NULL,state TEXT NOT NULL,fields TEXT NOT NULL,PRIMARY KEY(kind,global_id))").statement().await?;
             tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_links(kind TEXT,global_id BLOB,identity BLOB,revision INTEGER NOT NULL,local_id INTEGER NOT NULL,attached INTEGER NOT NULL,applied INTEGER NOT NULL,PRIMARY KEY(kind,global_id,identity),UNIQUE(kind,identity,local_id))").statement().await?;
             tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_events(seq INTEGER PRIMARY KEY,kind TEXT,global_id BLOB,version INTEGER NOT NULL,source BLOB,action TEXT NOT NULL,UNIQUE(kind,global_id,version))").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_sync_claims(kind TEXT NOT NULL,global_id BLOB NOT NULL,identity BLOB NOT NULL,revision INTEGER NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(kind,global_id,identity))").statement().await?;
+            add_column(tx, "SELECT 1 FROM pragma_table_info('tenancy_sync_links') WHERE name='detach_version'", "ALTER TABLE tenancy_sync_links ADD COLUMN detach_version INTEGER").await?;
+            add_column(tx, "SELECT 1 FROM pragma_table_info('tenancy_sync_failures') WHERE name='phase'", "ALTER TABLE tenancy_sync_failures ADD COLUMN phase TEXT NOT NULL DEFAULT 'apply'").await?;
+            add_column(tx, "SELECT 1 FROM pragma_table_info('tenancy_sync_failures') WHERE name='evidence'", "ALTER TABLE tenancy_sync_failures ADD COLUMN evidence INTEGER").await?;
             Ok(())
         }).await
     }
@@ -234,6 +205,7 @@ impl SqliteRegistry {
             let previous=links(tx,key).await?;
             if let Some(rev)=source{
                 self.sync_owner(tx,rev).await?;
+                ensure_unclaimed(tx,key,rev).await?;
                 if !matches!(&change,Change::Attach(target,_) if *target==rev) &&
                     !previous.iter().any(|l|l.identity==rev.tenant_id().canonical_bytes() && l.revision==rev.number() && l.attached==1 && l.applied==expected){
                     return Err(ScopeError::Conflict.into())
@@ -255,8 +227,8 @@ impl SqliteRegistry {
                 }
                 Change::Detach(target) if state=="active"=>{
                     self.sync_owner(tx,target).await?;
-                    let count=tx.query("UPDATE tenancy_sync_links SET attached=-1 WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=1")
-                        .bind(key.kind).bind(bytes.clone()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).update().await?;
+                    let count=tx.query("UPDATE tenancy_sync_links SET attached=-1,detach_version=? WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=1")
+                        .bind(version).bind(key.kind).bind(bytes.clone()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).update().await?;
                     if count!=1{return Err(ScopeError::Conflict.into())}
                     "detach"
                 }
@@ -271,34 +243,111 @@ impl SqliteRegistry {
             tx.query("INSERT INTO tenancy_sync_events(kind,global_id,version,source,action) VALUES(?,?,?,?,?)")
                 .bind(key.kind).bind(bytes.clone()).bind(version).bind(origin.clone()).bind(action).statement().await?;
             if source.is_some() && action!="attach"{
-                tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached) WHERE kind=? AND global_id=? AND identity=?")
+                tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached),detach_version=NULL WHERE kind=? AND global_id=? AND identity=?")
                     .bind(version).bind(key.kind).bind(bytes).bind(origin).update().await?;
             }
             Ok(version)
         }).await
     }
 
-    /// Coalesce superseded work. Deliveries are idempotent by global key,
-    /// destination and version. The caller applies and acknowledges separately.
+    /// Reauthorize a stable local mapping after a tenant revision change.
+    /// An unresolved delivery must be reconciled before changing its binding.
+    pub async fn rebind_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        permit: impl FnOnce(&RegistryRevision, i64) -> bool,
+    ) -> Result<()> {
+        self.transact(async |tx| {
+            self.sync_owner(tx, target).await?;
+            ensure_unclaimed(tx, key, target).await?;
+            let link = find_link(tx, key, target).await?;
+            if link.attached == 0 || link.revision >= target.number() || !permit(target, link.local_id) {
+                return Err(ScopeError::Conflict.into());
+            }
+            let count = tx.query("UPDATE tenancy_sync_links SET revision=? WHERE kind=? AND global_id=? AND identity=? AND revision=?")
+                .bind(target.number()).bind(key.kind).bind(key.key.to_be_bytes().to_vec())
+                .bind(link.identity).bind(link.revision).update().await?;
+            if count != 1 {
+                return Err(ScopeError::Conflict.into());
+            }
+            Ok(())
+        }).await
+    }
+
+    /// Inspect a pending projection. Applications performing manual delivery
+    /// must serialize it with their destination writes. Queued delivery uses
+    /// the package's durable claim instead.
     pub async fn pending_sync(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
         version: i64,
     ) -> Result<Option<Delivery>> {
-        self.transact(async |tx|{
-            self.sync_owner(tx,target).await?;
-            let link=links(tx,key).await?.into_iter().find(|l|l.identity==target.tenant_id().canonical_bytes() && l.revision==target.number()).ok_or(ScopeError::Conflict)?;
-            #[derive(laravel::db::FromRow)]
-            struct Event{version:i64,state:String,fields:String,source:Vec<u8>,action:String}
-            let event=tx.query("SELECT m.version,m.state,m.fields,e.source,e.action FROM tenancy_sync_master m JOIN tenancy_sync_events e USING(kind,global_id,version) WHERE m.kind=? AND m.global_id=?")
-                .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_one_as::<Event>().await?.ok_or(ScopeError::Conflict)?;
-            if event.version!=version{return Err(ScopeError::Conflict.into())}
-            if link.applied==version || link.attached==0{return Ok(None)}
-            Ok(Some(Delivery{version,local_id:link.local_id,fields:if link.attached==1{serde_json::from_str(&event.fields)?}else{Fields::new()},
-                state:if link.attached==1{event.state}else{"detached".into()},
-                source:if event.source.is_empty(){None}else{Some(TenantId::from_canonical_bytes(&event.source)?)},action:event.action}))
-        }).await
+        self.transact(async |tx| {
+            ensure_unclaimed(tx, key, target).await?;
+            self.pending_sync_in(tx, key, target, version).await
+        })
+        .await
+    }
+
+    async fn pending_sync_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        key: GlobalId,
+        target: &RegistryRevision,
+        requested: i64,
+    ) -> Result<Option<Delivery>> {
+        self.sync_owner(tx, target).await?;
+        let link = find_link(tx, key, target).await?;
+        if link.revision != target.number() {
+            return Err(ScopeError::Conflict.into());
+        }
+        let bytes = key.key.to_be_bytes().to_vec();
+        let master = tx
+            .query(
+                "SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?",
+            )
+            .bind(key.kind)
+            .bind(bytes.clone())
+            .select_one_as::<Master>()
+            .await?
+            .ok_or(ScopeError::Conflict)?;
+        let version = if link.attached == -1 {
+            link.detach_version.ok_or(ScopeError::Conflict)?
+        } else {
+            master.version
+        };
+        if requested != version && requested != master.version {
+            return Err(ScopeError::Conflict.into());
+        }
+        if link.applied >= version || link.attached == 0 {
+            return Ok(None);
+        }
+        #[derive(laravel::db::FromRow)]
+        struct Event {
+            source: Vec<u8>,
+            action: String,
+        }
+        let event = tx.query("SELECT source,action FROM tenancy_sync_events WHERE kind=? AND global_id=? AND version=?")
+            .bind(key.kind).bind(bytes).bind(version).select_one_as::<Event>().await?.ok_or(ScopeError::Conflict)?;
+        let (state, fields) = if link.attached == -1 {
+            ("detached".into(), Fields::new())
+        } else {
+            (master.state, serde_json::from_str(&master.fields)?)
+        };
+        Ok(Some(Delivery {
+            version,
+            local_id: link.local_id,
+            fields,
+            state,
+            source: if event.source.is_empty() {
+                None
+            } else {
+                Some(TenantId::from_canonical_bytes(&event.source)?)
+            },
+            action: event.action,
+        }))
     }
 
     pub async fn acknowledge_sync(
@@ -307,11 +356,82 @@ impl SqliteRegistry {
         target: &RegistryRevision,
         version: i64,
     ) -> Result<()> {
-        self.transact(async |tx|{
-            self.sync_owner(tx,target).await?;
-            let count=tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached) WHERE kind=? AND global_id=? AND identity=? AND revision=? AND applied<? AND attached!=0 AND EXISTS(SELECT 1 FROM tenancy_sync_master WHERE kind=? AND global_id=? AND version=?)")
-                .bind(version).bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).bind(version).bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(version).update().await?;
-            if count==1{Ok(())}else{Err(ScopeError::Conflict.into())}
-        }).await
+        self.transact(async |tx| {
+            ensure_unclaimed(tx, key, target).await?;
+            if self
+                .pending_sync_in(tx, key, target, version)
+                .await?
+                .is_none_or(|event| event.version != version)
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            acknowledge_link(tx, key, target, version).await
+        })
+        .await
     }
+}
+
+async fn find_link(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+) -> Result<Link> {
+    tx.query(
+        "SELECT identity,revision,local_id,attached,applied,detach_version FROM tenancy_sync_links
+        WHERE kind=? AND global_id=? AND identity=?",
+    )
+    .bind(key.kind)
+    .bind(key.key.to_be_bytes().to_vec())
+    .bind(target.tenant_id().canonical_bytes())
+    .select_one_as::<Link>()
+    .await?
+    .ok_or_else(|| ScopeError::Conflict.into())
+}
+
+async fn ensure_unclaimed(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+) -> Result<()> {
+    if tx
+        .query("SELECT 1 FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?")
+        .bind(key.kind)
+        .bind(key.key.to_be_bytes().to_vec())
+        .bind(target.tenant_id().canonical_bytes())
+        .scalar::<i64>()
+        .await?
+        .is_some()
+    {
+        return Err(crate::queue::TerminalHandlerError.into());
+    }
+    Ok(())
+}
+
+async fn acknowledge_link(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+    version: i64,
+) -> Result<()> {
+    let count = tx
+        .query(
+            "UPDATE tenancy_sync_links SET applied=?,
+        attached=CASE WHEN detach_version=? THEN 0 ELSE attached END,
+        detach_version=CASE WHEN detach_version=? THEN NULL ELSE detach_version END
+        WHERE kind=? AND global_id=? AND identity=? AND revision=? AND applied<? AND attached!=0",
+        )
+        .bind(version)
+        .bind(version)
+        .bind(version)
+        .bind(key.kind)
+        .bind(key.key.to_be_bytes().to_vec())
+        .bind(target.tenant_id().canonical_bytes())
+        .bind(target.number())
+        .bind(version)
+        .update()
+        .await?;
+    if count != 1 {
+        return Err(ScopeError::Conflict.into());
+    }
+    Ok(())
 }
