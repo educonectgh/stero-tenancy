@@ -217,6 +217,21 @@ pub(crate) struct DurableExecution {
 }
 
 impl DurableExecution {
+    pub(crate) async fn resource<T>(
+        &self,
+        registry: &Arc<SqliteRegistry>,
+        work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<T>,
+    ) -> laravel::Result<T> {
+        if !Arc::ptr_eq(registry, &self.registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        self.owner.require_current()?;
+        let lease = self.acquire_operation(&self.owner).await?;
+        let result = work(self.lease.revision()).await;
+        self.finish_operation(&self.owner, lease).await?;
+        result
+    }
+
     pub(crate) fn matches(
         &self,
         registry: &Arc<SqliteRegistry>,

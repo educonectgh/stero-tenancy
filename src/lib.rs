@@ -33,4 +33,6 @@ pub mod lifecycle;
 pub mod provider;
 #[cfg(feature = "sqlite")]
 pub mod queue;
+#[cfg(feature = "sqlite")]
+pub mod resources;
 pub mod secrets;
