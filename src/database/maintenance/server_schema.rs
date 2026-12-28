@@ -1,7 +1,10 @@
 //! Trusted migration replay only. A dump never supplies executable SQL.
 use super::*;
+use laravel::db::AssertSqlSafe;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
+
+const DUMP_FORMAT: u8 = 1;
 
 #[derive(Clone, Copy)]
 pub(in crate::database) enum Task<'a> {
@@ -25,26 +28,38 @@ impl Task<'_> {
     }
 
     async fn catalog(self, tx: &mut Transaction<'_>) -> laravel::Result<Vec<String>> {
-        #[derive(laravel::db::FromRow)]
-        struct Row {
-            definition: String,
+        if self.postgres() {
+            return postgres_catalog(tx).await;
         }
-        let sql = if self.postgres() {
-            "SELECT json_build_array(table_schema,table_name,column_name,udt_name,character_maximum_length,numeric_precision,numeric_scale,is_nullable,column_default,is_identity,is_generated)::text AS definition
-            FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') AND table_schema NOT LIKE 'pg_%' AND NOT (table_schema='public' AND table_name='tenancy_lab_maintenance')
-            ORDER BY table_schema,table_name,ordinal_position"
-        } else {
-            "SELECT CAST(JSON_ARRAY(table_name,column_name,column_type,is_nullable,column_default,column_key,extra,collation_name) AS CHAR) AS definition
-            FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name NOT IN ('tenancy_lab_maintenance','tenancy_lab_allocation')
-            ORDER BY table_name,ordinal_position"
-        };
-        Ok(tx
-            .query(sql)
-            .select_as::<Row>()
-            .await?
-            .into_iter()
-            .map(|r| r.definition)
-            .collect())
+        let unsupported = tx.query("SELECT EXISTS(
+            SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type<>'BASE TABLE'
+            UNION ALL SELECT 1 FROM information_schema.routines WHERE routine_schema=DATABASE()
+            UNION ALL SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE()
+            UNION ALL SELECT 1 FROM information_schema.events WHERE event_schema=DATABASE()
+        )").scalar::<i64>().await?;
+        if unsupported != Some(0) {
+            return Err(ScopeError::Conflict.into());
+        }
+        let names = tx.query("SELECT table_name FROM information_schema.tables
+            WHERE table_schema=DATABASE() AND table_name NOT IN ('tenancy_lab_maintenance','tenancy_lab_allocation')
+            ORDER BY BINARY table_name").select().await?;
+        let mut definitions = Vec::with_capacity(names.len());
+        for name in names {
+            let table: String = name.try_get(0)?;
+            if !table
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let row = tx
+                .query(AssertSqlSafe(format!("SHOW CREATE TABLE `{table}`")))
+                .select_one()
+                .await?
+                .ok_or(ScopeError::Conflict)?;
+            definitions.push(row.try_get(1)?);
+        }
+        Ok(definitions)
     }
 
     pub(super) async fn preflight(
@@ -73,11 +88,17 @@ impl Task<'_> {
             if &Sha256::digest(body)[..] != checksum {
                 return Err(ScopeError::Conflict.into());
             }
-            let (pg, version, names, columns): (bool, String, Vec<String>, Vec<String>) =
-                serde_json::from_slice(body)?;
-            if pg != self.postgres()
+            let (format, pg, version, names, definitions): (
+                u8,
+                bool,
+                String,
+                Vec<String>,
+                Vec<String>,
+            ) = serde_json::from_slice(body)?;
+            if format != DUMP_FORMAT
+                || pg != self.postgres()
                 || version != self.version(tx).await?
-                || columns.is_empty()
+                || definitions.is_empty()
                 || !names
                     .iter()
                     .map(String::as_str)
@@ -105,13 +126,18 @@ impl Task<'_> {
         if matches!(self, Self::Load(..)) && !report.applied {
             return Ok(());
         }
-        let columns = self.catalog(tx).await?;
-        if columns.is_empty() {
+        let definitions = self.catalog(tx).await?;
+        if definitions.is_empty() {
             return Err(ScopeError::Conflict.into());
         }
         let names: Vec<_> = plan.migrations.iter().map(|m| m.name).collect();
-        let body =
-            serde_json::to_vec(&(self.postgres(), self.version(tx).await?, &names, columns))?;
+        let body = serde_json::to_vec(&(
+            DUMP_FORMAT,
+            self.postgres(),
+            self.version(tx).await?,
+            &names,
+            definitions,
+        ))?;
         let mut bytes = Sha256::digest(&body).to_vec();
         bytes.extend(body);
         if bytes.len() > 8 * 1024 * 1024 {
@@ -142,6 +168,57 @@ impl Task<'_> {
     }
 }
 
+async fn postgres_catalog(tx: &mut Transaction<'_>) -> laravel::Result<Vec<String>> {
+    // Fingerprint supported definitions. Fail closed on other application
+    // objects so an empty column catalog cannot authorize a restore.
+    let unsupported = tx.query("SELECT EXISTS(
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+              AND (c.relkind NOT IN ('r','i','S') OR c.relrowsecurity OR c.relispartition)
+        UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+        UNION ALL SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND t.typtype IN ('d','e','r','m')
+        UNION ALL SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND NOT t.tgisinternal
+        UNION ALL SELECT 1 FROM pg_event_trigger
+    )").scalar::<bool>().await?;
+    if unsupported != Some(false) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let rows = tx.query("WITH app AS (
+        SELECT c.oid, n.nspname, c.relname, c.relkind, c.relpersistence
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'
+          AND NOT (n.nspname='public' AND c.relname='tenancy_lab_maintenance')
+    )
+    SELECT definition FROM (
+        SELECT json_build_array('schema',nspname)::text AS definition FROM pg_namespace
+            WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema','public')
+        UNION ALL SELECT json_build_array('table',nspname,relname,relpersistence)::text FROM app WHERE relkind='r'
+        UNION ALL SELECT json_build_array('column',app.nspname,app.relname,a.attnum,a.attname,
+            format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated,
+            col.collname,pg_get_expr(d.adbin,d.adrelid))::text
+            FROM app JOIN pg_attribute a ON a.attrelid=app.oid
+            LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+            LEFT JOIN pg_collation col ON col.oid=a.attcollation
+            WHERE app.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+        UNION ALL SELECT json_build_array('constraint',app.nspname,app.relname,c.conname,pg_get_constraintdef(c.oid),c.convalidated)::text
+            FROM app JOIN pg_constraint c ON c.conrelid=app.oid
+        UNION ALL SELECT json_build_array('index',app.nspname,app.relname,pg_get_indexdef(i.indexrelid),i.indisvalid)::text
+            FROM app JOIN pg_index i ON i.indrelid=app.oid
+        UNION ALL SELECT json_build_array('sequence',app.nspname,app.relname,s.seqtypid::regtype,s.seqstart,s.seqincrement,
+            s.seqmax,s.seqmin,s.seqcache,s.seqcycle,owner.nspname,owner.relname,a.attname,d.deptype)::text
+            FROM app JOIN pg_sequence s ON s.seqrelid=app.oid
+            LEFT JOIN pg_depend d ON d.classid='pg_class'::regclass AND d.objid=app.oid
+                AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i')
+            LEFT JOIN app owner ON owner.oid=d.refobjid
+            LEFT JOIN pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid
+    ) definitions ORDER BY definition COLLATE \"C\"").select().await?;
+    rows.into_iter().map(|row| row.try_get(0)).collect()
+}
+
 macro_rules! schema_api {
     ($pg:literal) => {
         /// Require an exact active fleet and a matching dump at every destination
@@ -168,17 +245,33 @@ macro_rules! schema_api {
                         reports.push(self.maintain_admitted(revision,&plan).await?);
                     }
                     if !confirm(&reports){return Err(ScopeError::Conflict.into())}
-                    plan.confirm_compaction();
-                    for revision in revisions {
-                        self.maintain_admitted(revision,&plan).await?;
-                    }
                     Ok(())
-                }).await
+                }).await?;
+                plan.confirm_compaction();
+                super::maintenance::recorded_fleet(
+                    registry, &revisions, crate::persistent_registry::DatabaseOperation::CompactHistory,
+                    async |tx, receipts| {
+                        super::maintenance::snapshot::check_compaction_fleet(tx, &ids).await?;
+                        let mut failure = None;
+                        for (revision, receipt) in revisions.iter().zip(receipts) {
+                            if failure.is_some() {
+                                crate::persistent_registry::settle_offline_receipt(tx, *receipt, None).await?;
+                                continue;
+                            }
+                            let result = self.maintain_admitted(revision,&plan).await.map(Ok);
+                            super::maintenance::record_transaction_result(tx, *receipt, &result).await?;
+                            if let Err(error) = result {
+                                failure = Some(error);
+                            }
+                        }
+                        Ok(failure.map_or(Ok(()), Err))
+                    }
+                ).await?
             }.await;
             attempt.finish(result)
         }
 
-        /// Export the verified current unseeded migration manifest and column catalog.
+        /// Export the verified current unseeded migration manifest and schema catalog.
         pub async fn dump_schema(&self,expected:&RegistryRevision,steps:&[Migration])->laravel::Result<Vec<u8>>{
             let slot=std::sync::OnceLock::new();
             self.schema_operation(expected,steps,Mode::Preview,super::maintenance::server_schema::Task::Export($pg,&slot)).await?;
@@ -194,14 +287,28 @@ macro_rules! schema_api {
             let attempt=self.registry.verifier().attempt(crate::audit::Action::DatabaseMaintenance,Some(expected.tenant_id()),None);
             let result=async {
                 self.registry.verifier().require_central()?;
-                let mut plan=Plan::new(steps,&[],Operation::Migrate,mode)?;
+                let mut plan=Plan::new(steps,&[],Operation::Migrate,Mode::Preview)?;
                 plan.schema=Some(task);
                 let _guard=self.registry.lock_stopped_workers()?;
-                self.registry.transact(async |tx|{
+                let report = self.registry.transact(async |tx|{
                     tx.query("UPDATE tenancy_registry_meta SET schema_version=schema_version WHERE singleton=1").statement().await?;
                     self.registry.check_drained(tx,expected,true,None).await?;
                     self.maintain_admitted(expected,&plan).await
-                }).await
+                }).await?;
+                if mode == Mode::Preview {
+                    return Ok(report);
+                }
+                let mut apply=Plan::new(steps,&[],Operation::Migrate,mode)?;
+                apply.schema=Some(task);
+                apply.reviewed=Some(&report.changes);
+                super::maintenance::recorded_fleet(
+                    &self.registry, &[expected], crate::persistent_registry::DatabaseOperation::Migrate,
+                    async |tx, receipts| {
+                        let result = self.maintain_admitted(expected,&apply).await.map(Ok);
+                        super::maintenance::record_transaction_result(tx, receipts[0], &result).await?;
+                        result
+                    }
+                ).await?
             }.await;
             attempt.finish(result)
         }

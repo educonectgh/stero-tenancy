@@ -188,7 +188,7 @@ impl TenantDatabases {
             &[&fence.revision],
             DatabaseOperation::Migrate,
             async |central, receipts| {
-                let result = observed_sqlite(registry, &db, async |tx| {
+                let result = observed_transaction(registry, &db, async |tx| {
                     let empty = snapshot(tx, steps).await?;
                     if tx.schema().has_table(LEDGER).await?
                         || !empty.definitions.is_empty()
@@ -204,7 +204,7 @@ impl TenantDatabases {
                     Ok(())
                 })
                 .await;
-                record_sqlite_result(central, receipts[0], &result).await?;
+                record_transaction_result(central, receipts[0], &result).await?;
                 Ok(result.and_then(|result| result))
             },
         )
@@ -242,7 +242,7 @@ impl TenantDatabases {
                         .check_drained(tx, &fence.revision, true, None)
                         .await?;
                     let db = self.manager.connect(config.clone())?;
-                    observed_sqlite(registry, &db, async |tenant| {
+                    observed_transaction(registry, &db, async |tenant| {
                         verify_compaction_snapshot(tenant, fence.revision.tenant_id(), &plan, dump)
                             .await
                     })
@@ -260,7 +260,7 @@ impl TenantDatabases {
                     continue;
                 }
                 let result = match self.manager.connect(config.clone()) {
-                    Ok(db) => observed_sqlite(registry, &db, async |tx| {
+                    Ok(db) => observed_transaction(registry, &db, async |tx| {
                         let id = fence.revision.tenant_id();
                         let current = verify_compaction_snapshot(tx, id, &plan, dump).await?;
                         tx.query("DELETE FROM tenancy_lab_maintenance").delete().await?;
@@ -273,7 +273,7 @@ impl TenantDatabases {
                     }).await,
                     Err(error) => Ok(Err(error)),
                 };
-                record_sqlite_result(central, *receipt, &result).await?;
+                record_transaction_result(central, *receipt, &result).await?;
                 error = result.and_then(|result| result).err();
             }
             Ok(error.map_or(Ok(()), Err))

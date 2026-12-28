@@ -206,6 +206,33 @@ async fn ops_07_mixed_batch_scope_and_uniqueness() -> laravel::Result<()> {
                 },
             ];
             let ttl = Duration::from_secs(180);
+            let namespace = "n".repeat(64).parse()?;
+            let oversized = vec![
+                TenantId::custom(&"t".repeat(64), &"é".repeat(128))?
+                    .with_namespace(&namespace)?;
+                16
+            ];
+            assert!(
+                queue
+                    .dispatch_batch(
+                        &[
+                            BatchMember {
+                                owner: None,
+                                operation: "report.v1",
+                                ids: &[]
+                            },
+                            BatchMember {
+                                owner: None,
+                                operation: "report.v1",
+                                ids: &oversized
+                            },
+                        ],
+                        ttl,
+                        |_| true,
+                    )
+                    .await
+                    .is_err()
+            );
             assert!(
                 queue
                     .dispatch_batch(&members, ttl, |_| false)

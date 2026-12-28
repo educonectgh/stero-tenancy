@@ -228,10 +228,18 @@ central_test!(ops_14_migrate_routes_pending_opt_in, f, {
         .await
         .assert_successful()
         .assert_output_contains("central 1 changes");
+    app.command("tenancy:fleet migrate --all -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("a 1 changes");
     app.command("tenancy:fleet migrate --all")
         .await
         .assert_successful()
-        .assert_output_contains("a 0");
+        .assert_output_contains("a 1 changes");
+    app.command("tenancy:fleet migrate --all -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("a 0 changes");
     assert!(
         f.pool
             .migrate_allocation(&pending, false, true, &[migration()])
@@ -258,6 +266,47 @@ central_test!(ops_14_migrate_routes_pending_opt_in, f, {
     );
     assert!(f.registry.get(&pending).await?.is_none());
 });
+
+central_test!(
+    ops_14_interrupted_pool_migration_keeps_allocation_fenced,
+    f,
+    {
+        use rust_tenancy_lab::database::maintenance::Migration;
+        use rust_tenancy_lab::persistent_registry::DatabaseOutcome;
+        let migration = Migration {
+            name: "interrupted",
+            up: |_| Box::pin(std::future::pending()),
+            down: |_| Box::pin(async { Ok(()) }),
+        };
+        let steps = [migration];
+        let active = f.register("active").await?.revision().tenant_id().clone();
+        let ready = f.pool.prepare().await?.unwrap();
+        for id in [&active, &ready] {
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(300),
+                    f.pool.migrate_allocation(id, true, false, &steps),
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                f.pool
+                    .migrate_allocation(id, true, true, &steps)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            f.registry
+                .database_events(&active)
+                .await?
+                .iter()
+                .any(|event| event.outcome == DatabaseOutcome::Pending)
+        );
+        assert!(!f.pool.migration_targets(true).await?.contains(&ready));
+    }
+);
 
 central_test!(ops_13_native_maintenance_links_refill, f, {
     use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};

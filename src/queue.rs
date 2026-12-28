@@ -374,7 +374,7 @@ impl IdQueue {
         {
             return Err(rejected());
         }
-        let mut targets = Vec::with_capacity(members.len());
+        let mut jobs = Vec::with_capacity(members.len());
         for member in members {
             let target = match member.owner {
                 None => Target::Central,
@@ -386,19 +386,12 @@ impl IdQueue {
                     }
                 }
             };
-            self.operation(member.operation, target.scope())?;
-            if member.ids.len() > MAX_IDS {
-                return Err(rejected());
-            }
-            targets.push(target);
+            jobs.push(self.prepare(target, member.operation, member.ids, lifetime)?);
         }
         let mut results = Vec::with_capacity(members.len());
-        for (member, target) in members.iter().zip(targets) {
+        for job in jobs {
             registry.verifier().require_central()?;
-            results.push(
-                self.send(target, member.operation, member.ids, lifetime)
-                    .await,
-            );
+            results.push(self.send_prepared(job).await);
         }
         Ok(results)
     }
@@ -439,6 +432,17 @@ impl IdQueue {
         ids: &[TenantId],
         lifetime: Duration,
     ) -> laravel::Result<JobId> {
+        self.send_prepared(self.prepare(target, operation, ids, lifetime)?)
+            .await
+    }
+
+    fn prepare(
+        &self,
+        target: Target,
+        operation: &str,
+        ids: &[TenantId],
+        lifetime: Duration,
+    ) -> laravel::Result<EnvelopeJob> {
         let registered = self.operation(operation, target.scope())?;
         let steps = registered.steps.len();
         let expires = now()?
@@ -465,15 +469,19 @@ impl IdQueue {
         if sealed.len() > MAX_SEALED_BYTES {
             return Err(rejected());
         }
-        dispatch(EnvelopeJob {
+        Ok(EnvelopeJob {
             key: envelope.key,
             sealed,
             receipt: String::new(),
         })
-        .on_connection(&self.connection)
-        .on_queue(&self.queue)
-        .await?
-        .ok_or_else(rejected)
+    }
+
+    async fn send_prepared(&self, job: EnvelopeJob) -> laravel::Result<JobId> {
+        dispatch(job)
+            .on_connection(&self.connection)
+            .on_queue(&self.queue)
+            .await?
+            .ok_or_else(rejected)
     }
 
     fn operation(&self, name: &str, scope: JobScope) -> laravel::Result<&Operation> {

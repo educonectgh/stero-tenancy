@@ -141,22 +141,26 @@ const LEDGER: &str = "tenancy_lab_maintenance";
 
 pub mod parallel;
 
-/// Reuse normal ledger planning for a pool allocation while the caller
-/// holds both the offline worker lock and the central store transaction.
+/// Reuse normal ledger planning and observe settlement of the pool file transaction.
 pub(crate) async fn migrate_pool_file(
     registry: &SqliteRegistry,
     tenant: &TenantId,
     connection: &Connection,
     migrations: &[Migration],
     preview: bool,
-) -> laravel::Result<Report> {
-    Plan::new(
+) -> laravel::Result<laravel::Result<Report>> {
+    let plan = match Plan::new(
         migrations,
         &[],
         Operation::Migrate,
         if preview { Mode::Preview } else { Mode::Apply },
-    )?
-    .execute(registry, tenant, connection)
+    ) {
+        Ok(plan) => plan,
+        Err(error) => return Ok(Err(error)),
+    };
+    observed_transaction(registry, connection, async |tx| {
+        plan.tenant_report(tx, tenant).await
+    })
     .await
 }
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -164,7 +168,7 @@ pub(super) mod server_schema;
 pub(super) mod snapshot;
 
 // The caller holds the exclusive worker lock from preflight through settlement.
-async fn recorded_fleet<T>(
+pub(crate) async fn recorded_fleet<T>(
     registry: &SqliteRegistry,
     revisions: &[&RegistryRevision],
     operation: DatabaseOperation,
@@ -196,7 +200,7 @@ async fn recorded_fleet<T>(
         .await
 }
 
-async fn observed_sqlite<T>(
+pub(crate) async fn observed_transaction<T>(
     registry: &SqliteRegistry,
     db: &Connection,
     work: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
@@ -224,7 +228,7 @@ async fn observed_sqlite<T>(
     }
 }
 
-async fn record_sqlite_result<T>(
+pub(crate) async fn record_transaction_result<T>(
     tx: &mut Transaction<'_>,
     receipt: Uuid,
     result: &laravel::Result<laravel::Result<T>>,
@@ -431,6 +435,7 @@ impl SqliteRegistry {
 pub(super) struct Plan<'a> {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(super) schema: Option<server_schema::Task<'a>>,
+    pub(super) reviewed: Option<&'a [Change]>,
     migrations: &'a [Migration],
     seeders: &'a [Seeder],
     operation: Operation,
@@ -478,6 +483,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             schema: None,
+            reviewed: None,
             migrations,
             seeders,
             operation,
@@ -492,19 +498,28 @@ impl<'a> Plan<'a> {
         connection: &Connection,
     ) -> laravel::Result<Report> {
         Box::pin(connection.transaction(async |tx| {
-            #[cfg(any(feature = "postgres", feature = "mysql"))]
-            if let Some(task) = self.schema {
-                task.preflight(tx, self).await?;
-            }
-            let report = self.tenant_report(tx, tenant).await?;
-            #[cfg(any(feature = "postgres", feature = "mysql"))]
-            if let Some(task) = self.schema {
-                task.verify(tx, self, &report).await?;
-            }
+            let report = self.server_report(tx, tenant).await?;
             registry.verifier().require_central()?;
             Ok(report)
         }))
         .await
+    }
+
+    pub(super) async fn server_report(
+        &self,
+        tx: &mut Transaction<'_>,
+        tenant: &TenantId,
+    ) -> laravel::Result<Report> {
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if let Some(task) = self.schema {
+            task.preflight(tx, self).await?;
+        }
+        let report = self.tenant_report(tx, tenant).await?;
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if let Some(task) = self.schema {
+            task.verify(tx, self, &report).await?;
+        }
+        Ok(report)
     }
 
     async fn tenant_report(
@@ -544,6 +559,9 @@ impl<'a> Plan<'a> {
             self.seeders,
             self.operation,
         )?;
+        if self.reviewed.is_some_and(|reviewed| reviewed != changes) {
+            return Err(ScopeError::Conflict.into());
+        }
         #[cfg(any(feature = "postgres", feature = "mysql"))]
         if matches!(self.schema, Some(server_schema::Task::Compact(..))) && !changes.is_empty() {
             return Err(ScopeError::Conflict.into());

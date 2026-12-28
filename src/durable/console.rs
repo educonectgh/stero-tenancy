@@ -22,10 +22,16 @@ use std::{
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 type ExpiryService =
     Box<dyn Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Task<u64> + Send + Sync>;
-use crate::database::maintenance::{Migration, Mode, Operation};
+use crate::database::maintenance::{Migration, Mode, Operation, Report};
 use crate::persistent_registry::fleet::{SqliteFiles, SqliteTemplate};
 type PoolMigration = Box<
-    dyn Fn(Vec<TenantId>, bool, bool, bool, Arc<dyn Operator>) -> Task<Vec<(TenantId, bool)>>
+    dyn Fn(
+            Vec<TenantId>,
+            bool,
+            bool,
+            bool,
+            Arc<dyn Operator>,
+        ) -> Task<Vec<(TenantId, Result<Report>)>>
         + Send
         + Sync,
 >;
@@ -142,11 +148,8 @@ impl FleetConsole {
                 }
                 let mut results = Vec::new();
                 for id in targets {
-                    let ok = pool
-                        .migrate_allocation(&id, pending, preview, &steps)
-                        .await
-                        .is_ok();
-                    results.push((id, ok));
+                    let report = pool.migrate_allocation(&id, pending, preview, &steps).await;
+                    results.push((id, report));
                 }
                 Ok(results)
             })
@@ -315,9 +318,16 @@ impl FleetCommand {
             }
             let migrate = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
             let mut failed = false;
-            for (id, ok) in migrate(ids, self.all, pending, preview, op.clone()).await? {
-                failed |= !ok;
-                console.line(format!("{} {}", label(&id), u8::from(!ok)));
+            for (id, report) in migrate(ids, self.all, pending, preview, op.clone()).await? {
+                match report {
+                    Ok(report) => {
+                        console.line(format!("{} {} changes", label(&id), report.changes.len()))
+                    }
+                    Err(_) => {
+                        console.line(format!("{} migration failed", label(&id)));
+                        failed = true;
+                    }
+                }
             }
             return Ok(u8::from(failed));
         }

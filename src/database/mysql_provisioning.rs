@@ -262,7 +262,7 @@ impl MySqlProvisioner {
     ) -> laravel::Result<Vec<(TenantId, crate::durable::execution::Outcome<Report>)>> {
         request
             .execute(&self.registry, confirm, async |rev, plan| {
-                self.maintain_admitted(rev, plan).await
+                self.maintain_admitted(rev, plan).await.map(Ok)
             })
             .await
     }
