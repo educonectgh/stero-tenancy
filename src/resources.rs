@@ -55,7 +55,7 @@ fn nonce() -> laravel::Result<String> {
     getrandom::fill(&mut bytes).map_err(|_| denied())?;
     Ok(hex(&bytes))
 }
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

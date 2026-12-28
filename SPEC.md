@@ -70,7 +70,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 
 **Implementation complete?** The Yes links point to executed tests for the declared configuration. **Yes · merged** records work on main. **Yes · review pending** records implementation on the review branch. **Yes · signed off** records owner acceptance before merge. Phase sign-off follows §6. **No · partial** marks a tested subset with outstanding criteria. **No** covers remaining and deferred work. Keep the cell and linked evidence in sync when the implementation or review state changes.
 
-[Phase 1](docs/PHASE_1.md#owner-sign-off) signed off 14 rows for the SQLite lab. [Phase 2](docs/PHASE_2.md#owner-sign-off) signed off 18 more for its tested driver-free and SQLite configurations. [Phase 3a](docs/PHASE_3A.md#owner-sign-off) signed off 20 rows for the structural database lab. [Phase 3b](docs/PHASE_3B.md#owner-sign-off) signed off seven rows for the shared PostgreSQL lab. [Phase 4](docs/PHASE_4.md) adds 20 rows for review. ID-15 has partial evidence. 50 rows remain. Engine-specific support needs separate tests on each real engine.
+[Phase 1](docs/PHASE_1.md#owner-sign-off) signed off 14 rows for the SQLite lab. [Phase 2](docs/PHASE_2.md#owner-sign-off) signed off 18 more for its tested driver-free and SQLite configurations. [Phase 3a](docs/PHASE_3A.md#owner-sign-off) signed off 20 rows for the structural database lab. [Phase 3b](docs/PHASE_3B.md#owner-sign-off) signed off seven rows for the shared PostgreSQL lab. [Phase 4](docs/PHASE_4.md) adds 20 rows for review. ID-15 has partial evidence. [Phase 5A](docs/PHASE_5A.md) adds eight rows for review. 42 rows remain. Engine-specific support needs separate tests on each real engine.
 
 ### Tenant management and lifecycle (TEN — 15)
 
@@ -86,11 +86,11 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | TEN-08 | Single-domain column records | 4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Use single-domain-column and separate multi-domain records to resolve identical contract; test duplicate normalization across configured registry and missing/invalid domain. |
 | TEN-09 | Per-tenant DB parameters/templates | 3/4 / M | 3a | [Yes · merged](docs/PHASE_3A.md#owner-sign-off) | Configure safe distinct database name, host, credential and template for A/B; validate before provisioning; reject unsafe or colliding parameters and redact secrets. |
 | TEN-10 | Lifecycle pipeline sync/queued, customization | 3/4 / M | 4 | [Yes · review pending](docs/PHASE_4.md#evidence-by-requirement) | Execute ordered customized synchronous lifecycle pipeline and queued equivalent (synchronous foundation in Phase 2, queued acceptance in Phase 4); inject failure mid-step, prevent activation, retry or compensate with visible outcome. |
-| TEN-11 | Pre-provisioned pending pool & default attrs | 4 / M | 5 | No | Pre-provision pending tenant resources and apply defaults satisfying configured schema; pending cannot resolve/authorize; failed preparation remains non-active and recoverable. |
-| TEN-12 | Concurrent atomic claim/create fallback | 4 / M | 5 | No | Race two independent claimers for one pending tenant; exactly one claims, other can create fallback when authorized; rollback failed claim without duplicate activation. |
-| TEN-13 | Pending filters, count/age cleanup | 4 / M | 5 | No | List/count and clean pending records by age/state, validate boundary times; exclude from normal resolution; migrations honor explicit inclusion, never delete active records by pending filter. |
-| TEN-14 | Maintenance state, secret/bypass and events | 3/4 / M | 5 | No | Enable and clear maintenance for A; B remains available; authorized expiring bypass works, unauthorized or replayed bypass denied per policy; emit accurate state events. |
-| TEN-15 | Deletion policy, domain/storage/DB cleanup | 3/4 / M | 5 | No | Invalidate A before deletion; clean owned database/domain/storage (integrated Phase 3/4); inject partial failure, retry idempotently without deleting B or reused identity resources; document retention policy. |
+| TEN-11 | Pre-provisioned pending pool & default attrs | 4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Pre-provision pending tenant resources and apply defaults satisfying configured schema; pending cannot resolve/authorize; failed preparation remains non-active and recoverable. |
+| TEN-12 | Concurrent atomic claim/create fallback | 4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Race two independent claimers for one pending tenant; exactly one claims, other can create fallback when authorized; rollback failed claim without duplicate activation. |
+| TEN-13 | Pending filters, count/age cleanup | 4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | List/count and clean pending records by age/state, validate boundary times; exclude from normal resolution; migrations honor explicit inclusion, never delete active records by pending filter. |
+| TEN-14 | Maintenance state, secret/bypass and events | 3/4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Enable and clear maintenance for A; B remains available; authorized expiring bypass works, unauthorized or replayed bypass denied per policy; emit accurate state events. |
+| TEN-15 | Deletion policy, domain/storage/DB cleanup | 3/4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Invalidate A before deletion; clean owned database/domain/storage (integrated Phase 3/4); inject partial failure, retry idempotently without deleting B or reused identity resources; document retention policy. |
 
 ### Identification and routing (ID — 15)
 
@@ -127,7 +127,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | CTX-09 | Tenant/domain lifecycle events | 3/4 / M | 1 | [Yes · merged](docs/PHASE_1.md) | Observe tenant/domain create/update/delete pre/post notifications with correct identity, payload and order; failed transaction does not emit success, document retries and delivery guarantees. |
 | CTX-10 | Tenancy lifecycle/bootstrap/revert events | 3/4 / M | 2 | [Yes · merged](docs/PHASE_2.md) | Observe initialize/bootstrap/end/revert order; error and cleanup events match actual outcome and tenant; event handler failure never leaves ambient scope. |
 | CTX-11 | DB create/migrate/seed/rollback/delete events | 3/4 / M | 3a | [Yes · merged](docs/PHASE_3A.md#owner-sign-off) | Observe DB create/migrate/seed/rollback/delete events with correct target and outcome; success once per logical transition (deduplicate retries), failure not success; authorize subscribers. |
-| CTX-12 | Pending, maintenance, storage/symlink events | 4 / M | 5 | No | Observe pending claim, maintenance and storage/link lifecycle notifications; failed step emits accurate failure or no success; retries don't produce contradictory state. |
+| CTX-12 | Pending, maintenance, storage/symlink events | 4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Observe pending claim, maintenance and storage/link lifecycle notifications; failed step emits accurate failure or no success; retries don't produce contradictory state. |
 | CTX-13 | Async task propagation and same-context sibling isolation | E / M | 1 | [Yes · merged](docs/PHASE_1.md) | Deterministically interleave sibling A/B futures in same caller, nested future, cancellation and supported spawned tasks; compare identity and memo/log markers; raw unsupported task denies; verify stream/worker propagation when added. |
 
 ### Database provisioning, scoping and operations (DB — 30)
@@ -176,7 +176,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | RES-05 | File storage root, suffix, per-disk override | 3/4 / M | 4 | [Yes · review pending](docs/PHASE_4.md#evidence-by-requirement) | Use configurable per-disk root/suffix; verify read/write/list/delete/copy/move and streamed data A/B; encoded traversal, symlink escape and root collision denied. |
 | RES-06 | Asset helper and tenant asset route | 3/4 / M | 5 | No | Serve allowed tenant assets with configurable route/header policy; missing, wrong tenant, private file and traversal denied; verify cache headers don't share private assets. |
 | RES-07 | Tenant storage URL/URL override & temporary URLs | 4 / M | 5 | No | Generate configured storage URL and temporary signed URL; verify object belongs to A, expires and cannot be substituted/replayed for B; invalid URL/root config denied; basic storage in 4. |
-| RES-08 | Per-tenant storage create/delete/link/unlink | 4 / M | 5 | No | Provision and link/unlink roots for A; validate symlink targets and ownership; repeated cleanup only owned paths; failed operation recoverable and B untouched. |
+| RES-08 | Per-tenant storage create/delete/link/unlink | 4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | Provision and link/unlink roots for A; validate symlink targets and ownership; repeated cleanup only owned paths; failed operation recoverable and B untouched. |
 | RES-09 | Session stamp and scope middleware | 3/4 / M | 4 | [Yes · review pending](docs/PHASE_4.md#evidence-by-requirement) | Stamp session to authorized tenant before auth; reuse A session in B with overlapping user ID denied; session switch/regeneration and termination preserve binding. |
 | RES-10 | Driver-specific session/cache scoping | 4 / M | 4 | [Yes · review pending](docs/PHASE_4.md#evidence-by-requirement) | Run same session/cache isolation tests per supported DB/Redis/file/cookie driver; validate cookie scope and integrity, wrong store/driver fails securely; untested driver explicitly unsupported. |
 | RES-11 | Tenant-local users/auth policy and central sharing | 3/4 / M | 4 | [Yes · review pending](docs/PHASE_4.md#evidence-by-requirement) | Resolve before tenant-local user lookup; validate identity issuer/membership for explicitly shared central auth; overlapping IDs, revoked membership, wrong guard/token deny. |
@@ -226,7 +226,7 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 | FEAT-08 | User impersonation tokens | 3/4 / M | 5 | No | Authorized admin issues one-time expiring impersonation token bound to intended user and tenant; race two redemptions (one succeeds), reject tamper, wrong tenant or unauthorized issuance. |
 | FEAT-09 | Impersonation session state and purge | 4 / M | 5 | No | Bind impersonation session to original actor and target; logout/expiry terminates impersonation, purge expired tokens only; replay, session substitution and audit omission fail. |
 | FEAT-10 | Cross-domain redirects | 3/4 / M | 5 | No | Redirect to verified registered domain preserving allowed relative path/query; reject protocol-relative, external, encoded escape and unregistered target; no secret propagation. |
-| FEAT-11 | Tenant maintenance/bypass | 3/4 / M | 5 | No | For A maintenance enforce configured response, B normal; authorized bypass/session scope only, disabled/expired bypass denied; verify route-level behavior distinct from TEN-14 state/events. |
+| FEAT-11 | Tenant maintenance/bypass | 3/4 / M | 5 | [Yes · review pending](docs/PHASE_5A.md#evidence-by-requirement) | For A maintenance enforce configured response, B normal; authorized bypass/session scope only, disabled/expired bypass denied; verify route-level behavior distinct from TEN-14 state/events. |
 | FEAT-12 | Tenant attribute encryption | 3/4 / M | 5 | No | Verify encryption integration for app-defined tenant attributes as well as registry credentials; authorized key rotation works, unauthorized decrypt fails, no plaintext in exceptions, sync or jobs; TEN-06 covers initial storage. |
 | FEAT-13 | Telescope tagging / Horizon-like monitoring | 3/4 / M | 6 | No | Expose tenant-correct tracing/job monitoring equivalent; filter by authorized tenant and explicit central access, test redaction and absence of B data; no promise of PHP UI clone. |
 | FEAT-14 | Fortify/Jetstream/Sanctum/Passport auth equivalents | 3/4 / M | 6 | No | Demonstrate native auth/session/token integration equivalents with correct tenant guard, issuer/audience and revocation; wrong member/tenant token and overlapping IDs denied; map PHP integrations to documented Rust capabilities. |
@@ -241,14 +241,14 @@ Every requirement retains its Appendix A identifier, baseline label, capability 
 
 | Group | IDs | Count | Merged | Unmerged implementation | Partial | Remaining |
 |---|---|---:|---:|---:|---:|---:|
-| Tenant management and lifecycle | TEN-01–TEN-15 | 15 | 9 | 1 | 0 | 5 |
+| Tenant management and lifecycle | TEN-01–TEN-15 | 15 | 9 | 6 | 0 | 0 |
 | Identification and routing | ID-01–ID-15 | 15 | 11 | 2 | 1 | 1 |
-| Execution context, events and extension | CTX-01–CTX-13 | 13 | 11 | 0 | 0 | 2 |
+| Execution context, events and extension | CTX-01–CTX-13 | 13 | 11 | 1 | 0 | 1 |
 | Database provisioning, scoping and operations | DB-01–DB-30 | 30 | 25 | 0 | 0 | 5 |
-| Resource isolation and authentication | RES-01–RES-21 | 21 | 0 | 11 | 0 | 10 |
+| Resource isolation and authentication | RES-01–RES-21 | 21 | 0 | 12 | 0 | 9 |
 | Queues, console and testing | OPS-01–OPS-16 | 16 | 3 | 6 | 0 | 7 |
-| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 0 | 0 | 0 | 20 |
-| Total | All original IDs | 130 | 59 | 20 | 1 | 50 |
+| Synchronization and integration equivalents | FEAT-01–FEAT-20 | 20 | 0 | 1 | 0 | 19 |
+| Total | All original IDs | 130 | 59 | 28 | 1 | 42 |
 
 Baseline distribution: 83 both, 37 v4, 1 v4/hardening, 1 v4/Rust, 7 Rust-specific, 1 app documentation. Priority: 126 mandatory behavior, 3 optional extensions (DB-23, RES-21, OPS-08; security for exposed functionality remains mandatory), 1 mandatory documentation. Phase allocations: 1 = 14; 2 = 18; 4 = 20; 5 = 40; 6 = 11; 3a = 20; 3b = 7. Counts are counts of specification rows, not completed tests or runtime features.
 

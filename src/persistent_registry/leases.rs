@@ -138,10 +138,11 @@ impl SqliteRegistry {
         &self,
         owner: &TenantSnapshot,
         revision: &RegistryRevision,
+        bypass: Option<[u8; 32]>,
     ) -> laravel::Result<Lease> {
         self.check_owner(owner, revision)?;
         self.register_worker()?;
-        self.acquire(owner, revision, None).await
+        self.acquire(owner, revision, None, bypass).await
     }
 
     pub(crate) async fn acquire_operation(
@@ -152,7 +153,7 @@ impl SqliteRegistry {
         if execution.kind() != 0 {
             return Err(RegistryError::InvalidLease.into());
         }
-        self.acquire(owner, execution.revision(), Some(execution))
+        self.acquire(owner, execution.revision(), Some(execution), None)
             .await
     }
 
@@ -161,6 +162,7 @@ impl SqliteRegistry {
         owner: &TenantSnapshot,
         expected: &RegistryRevision,
         parent: Option<&Lease>,
+        bypass: Option<[u8; 32]>,
     ) -> laravel::Result<Lease> {
         self.check_owner(owner, expected)?;
         if expected.number() == i64::MAX {
@@ -201,6 +203,7 @@ impl SqliteRegistry {
                 // No new incarnation runs while older work remains unresolved.
                 return Err(RegistryError::DrainPending.into());
             }
+            if parent.is_none(){super::fleet::admit(tx,expected,bypass).await?;}
             let lease = Lease {
                 id: generation::new_registry_id()?,
                 revision: expected.clone(),

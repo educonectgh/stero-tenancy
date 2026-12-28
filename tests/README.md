@@ -1,5 +1,7 @@
 # Package tests
 
+[Phase 5A](phase5a.rs) exercises the Linux SQLite lifecycle lab. Run `cargo test --locked --test phase5a` or select an individual requirement with a filter such as `ten_12_`.
+
 See the [Phase 4 evidence and reproduction commands](../docs/PHASE_4.md) for the 20 CI jobs and the opt-in live Redis test.
 
 `cargo test --locked` runs the foundation, authority, typed identity/model, HTTP, and database integration suites plus compile-fail examples. The HTTP suites send requests through a Laravel Rust 0.4.0 application and use synthetic policy and registry adapters. Run `cargo test --locked --test database_isolation --test native_database_hooks` for the tenant SQLite boundary and the pinned framework's native transaction hook gap.

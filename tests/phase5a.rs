@@ -1,0 +1,600 @@
+#![cfg(all(feature = "sqlite", unix))]
+
+use laravel::{
+    Application, Result,
+    config::Env,
+    db::Transaction,
+    http::Request,
+    testing::{MakesConsoleRequests, MakesHttpRequests},
+};
+use rust_tenancy_lab::{
+    Authority, TenantId,
+    durable::{DurableAuthority, run_durable_tenant},
+    http::{ResolveDurableTenant, TenantAuthorizer},
+    persistent_registry::{
+        RegistryError, RegistryRecord, SqliteRegistry, TenantMetadata, fleet::*,
+    },
+    resources::Disk,
+    run_central,
+};
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Clone, Default)]
+struct Template {
+    fail_seed: Arc<AtomicBool>,
+    fail_claim: Arc<AtomicBool>,
+}
+impl SqliteTemplate for Template {
+    async fn seed(&self, tx: &mut Transaction<'_>, defaults: &TenantMetadata) -> Result<()> {
+        tx.query("CREATE TABLE school(name TEXT NOT NULL)")
+            .statement()
+            .await?;
+        tx.query("INSERT INTO school VALUES(?)")
+            .bind(defaults.properties()["name"].as_str().unwrap())
+            .statement()
+            .await?;
+        if self.fail_seed.swap(false, Ordering::SeqCst) {
+            return Err(RegistryError::InvalidMetadata.into());
+        }
+        Ok(())
+    }
+    async fn personalize(&self, tx: &mut Transaction<'_>, profile: &TenantMetadata) -> Result<()> {
+        assert_eq!(
+            tx.query("SELECT name FROM school")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("pending")
+        );
+        tx.query("UPDATE school SET name=?")
+            .bind(profile.properties()["name"].as_str().unwrap())
+            .statement()
+            .await?;
+        if self.fail_claim.swap(false, Ordering::SeqCst) {
+            return Err(RegistryError::InvalidMetadata.into());
+        }
+        Ok(())
+    }
+}
+type Fleet = Pool<SqliteFiles<Template>>;
+struct Fixture {
+    dir: tempfile::TempDir,
+    issuer: Authority,
+    registry: Arc<SqliteRegistry>,
+    template: Template,
+    pool: Arc<Fleet>,
+}
+fn config() -> PoolConfig {
+    PoolConfig {
+        name: "basic-gh".into(),
+        plan: "basic".into(),
+        region: "gh".into(),
+        minimum: 1,
+        target: 2,
+        concurrency: 2,
+        fallback: Fallback::Provision,
+        lifetime: Duration::from_secs(3600),
+        defaults: TenantMetadata::parse(r#"{"name":"pending","color":"blue"}"#).unwrap(),
+    }
+}
+fn signup(name: &str) -> Registration {
+    Registration {
+        request_id: format!("order-{name}"),
+        external: name.into(),
+        domain: Some(format!("{name}.example.test")),
+        metadata: TenantMetadata::new(serde_json::json!({"name":name})).unwrap(),
+    }
+}
+fn active(result: Claim) -> RegistryRecord {
+    let Claim::Active(record) = result else {
+        panic!("expected active")
+    };
+    record
+}
+async fn open(
+    dir: &tempfile::TempDir,
+    registry: Arc<SqliteRegistry>,
+    template: Template,
+    config: PoolConfig,
+) -> Result<Fleet> {
+    let disk = Disk::new(
+        registry.clone(),
+        &dir.path().join("disk"),
+        "private",
+        "tenant",
+    )?;
+    let backend = SqliteFiles::new(registry.clone(), &dir.path().join("db"), "v1", template)?;
+    Pool::open(registry, config, backend, Arc::new(disk)).await
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let issuer = Authority::new();
+        run_central(issuer.grant_central()?, async {
+            let dir = tempfile::tempdir()?;
+            fs::create_dir(dir.path().join("disk"))?;
+            fs::create_dir(dir.path().join("db"))?;
+            let registry = Arc::new(
+                SqliteRegistry::create_sqlite(
+                    &issuer.verifier(),
+                    dir.path().join("central.sqlite"),
+                )
+                .await?,
+            );
+            registry.install_lifecycle().await?;
+            let template = Template::default();
+            let pool = Arc::new(open(&dir, registry.clone(), template.clone(), config()).await?);
+            Ok(Self {
+                dir,
+                issuer,
+                registry,
+                template,
+                pool,
+            })
+        })
+        .await?
+    }
+    fn authority(&self) -> DurableAuthority {
+        DurableAuthority::new(self.issuer.clone(), self.registry.clone()).unwrap()
+    }
+    async fn register(&self, name: &str) -> Result<RegistryRecord> {
+        let id = name.parse()?;
+        let row = active(self.pool.create_with_id(&signup(name), &id).await?);
+        self.issuer.activate(&id)?;
+        Ok(row)
+    }
+}
+
+macro_rules! central_test {
+    ($name:ident,$f:ident,$body:block)=>{
+        #[tokio::test]
+        async fn $name()->Result<()>{
+            let $f=Fixture::new().await?;
+            run_central($f.issuer.grant_central()?,Box::pin(async{
+                $body
+                Ok::<_,laravel::Error>(())
+            })).await?
+        }
+    }
+}
+
+central_test!(ten_11_failed_seed_isolated_then_retried, f, {
+    f.template.fail_seed.store(true, Ordering::SeqCst);
+    assert!(f.pool.prepare().await.is_err());
+    let row = f
+        .pool
+        .pending(Some(PendingState::Failed), i64::MAX)
+        .await?
+        .remove(0);
+    f.pool.retry_prepare(&row.id).await?;
+    assert!(f.registry.get(&row.id).await?.is_none());
+    f.issuer.activate(&row.id)?;
+    assert!(f.authority().observe(&row.id).await.is_err());
+    assert!(
+        f.registry
+            .create(&row.id, &TenantMetadata::default())
+            .await
+            .is_err()
+    );
+    let record = active(f.pool.claim(&signup("ada")).await?);
+    assert_eq!(record.tenant_id(), &row.id);
+    assert_eq!(record.metadata().properties()["color"], "blue");
+    assert_eq!(record.metadata().properties()["name"], "ada");
+    f.pool.rename(record.revision(), "new-name").await?;
+    assert!(f.pool.resolve("ada").await?.is_none());
+    assert_eq!(f.pool.resolve("new-name").await?.unwrap(), record);
+    f.pool.catalog("new-name").await?;
+});
+
+central_test!(ten_12_two_writers_one_ready_and_fresh_fallback, f, {
+    let id = f.pool.prepare().await?.unwrap();
+    let registry = Arc::new(
+        SqliteRegistry::open_sqlite(&f.issuer.verifier(), f.dir.path().join("central.sqlite"))
+            .await?,
+    );
+    let other = open(&f.dir, registry, Template::default(), config()).await?;
+    let (a, b) = (signup("a"), signup("b"));
+    let (first, second) = tokio::join!(f.pool.claim(&a), other.claim(&b));
+    let (first, second) = (active(first?), active(second?));
+    assert_ne!(first.tenant_id(), second.tenant_id());
+    assert_ne!(first.tenant_id() == &id, second.tenant_id() == &id);
+    assert_eq!(active(other.claim(&a).await?), first);
+    let mut conflict = signup("a");
+    conflict.external = "different".into();
+    assert!(other.claim(&conflict).await.is_err());
+    let ready = f.pool.prepare().await?.unwrap();
+    f.template.fail_claim.store(true, Ordering::SeqCst);
+    assert!(f.pool.claim(&signup("c")).await.is_err());
+    assert!(f.registry.get(&ready).await?.is_none());
+    assert_eq!(active(other.claim(&signup("c")).await?).tenant_id(), &ready);
+});
+
+central_test!(ten_13_cutoff_filters_migrations_and_safe_prune, f, {
+    assert_eq!(f.pool.replenish().await?, 2);
+    assert_eq!(f.pool.replenish().await?, 0);
+    let a = active(f.pool.claim(&signup("a")).await?);
+    let row = f
+        .pool
+        .pending(Some(PendingState::Ready), i64::MAX)
+        .await?
+        .remove(0);
+    assert_eq!(f.pool.pending_count(None, row.created_ms - 1).await?, 0);
+    assert_eq!(f.pool.pending_count(None, row.created_ms).await?, 1);
+    assert_eq!(
+        f.pool.migration_targets(false).await?,
+        vec![a.tenant_id().clone()]
+    );
+    assert_eq!(f.pool.migration_targets(true).await?.len(), 2);
+    assert_eq!(
+        f.pool.prune(row.created_ms, Purge::Preview).await?,
+        vec![row.id.clone()]
+    );
+    assert_eq!(
+        f.pool.prune(row.created_ms, Purge::Confirm).await?,
+        vec![row.id]
+    );
+    assert!(f.pool.prune(i64::MAX, Purge::Confirm).await?.is_empty());
+    assert_eq!(f.pool.resolve("a").await?.unwrap(), a);
+});
+
+#[tokio::test]
+async fn ten_11_native_refill_and_isolated_queued_pool() -> Result<()> {
+    let f = Fixture::new().await?;
+    let queue = run_central(f.issuer.grant_central()?, async {
+        let mut c = config();
+        c.region = "eu".into();
+        assert!(
+            open(&f.dir, f.registry.clone(), Template::default(), c.clone())
+                .await
+                .is_err()
+        );
+        c.name = "basic-eu".into();
+        c.fallback = Fallback::Queue;
+        let queue = Arc::new(open(&f.dir, f.registry.clone(), Template::default(), c).await?);
+        assert!(matches!(
+            queue.claim(&signup("a")).await?,
+            Claim::Pending(_)
+        ));
+        assert!(queue.resolve("a").await?.is_none());
+        Ok::<_, laravel::Error>(queue)
+    })
+    .await??;
+    let issuer = f.issuer.clone();
+    let scheduled = queue.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_schedule(move |schedule, _| scheduled.schedule(schedule, issuer).unwrap())
+        .create();
+    app.command("schedule:run").await.assert_successful();
+    run_central(f.issuer.grant_central()?, async {
+        assert!(queue.resolve("a").await?.is_some());
+        assert!(f.pool.resolve("a").await?.is_none());
+        assert_eq!(
+            queue
+                .pending_count(Some(PendingState::Ready), i64::MAX)
+                .await?,
+            2
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn ten_14_bypass_revision_expiry_and_replay() -> Result<()> {
+    let f = Fixture::new().await?;
+    let (row, token, expired) = run_central(f.issuer.grant_central()?, async {
+        let a = f.register("a").await?;
+        let b = f.register("b").await?;
+        let row = f.registry.set_maintenance(a.revision(), true).await?;
+        assert!(f.registry.in_maintenance(a.tenant_id()).await?);
+        assert!(!f.registry.in_maintenance(b.tenant_id()).await?);
+        assert!(
+            f.registry
+                .maintenance_bypass(a.revision(), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        let token = f
+            .registry
+            .maintenance_bypass(row.revision(), Duration::from_secs(60))
+            .await?;
+        let expired = f
+            .registry
+            .maintenance_bypass(row.revision(), Duration::from_millis(1))
+            .await?;
+        Ok::<_, laravel::Error>((row, token, expired))
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    for (secret, allowed) in [
+        ("wrong", false),
+        (expired.as_str(), false),
+        (&token, true),
+        (&token, false),
+    ] {
+        let grant = run_central(f.issuer.grant_central()?, async {
+            let auth = f.authority();
+            Ok::<_, laravel::Error>(auth.authorize(auth.observe(row.tenant_id()).await?)?)
+        })
+        .await??;
+        assert_eq!(
+            run_durable_tenant(grant.with_maintenance_bypass(secret), async { Ok(()) })
+                .await
+                .is_ok(),
+            allowed
+        );
+    }
+    run_central(f.issuer.grant_central()?, async {
+        let normal = f.registry.set_maintenance(row.revision(), false).await?;
+        assert!(!f.registry.in_maintenance(normal.tenant_id()).await?);
+        assert!(
+            f.registry
+                .maintenance_bypass(normal.revision(), Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        let events = f.registry.lifecycle_events(0).await?;
+        assert_eq!(
+            events
+                .iter()
+                .rev()
+                .take(2)
+                .map(|e| e.kind)
+                .collect::<Vec<_>>(),
+            vec![EventKind::MaintenanceOff, EventKind::MaintenanceOn]
+        );
+        Ok(())
+    })
+    .await?
+}
+
+struct Policy;
+impl TenantAuthorizer for Policy {
+    async fn allows(&self, r: &Request, _: &TenantId) -> Result<bool> {
+        Ok(r.header("x-user") == Some("member"))
+    }
+}
+
+#[tokio::test]
+async fn feat_11_route_requires_membership_and_single_use_bypass() -> Result<()> {
+    let f = Fixture::new().await?;
+    let token = run_central(f.issuer.grant_central()?, async {
+        let a = f.register("a").await?;
+        f.register("b").await?;
+        let row = f.registry.set_maintenance(a.revision(), true).await?;
+        f.registry
+            .maintenance_bypass(row.revision(), Duration::from_secs(60))
+            .await
+    })
+    .await??;
+    let authority = f.authority();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(
+                        ResolveDurableTenant::new(authority, Policy).allow_maintenance_bypass(),
+                    )
+                    .group(|router| {
+                        router.get("/records", || async { "ok" });
+                    });
+            });
+        })
+        .create();
+    let url = "/schools/a/records";
+    app.get(url)
+        .header("x-user", "member")
+        .await
+        .assert_status(503);
+    app.get("/schools/b/records")
+        .header("x-user", "member")
+        .await
+        .assert_ok();
+    app.get(url)
+        .header("x-tenancy-bypass", &token)
+        .await
+        .assert_not_found();
+    for status in [200, 503] {
+        app.get(url)
+            .header("x-user", "member")
+            .header("x-tenancy-bypass", &token)
+            .await
+            .assert_status(status);
+    }
+    Ok(())
+}
+
+central_test!(ten_15_retention_partial_retry_and_tombstone, f, {
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let dir = f.dir.path().join("db");
+    assert!(
+        f.pool
+            .purge_retired(a.revision(), Purge::Confirm)
+            .await
+            .is_err()
+    );
+    let retired = f.registry.retire(a.revision()).await?;
+    assert!(f.registry.resolve_domain("a.example.test").await?.is_none());
+    assert!(f.pool.resolve("a").await?.is_none());
+    f.pool
+        .purge_retired(retired.revision(), Purge::Preview)
+        .await?;
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    let marker = f
+        .dir
+        .path()
+        .join("disk/tenant")
+        .join(hex_id(a.tenant_id()))
+        .join("objects/foreign");
+    std::os::unix::fs::symlink(&dir, &marker)?;
+    assert!(
+        f.pool
+            .purge_retired(retired.revision(), Purge::Confirm)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    fs::remove_file(&marker)?;
+    for _ in 0..2 {
+        f.pool
+            .purge_retired(retired.revision(), Purge::Confirm)
+            .await?;
+    }
+    assert!(!marker.parent().unwrap().exists());
+    assert!(
+        f.pool
+            .create_with_id(&signup("new"), a.tenant_id())
+            .await
+            .is_err()
+    );
+    assert_eq!(f.pool.resolve("b").await?.unwrap(), b);
+    f.pool.catalog("b").await?;
+});
+
+fn hex_id(id: &TenantId) -> String {
+    id.canonical_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+central_test!(res_08_links_reject_foreign_targets_and_clean_only_a, f, {
+    let a = f.pool.prepare().await?.unwrap();
+    let b = f.pool.prepare().await?.unwrap();
+    let root = f.dir.path().join("disk/tenant");
+    f.pool.set_link(&a, true).await?;
+    let link = fs::read_dir(root.join("links"))?.next().unwrap()?.path();
+    assert_eq!(link.canonicalize()?, root.join(hex_id(&a)).join("objects"));
+    fs::remove_file(&link)?;
+    std::os::unix::fs::symlink(root.join(hex_id(&b)).join("objects"), &link)?;
+    assert!(f.pool.set_link(&a, false).await.is_err());
+    assert!(f.pool.set_link(&a, true).await.is_err());
+    assert!(link.is_symlink());
+    fs::remove_file(&link)?;
+    f.pool.set_link(&a, true).await?;
+    f.pool.set_link(&a, false).await?;
+    f.pool.set_link(&a, false).await?;
+    assert!(!link.is_symlink());
+    assert!(root.join(hex_id(&b)).join("objects").is_dir());
+});
+
+central_test!(ctx_12_only_committed_transitions_are_reported, f, {
+    let id = f.pool.prepare().await?.unwrap();
+    f.pool.set_link(&id, true).await?;
+    f.pool.set_link(&id, true).await?;
+    f.pool.set_link(&id, false).await?;
+    f.template.fail_claim.store(true, Ordering::SeqCst);
+    assert!(f.pool.claim(&signup("ada")).await.is_err());
+    let before = f.registry.lifecycle_events(0).await?;
+    use EventKind::*;
+    assert_eq!(
+        before.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        vec![
+            Preparing,
+            StorageCreated,
+            Ready,
+            Linked,
+            Unlinked,
+            Claiming,
+            Failed
+        ]
+    );
+    let a = active(f.pool.claim(&signup("ada")).await?);
+    f.pool.claim(&signup("ada")).await?;
+    let a = f.registry.set_maintenance(a.revision(), true).await?;
+    let retired = f.registry.retire(a.revision()).await?;
+    f.pool
+        .purge_retired(retired.revision(), Purge::Confirm)
+        .await?;
+    let after = f
+        .registry
+        .lifecycle_events(before.last().unwrap().sequence)
+        .await?;
+    assert!(after.iter().all(|e| e.tenant == id));
+    assert_eq!(
+        after.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        vec![
+            Preparing,
+            Activated,
+            MaintenanceOn,
+            Retired,
+            Purging,
+            StorageDeleted,
+            Purged
+        ]
+    );
+});
+
+central_test!(ten_12_reject_wait_and_instant_only_modes, f, {
+    for (name, fallback) in [
+        ("deny", Fallback::Reject),
+        ("wait", Fallback::Wait(Duration::from_millis(30))),
+    ] {
+        let c = PoolConfig {
+            name: name.into(),
+            fallback,
+            ..config()
+        };
+        let pool = open(&f.dir, f.registry.clone(), Template::default(), c).await?;
+        assert!(pool.claim(&signup(name)).await.is_err());
+        assert_eq!(pool.pending_count(None, i64::MAX).await?, 0);
+        let id = pool.prepare().await?.unwrap();
+        assert_eq!(active(pool.claim(&signup(name)).await?).tenant_id(), &id);
+    }
+    let c = PoolConfig {
+        name: "direct".into(),
+        minimum: 0,
+        target: 0,
+        ..config()
+    };
+    let pool = open(&f.dir, f.registry.clone(), Template::default(), c).await?;
+    assert!(pool.prepare().await?.is_none());
+    assert!(active(pool.claim(&signup("new")).await?).is_active());
+});
+
+#[tokio::test]
+async fn ten_15_live_worker_blocks_permanent_deletion() -> Result<()> {
+    let f = Fixture::new().await?;
+    let (a, grant) = run_central(f.issuer.grant_central()?, async {
+        let a = f.register("a").await?;
+        let auth = f.authority();
+        let grant = auth.authorize(auth.observe_record(&a).await?)?;
+        Ok::<_, laravel::Error>((a, grant))
+    })
+    .await??;
+    run_durable_tenant(grant, async { Ok(()) }).await?;
+    run_central(f.issuer.grant_central()?, async {
+        let retired = f.registry.retire(a.revision()).await?;
+        assert!(
+            f.pool
+                .purge_retired(retired.revision(), Purge::Confirm)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 1);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn ten_11_requires_central_access() -> Result<()> {
+    let f = Fixture::new().await?;
+    assert!(f.pool.prepare().await.is_err());
+    assert!(f.pool.claim(&signup("a")).await.is_err());
+    assert!(f.pool.pending(None, i64::MAX).await.is_err());
+    assert!(f.registry.lifecycle_events(0).await.is_err());
+    assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 0);
+    Ok(())
+}

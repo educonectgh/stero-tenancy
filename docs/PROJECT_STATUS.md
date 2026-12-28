@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 5A awaits independent review and owner sign-off.** The [lifecycle lab](PHASE_5A.md) covers eight rows on Linux with Laravel Rust and SQLite. The [workflow](../.github/workflows/phase5a.yml) runs a separate check for each. It depends on Phase 4.
+
 **Phase 4 is under review in [PR #36](https://github.com/educonectgh/rust-tenancy-lab/pull/36).** The [lab evidence and operating limits](PHASE_4.md) cover 20 requirements. The [CI matrix](../.github/workflows/phase4.yml) reports each separately. Owner sign-off is pending.
 
 **Phase 3b signed off on 27 December 2026 for the shared PostgreSQL 18.7 lab.** The [owner decision and CI evidence](PHASE_3B.md#owner-sign-off) cover DB-14 through DB-20 on Laravel Rust 0.7.0.

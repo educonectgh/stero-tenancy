@@ -140,6 +140,8 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
 #[cfg(feature = "sqlite")]
 pub struct ResolveDurableTenant<A> {
     authority: DurableAuthority,
+    bypass: bool,
+    maintenance_status: StatusCode,
     authorizer: A,
     key_parser: Box<KeyParser>,
 }
@@ -149,9 +151,24 @@ impl<A> ResolveDurableTenant<A> {
     pub fn new(authority: DurableAuthority, authorizer: A) -> Self {
         Self {
             authority,
+            bypass: false,
+            maintenance_status: StatusCode::SERVICE_UNAVAILABLE,
             authorizer,
             key_parser: Box::new(str::parse),
         }
+    }
+
+    /// Opt in to a single x-tenancy-bypass header on this route.
+    /// Normal request authorization still runs first.
+    pub fn allow_maintenance_bypass(mut self) -> Self {
+        self.bypass = true;
+        self
+    }
+
+    /// Hide maintenance from authorized callers behind the usual 404 response.
+    pub fn conceal_maintenance(mut self) -> Self {
+        self.maintenance_status = StatusCode::NOT_FOUND;
+        self
     }
 
     pub fn with_key_parser(
@@ -206,8 +223,26 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
             }
             Err(_) => return Ok(rejection(StatusCode::INTERNAL_SERVER_ERROR)),
         };
+        let mut headers = request.headers().get_all("x-tenancy-bypass").iter();
+        let grant = match headers.next() {
+            Some(value) if self.bypass && headers.next().is_none() && value.len() == 64 => {
+                let Ok(token) = value.to_str() else {
+                    return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE));
+                };
+                grant.with_maintenance_bypass(token)
+            }
+            Some(_) => return Ok(rejection(StatusCode::SERVICE_UNAVAILABLE)),
+            None => grant,
+        };
+        let mut request = request;
+        request.headers_mut().remove("x-tenancy-bypass");
         match run_durable_tenant(grant, async { Ok(next.run(request).await) }).await {
             Ok(response) => Ok(no_store(response)),
+            Err(error)
+                if error.downcast_ref::<RegistryError>() == Some(&RegistryError::Maintenance) =>
+            {
+                Ok(rejection(self.maintenance_status))
+            }
             Err(error) => Ok(durable_rejection(&error)),
         }
     }

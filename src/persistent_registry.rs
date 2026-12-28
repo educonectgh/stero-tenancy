@@ -5,6 +5,7 @@
 
 mod database_events;
 mod domains;
+pub mod fleet;
 mod generation;
 mod leases;
 pub use database_events::{
@@ -51,6 +52,8 @@ pub enum RegistryError {
     DrainPending,
     InvalidLease,
     InvalidReview,
+    Maintenance,
+    PoolUnavailable,
 }
 
 impl fmt::Display for RegistryError {
@@ -71,6 +74,8 @@ impl fmt::Display for RegistryError {
             Self::CollisionLimit => "tenant identity generation collision limit exceeded",
             Self::DrainPending => "previous tenant revision has outstanding leases",
             Self::InvalidReview => "reconciliation references must be positive",
+            Self::Maintenance => "tenant under maintenance",
+            Self::PoolUnavailable => "tenant pool is empty or at capacity",
             Self::InvalidLease => "durable tenant lease is missing or invalid",
         })
     }
