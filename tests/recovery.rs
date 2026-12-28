@@ -17,6 +17,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A child can briefly inherit another test's locked descriptor between fork
+// and exec. Keep process creation outside the offline checkpoint assertions.
+// The crash test still runs its own live worker and verifies lock denial.
+static CHECKPOINT_AND_SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn inspector(dir: &Path, filename: &str) -> laravel::Result<laravel::db::Connection> {
     let manager = DatabaseManager::new(&Database::default(), dir);
     manager.add_connection(
@@ -48,6 +53,7 @@ async fn sqlite_checkpoint_requires_retirement_and_leaves_other_database_open()
         .statement()
         .await?;
     first.close().await;
+    let _offline = CHECKPOINT_AND_SPAWN.lock().await;
     let (catalog, retired) = run_central(issuer.grant_central()?, async {
         let registry = Arc::new(
             SqliteRegistry::create_sqlite(
@@ -182,6 +188,7 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
         Ok::<_, laravel::Error>((r, record, catalog))
     })
     .await??;
+    let spawning = CHECKPOINT_AND_SPAWN.lock().await;
     let mut worker = Worker(
         Command::new(std::env::current_exe()?)
             .args([
@@ -192,6 +199,7 @@ async fn reconcile_only_after_process_exit_rotation_and_review() -> laravel::Res
             .stdin(Stdio::piped())
             .spawn()?,
     );
+    drop(spawning);
     writeln!(worker.0.stdin.take().unwrap(), "{}", dir.path().display())?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while !dir.path().join("ready").exists() {
