@@ -4,6 +4,125 @@ use super::*;
 use crate::durable::execution::{FailurePolicy, Outcome};
 use std::task::Poll;
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub struct ServerRun<'a> {
+    pub targets: &'a [RegistryRevision],
+    pub migrations: &'a [Migration],
+    pub seeders: &'a [Seeder],
+    pub operation: Operation,
+    pub limit: usize,
+    pub policy: FailurePolicy,
+}
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+impl ServerRun<'_> {
+    pub(in crate::database) async fn execute(
+        self,
+        registry: &SqliteRegistry,
+        confirm: impl FnOnce(&[Report]) -> bool,
+        run: impl AsyncFn(&RegistryRevision, &Plan<'_>) -> laravel::Result<laravel::Result<Report>>,
+    ) -> laravel::Result<Vec<(TenantId, Outcome<Report>)>> {
+        registry.verifier().require_central()?;
+        let attempt =
+            registry
+                .verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            if self.targets.is_empty()
+                || !(1..=32).contains(&self.limit)
+                || self.operation == Operation::Seed
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let mut targets = self.targets.to_vec();
+            targets.sort_by_cached_key(|rev| rev.tenant_id().canonical_bytes());
+            if targets
+                .windows(2)
+                .any(|w| w[0].tenant_id() == w[1].tenant_id())
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let preview = Plan::new(self.migrations, self.seeders, self.operation, Mode::Preview)?;
+            let _guard = registry.lock_stopped_workers()?;
+            let reports = registry
+                .transact(async |tx| {
+                    // Reserve the registry writer before checking lifecycle state.
+                    tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
+                        .statement()
+                        .await?;
+                    let mut reports = Vec::new();
+                    for rev in &targets {
+                        registry.check_drained(tx, rev, true, None).await?;
+                        reports.push(run(rev, &preview).await??);
+                    }
+                    if !confirm(&reports) {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    Ok(reports)
+                })
+                .await?;
+            let revisions: Vec<_> = targets.iter().collect();
+            recorded_fleet(registry, &revisions, self.operation.into(), async |tx, receipts| {
+                    let mut output = Vec::new();
+                    let mut stopped = false;
+                    for ((chunk, reports), receipts) in targets.chunks(self.limit)
+                        .zip(reports.chunks(self.limit)).zip(receipts.chunks(self.limit)) {
+                        if stopped {
+                            for (rev, receipt) in chunk.iter().zip(receipts) {
+                                settle_offline_receipt(tx, *receipt, None).await?;
+                                output.push((rev.tenant_id().clone(), Outcome::Skipped));
+                            }
+                            continue;
+                        }
+                        let mut jobs: Vec<_> = chunk
+                            .iter()
+                            .zip(reports)
+                            .map(|(rev, report)| Some(Box::pin(async {
+                                let mut apply = Plan::new(
+                                    self.migrations, self.seeders, self.operation, Mode::ConfirmDestructive
+                                )?;
+                                apply.reviewed = Some(&report.changes);
+                                run(rev, &apply).await
+                            })))
+                            .collect();
+                        let mut results: Vec<_> = chunk.iter().map(|_| None).collect();
+                        std::future::poll_fn(|cx| {
+                            for (job, result) in jobs.iter_mut().zip(&mut results) {
+                                if let Some(future) = job
+                                    && let Poll::Ready(outcome) = future.as_mut().poll(cx)
+                                {
+                                    *job = None;
+                                    *result = Some(outcome);
+                                }
+                            }
+                            if jobs.iter().all(Option::is_none) {
+                                Poll::Ready(())
+                            } else {
+                                Poll::Pending
+                            }
+                        })
+                        .await;
+                        for ((rev, result), receipt) in chunk.iter().zip(results).zip(receipts) {
+                            let result = result.ok_or(ScopeError::Conflict)?;
+                            record_transaction_result(tx, *receipt, &result).await?;
+                            let outcome = match result {
+                                Ok(Ok(report)) => Outcome::Completed(report),
+                                _ => {
+                                    stopped = matches!(self.policy, FailurePolicy::Stop);
+                                    Outcome::Failed
+                                }
+                            };
+                            output.push((rev.tenant_id().clone(), outcome));
+                        }
+                    }
+                    Ok(output)
+                })
+                .await
+        }
+        .await;
+        attempt.finish(result)
+    }
+}
+
 pub struct Preview<'a> {
     catalog: &'a TenantDatabases,
     operation: Operation,
@@ -121,7 +240,7 @@ impl Preview<'_> {
                                         Ok(connection) => connection,
                                         Err(error) => return Ok(Err(error)),
                                     };
-                                    observed_sqlite(registry, &connection, async |tx| {
+                                    observed_transaction(registry, &connection, async |tx| {
                                         plan.tenant_report(tx, id).await
                                     })
                                     .await
@@ -149,7 +268,7 @@ impl Preview<'_> {
                             wave.iter().zip(results).zip(receipts)
                         {
                             let result = result.ok_or(ScopeError::Conflict)?;
-                            record_sqlite_result(tx, *receipt, &result).await?;
+                            record_transaction_result(tx, *receipt, &result).await?;
                             let outcome = match result {
                                 Ok(Ok(report)) => Outcome::Completed(report),
                                 _ => {

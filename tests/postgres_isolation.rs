@@ -453,7 +453,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
     let a = "school-a".parse::<TenantId>()?;
     let b = "school-b".parse::<TenantId>()?;
     let (registry, provisioner, a_revision, b_revision) =
-        run_central(issuer.grant_central()?, async {
+        run_central(issuer.grant_central()?, Box::pin(async {
             let registry = Arc::new(
                 SqliteRegistry::create_sqlite(
                     &issuer.verifier(),
@@ -610,6 +610,112 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                 [&a, &b]
             );
             let unknown = [a_revision.clone(), a_revision.clone()];
+
+            {
+                use rust_tenancy_lab::{
+                    database::maintenance::parallel::ServerRun,
+                    durable::execution::{FailurePolicy, Outcome},
+                };
+                let targets = [b_revision.clone(), a_revision.clone()];
+                {
+                    // Dedicated empty allocations. The template-backed databases
+                    // above already contain an inherited table and are ineligible.
+                    let c="school-c".parse::<TenantId>()?;
+                    let d="school-d".parse::<TenantId>()?;
+                    let registry=Arc::new(SqliteRegistry::create_sqlite(&issuer.verifier(),directory.path().join("schema_registry.sqlite")).await?);
+                    let c_rev=registry.create(&c,&TenantMetadata::default()).await?.revision().clone();
+                    let d_rev=registry.create(&d,&TenantMetadata::default()).await?.revision().clone();
+                    let empty=PostgresProvisioner::new(registry.clone(),options.clone(),"newtenant_","_db",[
+                        allocation(&c,"c","schema_import_c","33333333-3333-4333-8333-333333333333"),
+                        allocation(&d,"d","schema_import_d","44444444-4444-4444-8444-444444444444"),
+                    ])?;
+                    for revision in [&c_rev,&d_rev]{
+                        empty.prepare_runtime_login(revision).await?;
+                        empty.create(revision).await?;
+                    }
+                    assert!(empty.dump_schema(&c_rev,&migrations).await.is_err());
+                    empty.maintain(&c_rev,&migrations,&[],Operation::Migrate,Mode::Apply).await?;
+                    let dump=empty.dump_schema(&c_rev,&migrations).await?;
+                    let d_admin = native(options.clone().database("newtenant_d_db"))?;
+                    d_admin.query("CREATE SEQUENCE existing_sequence").statement().await?;
+                    d_admin.close().await;
+                    assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Preview).await.is_err());
+                    let d_admin = native(options.clone().database("newtenant_d_db"))?;
+                    d_admin.query("DROP SEQUENCE existing_sequence").statement().await?;
+                    d_admin.close().await;
+                    let mut corrupt=dump.clone();
+                    corrupt[0]^=1;
+                    assert!(empty.load_schema(&d_rev,&migrations,&corrupt,Mode::Apply).await.is_err());
+                    assert!(!empty.load_schema(&d_rev,&migrations,&dump,Mode::Preview).await?.applied);
+                    assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Apply).await?.applied);
+                    assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Apply).await.is_err());
+                    assert_eq!(empty.dump_schema(&d_rev,&migrations).await?,dump);
+                    let targets=[c_rev.clone(),d_rev.clone()];
+                    let c_admin = native(options.clone().database("newtenant_c_db"))?;
+                    c_admin.query("CREATE INDEX records_marker_drift ON records(marker)").statement().await?;
+                    c_admin.close().await;
+                    assert!(empty.compact_schema(&targets,&migrations,&dump,|_|true).await.is_err());
+                    let c_admin = native(options.clone().database("newtenant_c_db"))?;
+                    c_admin.query("DROP INDEX records_marker_drift").statement().await?;
+                    c_admin.close().await;
+                    assert!(empty.compact_schema(&targets[..1],&migrations,&dump,|_|true).await.is_err());
+                    assert!(empty.compact_schema(&targets,&migrations,&corrupt,|_|true).await.is_err());
+                    assert!(empty.compact_schema(&targets,&migrations,&dump,|_|false).await.is_err());
+                    empty.compact_schema(&targets,&migrations,&dump,|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+                    assert_eq!(empty.dump_schema(&targets[0],&migrations).await?,dump);
+                    for revision in &targets{
+                        empty.maintain(revision,&migrations,&[],Operation::RollbackLast,Mode::ConfirmDestructive).await?;
+                    }
+                    assert!(provisioner.load_schema(&b_revision,&migrations,&dump,Mode::Apply).await.is_err());
+                }
+                let request = |operation| ServerRun {
+                    targets: &targets,
+                    migrations: &migrations,
+                    seeders: &seeders,
+                    operation,
+                    limit: 2,
+                    policy: FailurePolicy::Continue,
+                };
+                assert!(
+                    provisioner
+                        .maintain_parallel(request(Operation::Migrate), |_| false)
+                        .await
+                        .is_err()
+                );
+                let interrupted=[Migration{
+                    name:"records",
+                    up:|tx|Box::pin(async move{
+                        if tx.query("SELECT current_database()").scalar::<String>().await?.as_deref()==Some("newtenant_b_db"){
+                            return Err(std::io::Error::other("synthetic interruption").into())
+                        }
+                        tx.query("CREATE TABLE records (id bigint PRIMARY KEY, marker text)").unprepared().await?;
+                        Ok(())
+                    }),
+                    down:migrations[0].down,
+                }];
+                let partial=provisioner.maintain_parallel(ServerRun{migrations:&interrupted,..request(Operation::Migrate)},|_|true).await?;
+                assert!(matches!(partial[0].1,Outcome::Completed(_)));
+                assert!(matches!(partial[1].1,Outcome::Failed));
+                for operation in [
+                    Operation::Migrate,
+                    Operation::Fresh,
+                    Operation::RollbackLast,
+                ] {
+                    let result = provisioner
+                        .maintain_parallel(request(operation), |reports| {
+                            reports.len() == 2 && reports.iter().all(|r| !r.applied)
+                        })
+                        .await?;
+                    assert_eq!(result.len(), 2);
+                    if operation==Operation::Migrate{
+                        assert!(matches!(&result[0].1,Outcome::Completed(report) if report.changes.is_empty()));
+                        assert!(matches!(&result[1].1,Outcome::Completed(report) if report.changes.len()==1));
+                    }
+                    assert!(result.iter().all(
+                        |(_, status)| matches!(status,Outcome::Completed(report) if report.applied)
+                    ));
+                }
+            }
             assert!(
                 provisioner
                     .maintain_selection(
@@ -742,7 +848,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                 admin.query(sql).unprepared().await?;
             }
             Ok::<_, laravel::Error>((registry, provisioner, a_revision, b_revision))
-        })
+        }))
         .await??;
     assert!(provisioner.delete_retired(&a_revision).await.is_err());
 
@@ -832,9 +938,20 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
             Recorded::AlreadyCompleted
         );
         let events = registry.database_events(&a).await?;
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].operation, DatabaseOperation::Create);
-        assert_eq!(events[1].operation, DatabaseOperation::Delete);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.operation)
+                .collect::<Vec<_>>(),
+            [
+                DatabaseOperation::Create,
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Fresh,
+                DatabaseOperation::Rollback,
+                DatabaseOperation::Delete,
+            ]
+        );
         assert!(
             events
                 .iter()

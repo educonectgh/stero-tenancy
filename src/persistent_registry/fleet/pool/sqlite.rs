@@ -174,6 +174,97 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
 }
 
 impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
+    /// Explicit IDs from the pool selector only. Pending files have no
+    /// registry record, grant or routable identity. A claim cannot overlap.
+    pub async fn migrate_allocation(
+        &self,
+        id: &TenantId,
+        include_pending: bool,
+        preview: bool,
+        migrations: &[crate::database::maintenance::Migration],
+    ) -> Result<crate::database::maintenance::Report> {
+        use crate::database::maintenance::{
+            migrate_pool_file, record_transaction_result, recorded_fleet,
+        };
+        let _guard = self.registry.lock_stopped_workers()?;
+        let owner = self.registry
+            .transact(async |tx| {
+                // Reserve the registry writer before checking lifecycle state.
+                tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
+                    .statement()
+                    .await?;
+                let allocation = slot(tx, &self.config.name, id).await?;
+                let row = self.registry.read_record(tx, id).await?;
+                match (allocation.stage.as_str(), row) {
+                    ("active", Some(record)) => {
+                        self.registry
+                            .check_drained(tx, record.revision(), true, None)
+                            .await?;
+                        Ok(Some(record.revision().clone()))
+                    }
+                    ("ready", None) if include_pending && allocation.created > self.cutoff()? => {
+                        if !preview {
+                            transition(tx, &allocation, "preparing", EventKind::Preparing).await?;
+                        }
+                        Ok(None)
+                    }
+                    _ => Err(stale()),
+                }
+            })
+            .await?;
+        let migrate = async || {
+            let connection = match self
+                .backend
+                .file(id)
+                .and_then(|path| private_connection(&path))
+            {
+                Ok(connection) => connection,
+                Err(error) => return Ok(Err(error)),
+            };
+            let marker = connection
+                .query("SELECT customized FROM tenancy_allocation WHERE singleton=1 AND owner=?")
+                .bind(format!(
+                    "{}:{}",
+                    self.backend.binding,
+                    hex(&id.canonical_bytes())
+                ))
+                .scalar::<i64>()
+                .await;
+            if !matches!(marker, Ok(Some(0 | 1))) {
+                connection.close().await;
+                return Ok(Err(stale()));
+            }
+            migrate_pool_file(&self.registry, id, &connection, migrations, preview).await
+        };
+        if preview {
+            return migrate().await?;
+        }
+        if let Some(owner) = owner {
+            return recorded_fleet(
+                &self.registry,
+                &[&owner],
+                crate::persistent_registry::DatabaseOperation::Migrate,
+                async |tx, receipts| {
+                    let result = migrate().await;
+                    record_transaction_result(tx, receipts[0], &result).await?;
+                    result
+                },
+            )
+            .await?;
+        }
+        let result = migrate().await?;
+        self.registry
+            .transact(async |tx| {
+                let allocation = slot(tx, &self.config.name, id).await?;
+                if allocation.stage != "preparing" {
+                    return Err(stale());
+                }
+                transition(tx, &allocation, "ready", EventKind::Ready).await
+            })
+            .await?;
+        result
+    }
+
     /// Open the Phase 3 durable catalog only for a committed active tenant.
     pub async fn catalog(&self, external: &str) -> Result<TenantDatabases> {
         let record = self.resolve(external).await?.ok_or_else(stale)?;

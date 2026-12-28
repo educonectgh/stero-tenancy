@@ -425,6 +425,36 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         let all = provisioner.maintain_selection(ServerSelection::AllActiveAllocations,
             &migrations, &seeders, Operation::Migrate, Mode::Preview).await?;
         assert_eq!(all.iter().map(|report| &report.tenant).collect::<Vec<_>>(), [&a, &b]);
+
+        {
+            use rust_tenancy_lab::{database::maintenance::parallel::ServerRun,durable::execution::{FailurePolicy,Outcome}};
+            let targets=[b_record.revision().clone(),a_record.revision().clone()];
+            assert!(provisioner.dump_schema(a_record.revision(),&migrations).await.is_err());
+            provisioner.maintain(a_record.revision(),&migrations,&[],Operation::Migrate,Mode::Apply).await?;
+            let dump=provisioner.dump_schema(a_record.revision(),&migrations).await?;
+            let mut corrupt=dump.clone();
+            corrupt[0]^=1;
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&corrupt,Mode::Apply).await.is_err());
+            assert!(!provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Preview).await?.applied);
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Apply).await?.applied);
+            assert!(provisioner.load_schema(b_record.revision(),&migrations,&dump,Mode::Apply).await.is_err());
+            assert_eq!(provisioner.dump_schema(b_record.revision(),&migrations).await?,dump);
+            assert!(provisioner.compact_schema(&targets[..1],&migrations,&dump,|_|true).await.is_err());
+            assert!(provisioner.compact_schema(&targets,&migrations,&corrupt,|_|true).await.is_err());
+            assert!(provisioner.compact_schema(&targets,&migrations,&dump,|_|false).await.is_err());
+            provisioner.compact_schema(&targets,&migrations,&dump,|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+            assert_eq!(provisioner.dump_schema(&targets[0],&migrations).await?,dump);
+            for revision in &targets{
+                provisioner.maintain(revision,&migrations,&[],Operation::RollbackLast,Mode::ConfirmDestructive).await?;
+            }
+            let request=|operation|ServerRun{targets:&targets,migrations:&migrations,seeders:&seeders,operation,limit:2,policy:FailurePolicy::Continue};
+            assert!(provisioner.maintain_parallel(request(Operation::Migrate),|_|false).await.is_err());
+            for operation in [Operation::Migrate,Operation::Fresh,Operation::RollbackLast]{
+                let result=provisioner.maintain_parallel(request(operation),|reports|reports.len()==2 && reports.iter().all(|r|!r.applied)).await?;
+                assert_eq!(result.len(),2);
+                assert!(result.iter().all(|(_,status)|matches!(status,Outcome::Completed(report) if report.applied)));
+            }
+        }
         assert!(provisioner.maintain_selection(ServerSelection::Selected(&[]),
             &migrations, &seeders, Operation::Migrate, Mode::Apply).await.is_err());
         let applied = provisioner.maintain_selection(ServerSelection::Selected(std::slice::from_ref(a_record.revision())),
@@ -468,9 +498,14 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         assert_eq!(provisioner.delete_retired_recorded(retired.revision(), delete).await?, Recorded::Completed(()));
         assert_eq!(provisioner.delete_retired_recorded(retired.revision(), delete).await?, Recorded::AlreadyCompleted);
         let events = registry.database_events(&a).await?;
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].operation, DatabaseOperation::Create);
-        assert_eq!(events[1].operation, DatabaseOperation::Delete);
+        assert_eq!(events.iter().map(|event| event.operation).collect::<Vec<_>>(), [
+            DatabaseOperation::Create,
+            DatabaseOperation::CompactHistory,
+            DatabaseOperation::Migrate,
+            DatabaseOperation::Fresh,
+            DatabaseOperation::Rollback,
+            DatabaseOperation::Delete,
+        ]);
         assert!(events.iter().all(|event| event.outcome == DatabaseOutcome::Succeeded));
         assert_eq!(admin.query("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'maint_a_db'").scalar::<i64>().await?, Some(0));
         assert_eq!(admin.query("SELECT marker FROM maint_b_db.records").scalar::<String>().await?.as_deref(), Some("B"));

@@ -24,6 +24,9 @@ impl IdQueue {
                 expires INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('reserved', 'running', 'retryable', 'released'))
             )").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_queue_unique (
+                fingerprint BLOB PRIMARY KEY, dispatch TEXT NOT NULL, expires INTEGER NOT NULL
+            )").statement().await?;
             tx.query("CREATE TABLE IF NOT EXISTS tenancy_queue_steps (
                 dispatch TEXT NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(dispatch,step)
             )").statement().await?;
@@ -123,6 +126,21 @@ impl IdQueue {
                     .bind(i64::from(attempt) - 1).bind(envelope.expires).statement().await?
             };
             if result.rows_affected() == 1 {
+                if envelope.unique {
+                    use sha2::{Digest,Sha256};
+                    let fingerprint=Sha256::digest(serde_json::to_vec(&(
+                        &envelope.connection,&envelope.queue,&envelope.operation,&envelope.target,&envelope.ids
+                    ))?).to_vec();
+                    if attempt==1 {
+                        tx.query("DELETE FROM tenancy_queue_unique WHERE expires<=?").bind(now()?).delete().await?;
+                        tx.query("INSERT INTO tenancy_queue_unique(fingerprint,dispatch,expires) VALUES(?,?,?) ON CONFLICT DO NOTHING")
+                            .bind(fingerprint.clone()).bind(&envelope.dispatch).bind(envelope.expires).statement().await?;
+                    }
+                    if tx.query("SELECT dispatch FROM tenancy_queue_unique WHERE fingerprint=?")
+                        .bind(fingerprint).scalar::<String>().await?.as_ref()!=Some(&envelope.dispatch){
+                        return Ok(ClaimState::Rejected)
+                    }
+                }
                 return Ok(ClaimState::Claimed);
             }
             if attempt > 1 {

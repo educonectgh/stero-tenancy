@@ -1,0 +1,36 @@
+# Phase 5B review evidence
+
+[PR #38](https://github.com/educonectgh/rust-tenancy-lab/pull/38) was merged by the owner. This follow-up starts from `151eab4` and retains the review fixes in `d11a31a`. No lifecycle tables or package dependencies were added. The target is Laravel Rust 0.7.0, Linux and Rust 1.100.1 with the committed lockfile. The owner’s agent retains review and acceptance.
+
+The [initial SQLite run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908230) passed six named checks at `f487f21`. [Phase 4](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908216) passed after a rerun of RES-01. Local high-contention SQLite tests also encountered locked writers. Commit `ffbe3ba` queues transactions at one connection per registry handle. Independent handles still contend through SQLite. The [later hosted build](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52254804051) could not start because of the account billing gate.
+
+## Local acceptance filters
+
+Use `cargo test --locked --test durable_admission <filter>` except where the table specifies `phase5a`. The [workflow](../.github/workflows/phase5b.yml) rejects zero matches and ignored cases. A passing filter covers only the behavior described here.
+
+| Row | Filter | Evidence and boundary |
+|---|---|---|
+| CTX-05 | `ctx_05_` | Active snapshot, canonical order, exact IDs, duplicate and unknown rejection, policy preflight, per-iteration admission, stop or continue, cancellation between iterations. A dropped operation still follows the existing quarantine protocol. |
+| OPS-10 | `ops_10_` | Native active list, denied policy and bad filter. Pending output is exercised in OPS-13. Text selectors are the CLI input format. |
+| OPS-11 | `ops_11_` | Registered noninteractive application operation with positional and option validation in policy, scoped exit codes and continuation. The operator returns scoped stdout and stderr. |
+| OPS-14 | `ops_14_` in both suites | Central and tenant selection, explicit all, exact migration targeting, opt-in ready files and central manifest. |
+| DB-28 | `db_28_` | SQLite preview, confirmation, bounded waves, failed migration, retry of one target, fresh and rollback. Server cases live in the PostgreSQL and MySQL package jobs. The caller must inspect outcomes, reconcile ambiguous commits and select retries explicitly. |
+| DB-29 | `db_29_` | SQLite replay, empty destination, rollback, lagging history refusal and reversible checkpoint. The PostgreSQL and MySQL provisioning tests separately exercise server replay, refusal and compaction. |
+| DB-30 | `db_30_` in phase5a | Central refresh preserves files unless separately approved exact retired revisions are supplied. Inspect unresolved purges before retry. The 5A retention suite separately exercises failed cleanup. |
+| OPS-13 | `ops_13_` in phase5a | Maintenance, one link, pending listing and refill. The PostgreSQL shared-schema suite exercises the policy command. The expiry service requires PR #39 which includes the combined console test. |
+| OPS-07 | `ops_07_` | Native SQLite workers, mixed tenant and central batches, denied composition, revision-scoped deduplication, retries and settled failed hooks. The same check also selects `id_only_queue_workflows_admit_every_job_and_callback` and `concurrent_workers_commit_rollback_retry_and_recycle`. |
+| OPS-08 (optional) | `ops_08_` | In-process workflow with bounded selection, one active step, retry, duplicate completion suppression and revision rejection. No persistent workflow resume after process exit. |
+
+## Operator review
+
+Use `dump_schema` and `load_schema` on dedicated server allocations only. Supply immutable reviewed migrations with no seeders. The dump binds the exact server version, ordered migration names and supported schema definitions. PostgreSQL verifies schemas, tables, columns, constraints, indexes and sequences. MySQL and MariaDB verify native table definitions with simple identifiers. Both reject views, application triggers and routines. Review grants and connection settings separately. The checksum detects accidental corruption. Keep dumps inside trusted storage. The loader requires an empty destination and executes only the supplied migrations. Use preview before apply. MySQL-family DDL can commit before verification, so a failed apply can leave the allocation locked with its pending marker.
+
+`compact_schema` checks the exact active registry set, drained revisions, pending pool state and matching dump on each server before invoking confirmation. A JSON checkpoint over 255 bytes is refused. Keep the original ordered migration manifest for rollback. Each allocation commits separately. Server fleet applies compare current ledger changes against the approved preview. Inspect durable maintenance receipts and reconcile uncertainty before retrying. Operate offline without independent database writers.
+
+Call `IdQueue::install` before enabling `unique_until_expiry`. Configure all producers and consumers identically. The encrypted envelope binds this setting. The first reservation retains its key through the authenticated expiry, including across retries. Duplicate deliveries are rejected by the guard. This does not interrupt work still running at expiry. Choose a deadline longer than the worker time limit. `dispatch_batch` requires central authority and explicit group authorization. Members dispatch separately, with Laravel transaction hooks. Inspect each result and the commit outcome before retrying. Use registered checkpointed steps for ordered work. Raw embedded Laravel batch and chain metadata remain prohibited on the guarded connection.
+
+Use a dedicated offline application for maintenance. Configure the SQLite pool with `with_migrations` and separate central and tenant manifests. Preview with `tenancy:fleet migrate --all -- --preview` to see the change count per target. Add `--include-pending` after the separator only when explicitly authorized. Active allocations use durable maintenance receipts. A ready allocation moves to preparing before migration and returns to ready after settlement. Review interrupted preparing allocations through the offline pool recovery path. Changing the pool template and backfilling existing files are separate deployment decisions.
+
+Configure PostgreSQL policy administration with a dedicated administrator connection and a validated shared schema. The central command previews the statement count and confirmation runs the manifest transactionally. Inspect the full manifest in trusted application configuration. Do not expose the admin connection to runtime tenants.
+
+After PR #39 is available, wire `with_expiry_service(|registry, preview| async move { registry.expired_impersonation(preview).await })`. Preview and confirmation evaluate the current expiry cutoff separately. The command cannot choose a future cutoff.

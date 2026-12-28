@@ -20,6 +20,21 @@ use std::{
 };
 
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
+type ExpiryService =
+    Box<dyn Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Task<u64> + Send + Sync>;
+use crate::database::maintenance::{Migration, Mode, Operation, Report};
+use crate::persistent_registry::fleet::{SqliteFiles, SqliteTemplate};
+type PoolMigration = Box<
+    dyn Fn(
+            Vec<TenantId>,
+            bool,
+            bool,
+            bool,
+            Arc<dyn Operator>,
+        ) -> Task<Vec<(TenantId, Result<Report>)>>
+        + Send
+        + Sync,
+>;
 
 /// The application validates the complete argument vector and authorizes
 /// the command before any dispatch. Return only operator-safe output.
@@ -47,6 +62,11 @@ impl CommandOutput {
 }
 
 pub struct FleetConsole {
+    #[cfg(feature = "postgres")]
+    rls: Option<(laravel::db::Connection, Vec<String>)>,
+    purge: Option<ExpiryService>,
+    migrations: Option<PoolMigration>,
+    central_steps: Option<Vec<Migration>>,
     refill: Option<Box<dyn Fn() -> Task<u32> + Send + Sync>>,
     link: Option<Box<dyn Fn(TenantId) -> Task<()> + Send + Sync>>,
     issuer: DurableAuthority,
@@ -57,12 +77,84 @@ pub struct FleetConsole {
 impl FleetConsole {
     pub fn new(issuer: DurableAuthority, operator: Arc<dyn Operator>) -> Self {
         Self {
+            #[cfg(feature = "postgres")]
+            rls: None,
+            purge: None,
+            migrations: None,
+            central_steps: None,
             issuer,
             operator,
             pending: None,
             refill: None,
             link: None,
         }
+    }
+    /// Register the central expired-token service. No application arguments
+    /// can supply a cutoff or an alternative store.
+    pub fn with_expiry_service<F, Fut>(mut self, service: F) -> Self
+    where
+        F: Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<u64>> + Send + 'static,
+    {
+        self.purge = Some(Box::new(move |registry, preview| {
+            Box::pin(service(registry, preview))
+        }));
+        self
+    }
+
+    #[cfg(feature = "postgres")]
+    pub fn with_rls(
+        mut self,
+        admin: laravel::db::Connection,
+        schema: &crate::database::SharedSchema,
+    ) -> Self {
+        self.rls = Some((admin, schema.policy_statements()));
+        self
+    }
+
+    pub fn with_migrations<T: SqliteTemplate>(
+        mut self,
+        pool: Arc<Pool<SqliteFiles<T>>>,
+        tenant: Vec<Migration>,
+        central: Vec<Migration>,
+    ) -> Self {
+        self.central_steps = Some(central);
+        let steps = Arc::new(tenant);
+        self.migrations = Some(Box::new(move |ids, all, pending, preview, operator| {
+            let steps = steps.clone();
+            let pool = pool.clone();
+            Box::pin(async move {
+                let mut targets = pool.migration_targets(pending).await?;
+                if !all {
+                    let wanted: HashSet<_> = ids.iter().collect();
+                    targets.retain(|id| wanted.contains(id));
+                    if ids.len() != wanted.len() || targets.len() != ids.len() {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                }
+                let mut options = Vec::new();
+                if pending {
+                    options.push("--include-pending".into())
+                }
+                if preview {
+                    options.push("--preview".into())
+                }
+                if targets.is_empty()
+                    || targets
+                        .iter()
+                        .any(|id| !operator.permit("migrate", &options, Some(id)))
+                {
+                    return Err(ScopeError::Conflict.into());
+                }
+                let mut results = Vec::new();
+                for id in targets {
+                    let report = pool.migrate_allocation(&id, pending, preview, &steps).await;
+                    results.push((id, report));
+                }
+                Ok(results)
+            })
+        }));
+        self
     }
     pub fn with_pool<P: Provisioner>(mut self, pool: Arc<Pool<P>>) -> Self {
         let refill = pool.clone();
@@ -149,6 +241,96 @@ impl FleetCommand {
             return Ok(2);
         }
         let op = &service.operator;
+        if self.command == "purge-expired" {
+            if !self.central
+                || self.status.is_some()
+                || (self.args != ["--confirm"] && self.args != ["--preview"])
+            {
+                return Ok(2);
+            }
+            if !op.permit(&self.command, &self.args, None) {
+                return Ok(1);
+            }
+            let count = service.purge.as_ref().ok_or(ScopeError::Conflict)?(
+                service.issuer.registry().clone(),
+                self.args == ["--preview"],
+            )
+            .await?;
+            console.line(format!("expired {count}"));
+            return Ok(0);
+        }
+        if self.command == "rls" {
+            #[cfg(not(feature = "postgres"))]
+            return Ok(2);
+            #[cfg(feature = "postgres")]
+            {
+                if !self.central
+                    || self.status.is_some()
+                    || (self.args != ["--preview"] && self.args != ["--confirm"])
+                {
+                    return Ok(2);
+                }
+                if !op.permit(&self.command, &self.args, None) {
+                    return Ok(1);
+                }
+                let (admin, statements) = service.rls.as_ref().ok_or(ScopeError::Conflict)?;
+                if statements.is_empty() {
+                    return Ok(2);
+                }
+                console.line(format!("central {} policy statements", statements.len()));
+                if self.args == ["--confirm"] {
+                    admin
+                        .transaction(async |tx| {
+                            for sql in statements {
+                                tx.query(laravel::db::AssertSqlSafe(sql.clone()))
+                                    .statement()
+                                    .await?;
+                            }
+                            service.issuer.registry().verifier().require_central()?;
+                            Ok(())
+                        })
+                        .await?;
+                }
+                return Ok(0);
+            }
+        }
+        if self.command == "migrate" {
+            let pending = self.args.iter().any(|a| a == "--include-pending");
+            let preview = self.args.iter().any(|a| a == "--preview");
+            if self.status.is_some()
+                || self.args.len() != usize::from(preview) + usize::from(pending)
+            {
+                return Ok(2);
+            }
+            if self.central {
+                if pending || !op.permit("migrate", &self.args, None) {
+                    return Ok(1);
+                }
+                let steps = service.central_steps.as_ref().ok_or(ScopeError::Conflict)?;
+                let mode = if preview { Mode::Preview } else { Mode::Apply };
+                let report = service
+                    .issuer
+                    .registry()
+                    .maintain_central(steps, &[], Operation::Migrate, mode)
+                    .await?;
+                console.line(format!("central {} changes", report.changes.len()));
+                return Ok(0);
+            }
+            let migrate = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
+            let mut failed = false;
+            for (id, report) in migrate(ids, self.all, pending, preview, op.clone()).await? {
+                match report {
+                    Ok(report) => {
+                        console.line(format!("{} {} changes", label(&id), report.changes.len()))
+                    }
+                    Err(_) => {
+                        console.line(format!("{} migration failed", label(&id)));
+                        failed = true;
+                    }
+                }
+            }
+            return Ok(u8::from(failed));
+        }
         if self.command == "refill" {
             if !self.central || self.status.is_some() || !self.args.is_empty() {
                 return Ok(2);

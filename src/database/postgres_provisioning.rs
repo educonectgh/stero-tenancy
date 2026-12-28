@@ -195,6 +195,8 @@ impl PostgresProvisioner {
         attempt.finish(result)
     }
 
+    super::maintenance::server_schema::schema_api!(true);
+
     /// Apply maintenance using a durable, replay-safe operation receipt.
     pub async fn maintain_recorded(
         &self,
@@ -255,6 +257,43 @@ impl PostgresProvisioner {
         plan: &Plan<'_>,
         operation_id: Option<Uuid>,
     ) -> laravel::Result<Report> {
+        self.registry
+            .while_drained(
+                expected,
+                true,
+                operation_id,
+                self.maintain_admitted(expected, plan),
+            )
+            .await
+    }
+
+    /// Validate and preview all targets before invoking the application
+    /// confirmation policy. Only the supplied exact revisions can run.
+    pub async fn maintain_parallel(
+        &self,
+        request: super::maintenance::parallel::ServerRun<'_>,
+        confirm: impl FnOnce(&[Report]) -> bool,
+    ) -> laravel::Result<Vec<(TenantId, crate::durable::execution::Outcome<Report>)>> {
+        request
+            .execute(&self.registry, confirm, async |rev, plan| {
+                self.maintain_observed(rev, plan).await
+            })
+            .await
+    }
+
+    async fn maintain_admitted(
+        &self,
+        expected: &RegistryRevision,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<Report> {
+        self.maintain_observed(expected, plan).await?
+    }
+
+    async fn maintain_observed(
+        &self,
+        expected: &RegistryRevision,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<laravel::Result<Report>> {
         let target = self
             .targets
             .get(expected.tenant_id())
@@ -264,14 +303,14 @@ impl PostgresProvisioner {
         let connection = manager.connect(ConnectionConfig::postgres(
             self.admin.clone().database(&target.name),
         ))?;
-        let result = self
-            .registry
-            .while_drained(expected, true, operation_id, async {
-                Self::verify_marker(&control, target).await?;
-                plan.execute(&self.registry, expected.tenant_id(), &connection)
-                    .await
+        let result = async {
+            Self::verify_marker(&control, target).await?;
+            super::maintenance::observed_transaction(&self.registry, &connection, async |tx| {
+                plan.server_report(tx, expected.tenant_id()).await
             })
-            .await;
+            .await
+        }
+        .await;
         control.close().await;
         connection.close().await;
         result
