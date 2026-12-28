@@ -6,6 +6,9 @@
 
 use std::{future::Future, sync::Arc};
 
+pub mod console;
+pub mod execution;
+
 use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
     persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},

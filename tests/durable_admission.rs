@@ -840,5 +840,8 @@ async fn streaming_holds_a_lease_and_stops_delivery_after_registry_rotation() ->
 
 #[path = "durable_admission/phase4.rs"]
 mod phase4;
+
+#[path = "durable_admission/phase5b.rs"]
+mod phase5b;
 #[path = "durable_admission/queue.rs"]
 mod queue;
