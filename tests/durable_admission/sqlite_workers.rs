@@ -245,7 +245,10 @@ async fn checkpoint_error_never_retries_completed_listener() -> laravel::Result<
     })
     .await?;
     drain_queue(&app).await;
-    assert_eq!(*calls.started.lock().unwrap(), [a.clone()]);
+    assert_eq!(
+        calls.started.lock().unwrap().as_slice(),
+        std::slice::from_ref(a)
+    );
     assert_eq!(calls.failed.load(Ordering::SeqCst), 1);
     assert_eq!(calls.attempts.load(Ordering::SeqCst), 0);
     assert!(calls.activated.lock().unwrap().is_empty());
@@ -300,7 +303,10 @@ async fn guarded_sqlite_worker_timeout_quarantines_and_recycles() -> laravel::Re
         })
         .await?;
     drain_queue(&second).await;
-    assert_eq!(*calls.activated.lock().unwrap(), [b.clone()]);
+    assert_eq!(
+        calls.activated.lock().unwrap().as_slice(),
+        std::slice::from_ref(b)
+    );
     assert_eq!(calls.attempts.load(Ordering::SeqCst), 2);
     assert!(fixture.first.drain(b).await.is_drained());
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
