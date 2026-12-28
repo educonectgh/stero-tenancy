@@ -1,12 +1,22 @@
 # Phase 5C review evidence
 
+## Proposed owner sign-off
+
+Approve Phase 5C for the tested Linux and SQLite lab on Laravel Rust 0.7.0 and Rust 1.100.1. The acceptance scope covers ID-14, ID-15, RES-06, RES-07, RES-13 to RES-17, RES-19, RES-20, FEAT-01 to FEAT-10 and FEAT-12 within the limits below.
+
+- Accept the registered HTTPS origin and application-supplied safe path contract for signed URLs and local allowlisted storage assets. Vite support covers public fingerprinted production entries. Arbitrary storage origins, shared-host path-mode signing and additional Vite modes remain open.
+- Accept loopback Resend and Reverb transport tests and signed HTTP channel authorization for lab review. Live provider acceptance and WebSocket delivery remain open. An uncertain send requires reconciliation before resending.
+- Accept versioned tenant pivots, durable queued claims and tombstones as the sync contract. Application listeners own additional fields and business-record deletion. The impersonation guard requires authenticated actor verification, durable tenant admission and application policy on each request.
+
+Use the [exact-commit local evidence](PROJECT_STATUS.md#phase-5-sign-off-review) for this decision while GitHub Actions are skipped. This proposal awaits owner approval. Behavior outside the proposed scope remains open for full Phase 5 parity.
+
 [PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) merged into main at `6eb63ab` after [PR #40](https://github.com/educonectgh/rust-tenancy-lab/pull/40). The `ops_13_combined_expiry` test exercises native preview, purge and surviving token redemption. The suite uses synthetic SQLite, Laravel HTTP requests, disk objects and local transport fixtures. See the [current local evidence](PROJECT_STATUS.md#phase-5-sign-off-review).
 
 [Seven hosted checks](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52252469683) passed at `64819de`. [Package CI](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52252469581) also passed on that revision. The [expanded workflow](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52255196285) was blocked before its build started by GitHub account billing.
 
 ## Review boundaries
 
-Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow](../.github/workflows/phase5c.yml) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06. No owner sign-off is implied.
+Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow](../.github/workflows/phase5c.yml) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06.
 
 | Row | Suite and filter | Covered boundary |
 |---|---|---|

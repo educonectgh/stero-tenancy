@@ -36,7 +36,7 @@ The follow-up at `c7e078961188a8fa187eb7e299b173bb7129be37` adds PostgreSQL comm
 
 The environment used Linux, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, MySQL 9.7.4.1, MariaDB 12.3.4 and a disposable Redis 7 Alpine instance. The server and Redis checks use synthetic loopback fixtures. GitHub Actions were skipped.
 
-Owner decisions for sign-off:
+The proposed [Phase 5B sign-off](PHASE_5B.md#proposed-owner-sign-off) and [Phase 5C sign-off](PHASE_5C.md#proposed-owner-sign-off) are ready for owner review. The outstanding decisions are below.
 
 - **OPS-07/08.** Accept authorized guarded groups and checkpointed steps as the batch and chain equivalent, or require native integration. Decide whether to defer optional durable workflow scheduling.
 - **DB-29.** Accept replay from reviewed migrations and the verified catalog for the supported dedicated database strategies. Broader schema objects and shared server layouts require additional evidence.
