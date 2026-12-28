@@ -5,6 +5,7 @@ This directory is the technical source of truth for the evolving package design.
 ## Reading order
 
 - [Project status and incremental roadmap](PROJECT_STATUS.md) — current phase, observed progress and the next feature.
+- [Phase 6 lab support matrix](PHASE_6.md) — verified configurations and pending sign-off.
 - [Source responsibilities](../src/README.md) — initial design boundaries and first milestones.
 - [Application integration guide](APPLICATION_INTEGRATIONS.md) — shared auth, billing, custom domains, HTTPS and failure recovery.
 - [Research](research/README.md) — pinned framework and Stancl sources, parity inventory and limitations.

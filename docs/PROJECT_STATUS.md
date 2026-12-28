@@ -38,6 +38,8 @@ The environment used Linux, Rust 1.100.1, Laravel Rust 0.7.0, PostgreSQL 18.7, M
 
 ## Phase 6 regression baseline
 
+The owner approved the [Phase 6 lab scope](PHASE_6.md#owner-approval) on 2026-12-28 using the passing local regression matrix at `c8536ee`. The earlier baseline below is retained for comparison.
+
 The local baseline passed on Linux with Rust 1.100.1 and Laravel Rust 0.7.0, using review commit `5c4fc5bda5d1c0346b964ace9abbb43d957cd27a` plus the [recovery fixture](../tests/recovery.rs) change (blob `05f54a4aaf56c5ee5866228760050a462ab29f62`). The run used locked dependencies and disposable stores.
 
 | Scope | Result |
@@ -93,7 +95,7 @@ FEAT-20 documents the application's responsibilities for shared auth, billing, c
 - **Queue composition and scheduling (OPS-07–08).** Guarded batches and registered checkpointed steps are the accepted lab equivalent. Native batch and chain integration remains outside the verified scope. Durable scheduling and workflow resume are deferred optional work. [Queue boundaries](PHASE_5B.md#owner-sign-off)
 - **Assets, URLs and live delivery (RES-07/13/14/16/17/20).** Arbitrary storage origins, shared-host path signing, additional Vite modes, live provider acceptance and WebSocket delivery still need evidence. Ambiguous sends require reconciliation before retry. [Integration boundaries](PHASE_5C.md#owner-sign-off)
 - **Synchronization (FEAT-05–07).** Evidence covers versioned pivots and tombstones. Application business-record cleanup and custom fields remain listener responsibilities and need integration evidence if included in a parity claim. [Sync boundaries](PHASE_5C.md#recovery-and-security)
-- **Phase 6.** The interactive tenant shell (OPS-12) and FEAT-13–20 await review. SQL Server (DB-11) remains the open mandatory implementation row and blocks full v4 parity. DB-23 hybrid tenancy is optional. The Phase 6 gate also requires cross-phase isolation and recovery regression evidence, a support matrix, benchmarks, and independent review. Production migration, release and publication still require separate owner approval. [Acceptance catalog and phase gates](../SPEC.md#6-incremental-delivery-and-phase-gates)
+- **Phase 6.** The owner approved OPS-12 and FEAT-13–20 for the tested lab. SQL Server (DB-11) remains the open mandatory implementation row and blocks full v4 parity. The broader gate still requires independent isolation review, benchmarks, a combined pilot, and a restore and rollback drill. Production migration, release and publication require separate owner approval. [Lab approval](PHASE_6.md#owner-approval) · [Acceptance catalog and phase gates](../SPEC.md#6-incremental-delivery-and-phase-gates)
 
 ## Completed or observed
 
