@@ -1,6 +1,6 @@
 # Phase 5B review evidence
 
-[PR #38](https://github.com/educonectgh/rust-tenancy-lab/pull/38) was merged by the owner. This follow-up starts from `151eab4` and retains the review fixes in `d11a31a`. No lifecycle tables or package dependencies were added. The target is Laravel Rust 0.7.0, Linux and Rust 1.100.1 with the committed lockfile. The owner’s agent retains review and acceptance.
+[PR #38](https://github.com/educonectgh/rust-tenancy-lab/pull/38) was merged by the owner. [PR #40](https://github.com/educonectgh/rust-tenancy-lab/pull/40) followed at `a9ec967` and [PR #39](https://github.com/educonectgh/rust-tenancy-lab/pull/39) at `6eb63ab`. The target is Laravel Rust 0.7.0 on Linux with Rust 1.100.1 and locked dependencies. See the [current local evidence](PROJECT_STATUS.md#phase-5-sign-off-review).
 
 The [initial SQLite run](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908230) passed six named checks at `f487f21`. [Phase 4](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52251908216) passed after a rerun of RES-01. Local high-contention SQLite tests also encountered locked writers. Commit `ffbe3ba` queues transactions at one connection per registry handle. Independent handles still contend through SQLite. The [later hosted build](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52254804051) could not start because of the account billing gate.
 
@@ -14,11 +14,11 @@ Use `cargo test --locked --test durable_admission <filter>` except where the tab
 | OPS-10 | `ops_10_` | Native active list, denied policy and bad filter. Pending output is exercised in OPS-13. Text selectors are the CLI input format. |
 | OPS-11 | `ops_11_` | Registered noninteractive application operation with positional and option validation in policy, scoped exit codes and continuation. The operator returns scoped stdout and stderr. |
 | OPS-14 | `ops_14_` in both suites | Central and tenant selection, explicit all, exact migration targeting, opt-in ready files and central manifest. |
-| DB-28 | `db_28_` | SQLite preview, confirmation, bounded waves, failed migration, retry of one target, fresh and rollback. Server cases live in the PostgreSQL and MySQL package jobs. The caller must inspect outcomes, reconcile ambiguous commits and select retries explicitly. |
+| DB-28 | `db_28_` | SQLite preview, confirmation, bounded waves, failed migration, retry of one target, fresh and rollback. The PostgreSQL provisioning test interrupts maintenance after a physical commit, checks the pending receipt and denied retry, and exercises recovery after offline review. The MySQL suite covers bounded fleet operations and engine-specific interruption behavior. |
 | DB-29 | `db_29_` | SQLite replay, empty destination, rollback, lagging history refusal and reversible checkpoint. The PostgreSQL and MySQL provisioning tests separately exercise server replay, refusal and compaction. |
 | DB-30 | `db_30_` in phase5a | Central refresh preserves files unless separately approved exact retired revisions are supplied. Inspect unresolved purges before retry. The 5A retention suite separately exercises failed cleanup. |
-| OPS-13 | `ops_13_` in phase5a | Maintenance, one link, pending listing and refill. The PostgreSQL shared-schema suite exercises the policy command. The expiry service requires PR #39 which includes the combined console test. |
-| OPS-07 | `ops_07_` | Native SQLite workers, mixed tenant and central batches, denied composition, revision-scoped deduplication, retries and settled failed hooks. The same check also selects `id_only_queue_workflows_admit_every_job_and_callback` and `concurrent_workers_commit_rollback_retry_and_recycle`. |
+| OPS-13 | `ops_13_` in phase5a | Maintenance, one link, pending listing and refill. The PostgreSQL shared-schema suite exercises the policy command. The combined expiry regression exercises preview, purge and surviving token redemption. |
+| OPS-07 | `ops_07_` | Mixed tenant and central batches stay out of the broker until commit, and rollback leaves it empty. A native SQLite worker proves revision-scoped deduplication, scoped retries and settled failure hooks. The same check also selects `id_only_queue_workflows_admit_every_job_and_callback` and `concurrent_workers_commit_rollback_retry_and_recycle`. |
 | OPS-08 (optional) | `ops_08_` | In-process workflow with bounded selection, one active step, retry, duplicate completion suppression and revision rejection. No persistent workflow resume after process exit. |
 
 ## Operator review
@@ -33,4 +33,4 @@ Use a dedicated offline application for maintenance. Configure the SQLite pool w
 
 Configure PostgreSQL policy administration with a dedicated administrator connection and a validated shared schema. The central command previews the statement count and confirmation runs the manifest transactionally. Inspect the full manifest in trusted application configuration. Do not expose the admin connection to runtime tenants.
 
-After PR #39 is available, wire `with_expiry_service(|registry, preview| async move { registry.expired_impersonation(preview).await })`. Preview and confirmation evaluate the current expiry cutoff separately. The command cannot choose a future cutoff.
+Wire `with_expiry_service(|registry, preview| async move { registry.expired_impersonation(preview).await })` for impersonation cleanup. Preview and confirmation evaluate the current expiry cutoff separately. The command cannot choose a future cutoff.
