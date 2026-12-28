@@ -1,7 +1,10 @@
 //! Offline maintenance using transactionally applied native schema and data steps.
 
 use super::*;
-use crate::persistent_registry::{DatabaseOperation, Recorded};
+use crate::persistent_registry::{
+    DatabaseOperation, DatabaseOutcome, Recorded, lock_offline_receipt, reserve_offline_receipt,
+    settle_offline_receipt,
+};
 use laravel::str::Uuid;
 use std::pin::Pin;
 
@@ -135,6 +138,83 @@ struct History {
 }
 
 const LEDGER: &str = "tenancy_lab_maintenance";
+
+pub mod parallel;
+mod snapshot;
+
+// The caller holds the exclusive worker lock from preflight through settlement.
+async fn recorded_fleet<T>(
+    registry: &SqliteRegistry,
+    revisions: &[&RegistryRevision],
+    operation: DatabaseOperation,
+    work: impl AsyncFnOnce(&mut Transaction<'_>, &[Uuid]) -> laravel::Result<T>,
+) -> laravel::Result<T> {
+    registry.install_database_events().await?;
+    let receipts = registry
+        .transact(async |tx| {
+            let mut receipts = Vec::with_capacity(revisions.len());
+            for revision in revisions {
+                registry.check_drained(tx, revision, true, None).await?;
+                receipts.push(reserve_offline_receipt(tx, revision, operation).await?);
+            }
+            Ok(receipts)
+        })
+        .await?;
+    registry
+        .transact(async |tx| {
+            // Acquire SQLite's writer lock before checking the current selection.
+            // Registry lifecycle changes must wait until native work has settled.
+            lock_offline_receipt(tx, *receipts.first().ok_or(ScopeError::Conflict)?).await?;
+            for (revision, receipt) in revisions.iter().zip(&receipts) {
+                registry
+                    .check_drained(tx, revision, true, Some(*receipt))
+                    .await?;
+            }
+            work(tx, &receipts).await
+        })
+        .await
+}
+
+async fn observed_sqlite<T>(
+    registry: &SqliteRegistry,
+    db: &Connection,
+    work: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
+) -> laravel::Result<laravel::Result<T>> {
+    let mut observer = None;
+    let result = db
+        .transaction(async |tx| {
+            observer = Some(tx.observe());
+            let result = work(tx).await?;
+            registry.verifier().require_central()?;
+            Ok(result)
+        })
+        .await;
+    db.close().await;
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(error)
+            if observer.is_none_or(|observer| {
+                observer.outcome() == Some(laravel::db::TransactionOutcome::RolledBack)
+            }) =>
+        {
+            Ok(Err(error))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn record_sqlite_result<T>(
+    tx: &mut Transaction<'_>,
+    receipt: Uuid,
+    result: &laravel::Result<laravel::Result<T>>,
+) -> laravel::Result<()> {
+    let outcome = match result {
+        Ok(Ok(_)) => Some(DatabaseOutcome::Succeeded),
+        Ok(Err(_)) => None,
+        Err(_) => Some(DatabaseOutcome::Unconfirmed),
+    };
+    settle_offline_receipt(tx, receipt, outcome).await
+}
 
 impl TenantDatabases {
     /// Use a fresh maintenance process with all durable workers stopped.
@@ -278,6 +358,31 @@ pub struct CentralReport {
 }
 
 impl SqliteRegistry {
+    pub(crate) async fn confirm_central_fresh(
+        &self,
+        migrations: &[Migration],
+        expected: &CentralReport,
+    ) -> laravel::Result<CentralReport> {
+        let attempt =
+            self.verifier()
+                .attempt(crate::audit::Action::DatabaseMaintenance, None, None);
+        let result = async {
+            let _guard = self.lock_stopped_workers()?;
+            self.transact(async |tx| {
+                let check = Plan::new(migrations, &[], Operation::Fresh, Mode::Preview)?;
+                if check.run_steps(tx, &[]).await?.changes != expected.changes {
+                    return Err(ScopeError::Conflict.into());
+                }
+                Plan::new(migrations, &[], Operation::Fresh, Mode::ConfirmDestructive)?
+                    .run_steps(tx, &[])
+                    .await
+            })
+            .await
+        }
+        .await;
+        attempt.finish(result)
+    }
+
     /// Maintain application-owned tables in the central SQLite store. Use a
     /// dedicated central grant and manifest. Reserve the registry and tenancy
     /// tables; central callbacks may only change application-owned objects.
@@ -358,16 +463,25 @@ impl<'a> Plan<'a> {
         connection: &Connection,
     ) -> laravel::Result<Report> {
         Box::pin(connection.transaction(async |tx| {
-            let owner = tenant.canonical_bytes();
-            let CentralReport { applied, changes } = self.run_steps(tx, &owner).await?;
+            let report = self.tenant_report(tx, tenant).await?;
             registry.verifier().require_central()?;
-            Ok(Report {
-                tenant: tenant.clone(),
-                applied,
-                changes,
-            })
+            Ok(report)
         }))
         .await
+    }
+
+    async fn tenant_report(
+        &self,
+        tx: &mut Transaction<'_>,
+        tenant: &TenantId,
+    ) -> laravel::Result<Report> {
+        let CentralReport { applied, changes } =
+            self.run_steps(tx, &tenant.canonical_bytes()).await?;
+        Ok(Report {
+            tenant: tenant.clone(),
+            applied,
+            changes,
+        })
     }
 
     async fn run_steps(
@@ -376,12 +490,16 @@ impl<'a> Plan<'a> {
         owner: &[u8],
     ) -> laravel::Result<CentralReport> {
         let exists = tx.schema().has_table(LEDGER).await?;
-        let history = if exists {
+        let mut history = if exists {
             tx.query("SELECT owner, kind, name, position FROM tenancy_lab_maintenance ORDER BY kind, position")
                 .select_as::<History>().await?
         } else {
             Vec::new()
         };
+        let compact = history.iter().any(|row| row.kind == 2);
+        if compact {
+            snapshot::expand(&mut history, owner, self.migrations)?;
+        }
         let changes = plan(
             owner,
             &history,
@@ -401,6 +519,9 @@ impl<'a> Plan<'a> {
                         table.unique(["kind", "position"]);
                     })
                     .await?;
+            }
+            if compact {
+                snapshot::restore_rows(tx, &history).await?;
             }
             apply(tx, owner, self.migrations, self.seeders, &changes).await?;
         }

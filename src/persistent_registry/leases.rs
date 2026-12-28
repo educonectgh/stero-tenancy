@@ -58,44 +58,74 @@ impl SqliteRegistry {
     {
         self.verify_store_revision(expected)?;
         self.transact(async |tx| {
-            let record = self
-                .read_record(tx, expected.tenant_id())
-                .await?
-                .ok_or(RegistryError::StaleRevision)?;
-            if record.is_active() != active || record.revision() != expected {
-                return Err(RegistryError::StaleRevision.into());
-            }
-            super::database_events::require_no_pending_database_event(
-                tx,
-                expected.tenant_id(),
-                operation_id,
-            )
-            .await?;
-            let outstanding = tx
-                .query("SELECT COUNT(*) FROM tenancy_registry_leases WHERE identity = ?")
-                .bind(expected.tenant_id().canonical_bytes())
-                .scalar::<i64>()
+            self.check_drained(tx, expected, active, operation_id)
                 .await?;
-            if outstanding != Some(0) {
-                return Err(RegistryError::DrainPending.into());
-            }
             operation.await
         })
         .await
+    }
+
+    pub(crate) async fn check_drained(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &RegistryRevision,
+        active: bool,
+        operation_id: Option<laravel::str::Uuid>,
+    ) -> laravel::Result<()> {
+        self.verify_store_revision(expected)?;
+        let record = self
+            .read_record(tx, expected.tenant_id())
+            .await?
+            .ok_or(RegistryError::StaleRevision)?;
+        if record.is_active() != active || record.revision() != expected {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        super::database_events::require_no_pending_database_event(
+            tx,
+            expected.tenant_id(),
+            operation_id,
+        )
+        .await?;
+        let outstanding = tx
+            .query("SELECT COUNT(*) FROM tenancy_registry_leases WHERE identity = ?")
+            .bind(expected.tenant_id().canonical_bytes())
+            .scalar::<i64>()
+            .await?;
+        if outstanding != Some(0) {
+            return Err(RegistryError::DrainPending.into());
+        }
+        Ok(())
     }
 
     pub(crate) async fn read_for_execution(
         &self,
         owner: &TenantSnapshot,
         lease: &Lease,
+        settled: bool,
     ) -> laravel::Result<RegistryRecord> {
         let expected = lease.revision();
         self.check_owner(owner, expected)?;
         self.tenant_transaction(owner, async |tx| {
-            self.read_record(tx, expected.tenant_id())
+            let record = self
+                .read_record(tx, expected.tenant_id())
                 .await?
                 .filter(|record| record.is_active() && record.revision() == expected)
-                .ok_or_else(|| RegistryError::StaleRevision.into())
+                .ok_or(RegistryError::StaleRevision)?;
+            if settled
+                && tx
+                    .query(
+                        "SELECT 1 FROM tenancy_registry_leases
+                WHERE identity=? AND parent=? AND kind=1 LIMIT 1",
+                    )
+                    .bind(expected.tenant_id().canonical_bytes())
+                    .bind(&lease.id)
+                    .scalar::<i64>()
+                    .await?
+                    .is_some()
+            {
+                return Err(RegistryError::DrainPending.into());
+            }
+            Ok(record)
         })
         .await
     }

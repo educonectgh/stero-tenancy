@@ -6,6 +6,9 @@
 
 use std::{future::Future, sync::Arc};
 
+pub mod console;
+pub mod execution;
+
 use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
     persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},
@@ -32,6 +35,18 @@ impl DurableAuthority {
         }
         execution.verify_current().await?;
         Ok(execution.lease.revision().clone())
+    }
+
+    pub(crate) async fn require_settled_execution(&self) -> laravel::Result<()> {
+        let execution = current_durable()?.ok_or(ScopeError::Missing)?;
+        if !Arc::ptr_eq(&execution.registry, &self.registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        execution
+            .registry
+            .read_for_execution(&execution.owner, &execution.lease, true)
+            .await?;
+        Ok(())
     }
 
     pub fn new(authority: Authority, registry: Arc<SqliteRegistry>) -> Result<Self, ScopeError> {
@@ -265,12 +280,14 @@ impl DurableExecution {
         if !self.registry_read || !std::ptr::eq(self.registry.as_ref(), registry) {
             return Err(ScopeError::Conflict.into());
         }
-        registry.read_for_execution(&self.owner, &self.lease).await
+        registry
+            .read_for_execution(&self.owner, &self.lease, false)
+            .await
     }
 
     pub(crate) async fn verify_current(&self) -> laravel::Result<()> {
         self.registry
-            .read_for_execution(&self.owner, &self.lease)
+            .read_for_execution(&self.owner, &self.lease, false)
             .await?;
         Ok(())
     }

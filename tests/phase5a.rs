@@ -168,6 +168,136 @@ macro_rules! central_test {
     }
 }
 
+central_test!(ops_13_native_maintenance_links_refill, f, {
+    use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
+            matches!(name, "list" | "refill") || id.is_some_and(|id| id.as_str() == "a")
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
+            panic!("administrative actions must not fall through")
+        }
+    }
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let service = FleetConsole::new(f.authority(), Arc::new(Admin)).with_pool(f.pool.clone());
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(service);
+        })
+        .with_commands(|commands, _| {
+            commands.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet down --tenant b")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet down --all")
+        .await
+        .assert_failed();
+    app.command("tenancy:fleet down --tenant a")
+        .await
+        .assert_successful()
+        .assert_output_contains("a down");
+    assert!(f.registry.in_maintenance(a.tenant_id()).await?);
+    assert!(!f.registry.in_maintenance(b.tenant_id()).await?);
+    app.command("tenancy:fleet up --tenant a")
+        .await
+        .assert_successful();
+    assert!(!f.registry.in_maintenance(a.tenant_id()).await?);
+    app.command("tenancy:fleet link --tenant a")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet refill --central")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet list --all --status pending")
+        .await
+        .assert_successful()
+        .assert_output_contains(" pending");
+});
+
+central_test!(db_30_preserve_and_confirm, f, {
+    use rust_tenancy_lab::database::maintenance::Migration;
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let dir = f.dir.path().join("db");
+    let steps = [Migration {
+        name: "central",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE settings(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE settings").statement().await?;
+                Ok(())
+            })
+        },
+    }];
+    let simple = f
+        .pool
+        .preview_central_fresh(&steps)
+        .await?
+        .confirm(true, false)
+        .await?;
+    assert!(simple.removed.is_empty());
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(vec![a.revision().clone()], |_| true)
+            .await
+            .is_err()
+    );
+    let retired = f.registry.retire(a.revision()).await?;
+    let targets = vec![retired.revision().clone()];
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(targets.clone(), |_| false)
+            .await
+            .is_err()
+    );
+    assert!(
+        f.pool
+            .preview_central_fresh(&steps)
+            .await?
+            .include_retired(targets.clone(), |_| true)
+            .await?
+            .confirm(true, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    let result = f
+        .pool
+        .preview_central_fresh(&steps)
+        .await?
+        .include_retired(targets, |_| true)
+        .await?
+        .confirm(true, true)
+        .await?;
+    assert_eq!(result.removed, [a.tenant_id().clone()]);
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    assert_eq!(
+        f.pool.resolve("b").await?.unwrap().tenant_id(),
+        b.tenant_id()
+    );
+});
+
 central_test!(ten_11_failed_seed_isolated_then_retried, f, {
     f.template.fail_seed.store(true, Ordering::SeqCst);
     assert!(f.pool.prepare().await.is_err());

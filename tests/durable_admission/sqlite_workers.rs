@@ -86,6 +86,19 @@ async fn worker(
         }
     })?;
     let timeouts = calls.clone();
+    queue.register("reject.v1", JobScope::Tenant, |_| async {
+        Err(io::Error::other("synthetic failure").into())
+    })?;
+    let exhausted = calls.clone();
+    queue.on_exhausted("reject.v1", move |input| {
+        let calls = exhausted.clone();
+        async move {
+            let id = current_tenant()?;
+            assert_eq!(input.ids, std::slice::from_ref(&id));
+            calls.activated.lock().unwrap().push(id);
+            Ok(())
+        }
+    })?;
     queue.register("timeout", JobScope::Tenant, move |_| {
         let timeouts = timeouts.clone();
         async move {
@@ -101,6 +114,15 @@ async fn worker(
             Ok(())
         }
     })?;
+    sqlite_worker_app(node, path, file, queue).await
+}
+
+async fn sqlite_worker_app(
+    node: &Node,
+    path: &Path,
+    file: &Path,
+    queue: IdQueue,
+) -> laravel::Result<(Application, Arc<IdQueue>)> {
     let queue = Arc::new(queue);
     let driver = run_central(node.issuer.grant_central()?, async {
         queue.install().await?;
@@ -125,6 +147,106 @@ async fn worker(
         })
         .create();
     Ok((app, queue))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ops_07_final_callback_only_after_retry() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let calls = Arc::new(Calls::default());
+    let db = fixture.directory.path().join("failed.sqlite");
+    let file = fixture.directory.path().join("broker.sqlite");
+    std::fs::File::create_new(&file)?;
+    let (app, queue) = worker(&fixture.first, &db, &file, calls.clone()).await?;
+    initialize_queue(&app).await?;
+    let ttl = Duration::from_secs(300);
+    app.scope(async || -> laravel::Result<()> {
+        for id in &fixture.ids {
+            run_durable_tenant(fixture.first.grant(id).await, async {
+                assert!(queue.dispatch_tenant("report", &[], ttl).await.is_err());
+                queue
+                    .dispatch_tenant("reject.v1", std::slice::from_ref(id), ttl)
+                    .await?;
+                Ok(())
+            })
+            .await?;
+        }
+        run_central(
+            fixture.first.issuer.grant_central()?,
+            queue.dispatch_central("report", &[], ttl),
+        )
+        .await??;
+        Ok(())
+    })
+    .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(calls.central.load(Ordering::SeqCst), 1);
+    let seen = calls.activated.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(fixture.ids.iter().all(|id| seen.contains(id)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ops_07_unsettled_operation_blocks_exhausted_callback() -> laravel::Result<()> {
+    let fixture = Fixture::new().await;
+    let node = &fixture.first;
+    let tenant = &fixture.ids[0];
+    let conn = fixture_connection(&fixture.mappings[0].2)?;
+    conn.query(
+        "CREATE TRIGGER reject_fixture_update BEFORE UPDATE ON records
+        BEGIN SELECT RAISE(ABORT, 'fixture update rejected'); END",
+    )
+    .statement()
+    .await?;
+    conn.close().await;
+    let databases = node.catalog(&fixture.mappings).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let callbacks = Arc::new(AtomicUsize::new(0));
+    let mut queue = service(node, QueueKeys::new("active".into(), queue_key(3))?)?;
+    queue.register("write.v1", JobScope::Tenant, {
+        let attempts = attempts.clone();
+        move |_| {
+            let databases = databases.clone();
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    return Err(io::Error::other("settled first failure").into());
+                }
+                databases
+                    .current()?
+                    .update_text("records", 1, "marker", "changed")
+                    .await?;
+                Ok(())
+            }
+        }
+    })?;
+    queue.on_exhausted("write.v1", {
+        let callbacks = callbacks.clone();
+        move |_| {
+            callbacks.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        }
+    })?;
+    let dir = fixture.directory.path();
+    let broker = dir.join("broker.sqlite");
+    std::fs::File::create_new(&broker)?;
+    let (app, queue) = sqlite_worker_app(node, &dir.join("failed.sqlite"), &broker, queue).await?;
+    initialize_queue(&app).await?;
+    app.scope(async || {
+        run_durable_tenant(
+            node.grant(tenant).await,
+            queue.dispatch_tenant("write.v1", &[], Duration::from_secs(30)),
+        )
+        .await
+    })
+    .await?;
+    drain_queue(&app).await;
+    drain_queue(&app).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(callbacks.load(Ordering::SeqCst), 0);
+    assert_eq!(node.drain(tenant).await.operations, 1);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
