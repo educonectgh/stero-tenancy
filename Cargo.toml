@@ -8,11 +8,13 @@ publish = false
 [features]
 default = ["sqlite"]
 native-schema = ["laravel/database"]
-sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file", "dep:serde"]
+sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file", "dep:serde", "dep:rustix"]
+redis = ["sqlite", "laravel/redis"]
 postgres = ["sqlite", "laravel/database-postgres"]
 mysql = ["sqlite", "laravel/database-mysql"]
 
 [dependencies]
+rustix = { version = "=1.1.6", features = ["fs"], optional = true }
 getrandom = "=0.4.4"
 laravel = { package = "laravel-rust", version = "=0.7.0", default-features = false }
 same-file = { version = "1.0.6", optional = true }

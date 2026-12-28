@@ -1,5 +1,7 @@
 # Project status
 
+**Phase 4 signed off on 28 December 2026 for the Linux resource and worker lab.** The [owner decision and exact-commit CI evidence](PHASE_4.md#owner-sign-off) cover all 20 rows on Laravel Rust 0.7.0.
+
 **Phase 3b signed off on 27 December 2026 for the shared PostgreSQL 18.7 lab.** The [owner decision and CI evidence](PHASE_3B.md#owner-sign-off) cover DB-14 through DB-20 on Laravel Rust 0.7.0.
 
 **Phase 3a signed off on 27 December 2026 for the structural database lab.** The [owner decision and exact-commit CI](PHASE_3A.md#owner-sign-off) cover all 20 requirements for SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. The implementation merged in PR #34, and [Package CI passed on main](https://github.com/educonectgh/rust-tenancy-lab/actions/runs/52161730493).
@@ -181,6 +183,6 @@ The worker timeout fixture records requeue and lease state before the next job. 
 
 The [worker boundary proof](../tests/durable_admission/worker_boundary.rs) uses Laravel's public custom driver interface to reject an ordinary model-bearing job at reservation. The unguarded control restores its model on execution and terminal failure. With the guard, Laravel records a failed job with zero restoration calls, and the same worker retries and completes a valid ID-only job. The proof covers standalone jobs on a synthetic transport. Production enforcement and embedded workflow callbacks remain open.
 
-The [standalone queue API](../src/queue.rs) now captures the active durable tenant revision, requires issuer-matched central authorization, and binds authenticated envelopes to a registry and queue. The public driver guard checks reservations before native restoration. A shared registry claim rejects duplicate dispatches and allows only a guarded retry of a settled handler error. The integration test covers tenant and central dispatch, raw injection, tampering, retries, replay after restart, and old-key overlap, cutoff, and revocation. It uses synthetic keys and a test transport. Real backend integration and multi-worker deployment evidence remain open. [Setup and operational limits](../src/README.md#standalone-id-only-queue)
+The [standalone queue API](../src/queue.rs) now captures the active durable tenant revision, requires issuer-matched central authorization, and binds authenticated envelopes to a registry and queue. The public driver guard checks reservations before native restoration. A shared registry claim rejects duplicate dispatches and allows only a guarded retry of a settled handler error. The integration test covers tenant and central dispatch, raw injection, tampering, retries, replay after restart, and old-key overlap, cutoff, and revocation. It uses synthetic keys and a test transport. The [SQLite worker test](../tests/durable_admission/sqlite_workers.rs) now covers two Laravel workers sharing a real transport, listener checkpoints and retirement. [Setup and operational limits](../src/README.md#standalone-id-only-queue)
 
 Run `cargo test --locked --test durable_admission queue::`.

@@ -7,6 +7,7 @@ use super::{Envelope, EnvelopeJob, IdQueue, MAX_SEALED_BYTES, now, random_id, re
 
 /// A public Laravel driver adapter for a dedicated ID-only queue. The wrapped
 /// driver must preserve payloads, native job IDs and reservation attempt counts.
+#[derive(Clone)]
 pub struct GuardedDriver<D> {
     pub(super) service: Arc<IdQueue>,
     pub(super) driver: D,
@@ -170,14 +171,15 @@ impl<R: ReservedJob> ReservedJob for GuardedReservation<R> {
     }
 
     async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
-        // Keep an unsettled dispatch closed. Laravel can requeue the transport
-        // message, but it will be rejected before any handler on redelivery.
-        if let Some(claim) = &self.claim {
+        let released = self.inner.release(delay).await?;
+        if matches!(released, Reservation::Held)
+            && let Some(claim) = &self.claim
+        {
             self.service
                 .allow_retry(&claim.dispatch, claim.id, self.attempts(), &claim.receipt)
                 .await?;
         }
-        self.inner.release(delay).await
+        Ok(released)
     }
 
     async fn fail(&self, error: &laravel::Error) -> laravel::Result<Failed> {

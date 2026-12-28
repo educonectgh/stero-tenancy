@@ -2,6 +2,8 @@
 
 mod driver;
 mod replay;
+mod sqlite;
+pub use sqlite::SqliteTransport;
 
 use std::{
     collections::HashMap,
@@ -107,6 +109,7 @@ pub enum JobScope {
 }
 
 /// Values available only after this delivery passes admission.
+#[derive(Clone)]
 pub struct JobInput {
     pub dispatch_id: String,
     pub ids: Vec<TenantId>,
@@ -118,7 +121,12 @@ type Handler = Arc<
 
 struct Operation {
     scope: JobScope,
-    run: Handler,
+    steps: Vec<Handler>,
+}
+
+enum ListenerError {
+    Handler,
+    Registry(laravel::Error),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -147,7 +155,13 @@ struct Envelope {
     expires: i64,
     target: Target,
     operation: String,
+    #[serde(default = "single_step")]
+    steps: usize,
     ids: Vec<Vec<u8>>,
+}
+
+fn single_step() -> usize {
+    1
 }
 
 /// Trusted queue configuration. Bind the same service to the Laravel container
@@ -160,6 +174,7 @@ pub struct IdQueue {
     connection: String,
     queue: String,
     operations: HashMap<String, Operation>,
+    bootstrap: Option<crate::lifecycle::Pipeline>,
 }
 
 impl IdQueue {
@@ -178,6 +193,7 @@ impl IdQueue {
             connection,
             queue,
             operations: HashMap::new(),
+            bootstrap: None,
         })
     }
 
@@ -198,9 +214,66 @@ impl IdQueue {
             name.to_owned(),
             Operation {
                 scope,
-                run: Arc::new(move |input| Box::pin(handler(input))),
+                steps: vec![Arc::new(move |input| Box::pin(handler(input)))],
             },
         );
+        Ok(())
+    }
+
+    /// Apply the same ordered bootstrap and reverse cleanup as HTTP on every
+    /// tenant attempt. Central jobs never run tenant bootstrappers.
+    pub fn bootstrap(&mut self, pipeline: crate::lifecycle::Pipeline) -> laravel::Result<()> {
+        if self.bootstrap.is_some() || !pipeline.belongs_to(self.authority.registry().verifier()) {
+            return Err(rejected());
+        }
+        self.bootstrap = Some(pipeline);
+        Ok(())
+    }
+
+    /// Append an ordered listener. Use a versioned operation name and change
+    /// it when changing the plan. Make effects idempotent by dispatch + step.
+    pub fn then<F, Fut>(&mut self, name: &str, handler: F) -> laravel::Result<()>
+    where
+        F: Fn(JobInput) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        let operation = self.operations.get_mut(name).ok_or_else(rejected)?;
+        if operation.scope != JobScope::Tenant || operation.steps.len() >= 32 {
+            return Err(rejected());
+        }
+        operation
+            .steps
+            .push(Arc::new(move |input| Box::pin(handler(input))));
+        Ok(())
+    }
+
+    async fn listeners(&self, operation: &Operation, input: JobInput) -> Result<(), ListenerError> {
+        if operation.steps.len() == 1 {
+            return (operation.steps[0])(input)
+                .await
+                .map_err(|_| ListenerError::Handler);
+        }
+        for (index, step) in operation.steps.iter().enumerate() {
+            // Registration caps the plan at 32 steps.
+            let index = index as i64;
+            self.authority
+                .dispatch_revision()
+                .await
+                .map_err(ListenerError::Registry)?;
+            if self
+                .completed(&input.dispatch_id, index, false)
+                .await
+                .map_err(ListenerError::Registry)?
+            {
+                continue;
+            }
+            step(input.clone())
+                .await
+                .map_err(|_| ListenerError::Handler)?;
+            self.completed(&input.dispatch_id, index, true)
+                .await
+                .map_err(ListenerError::Registry)?;
+        }
         Ok(())
     }
 
@@ -247,7 +320,7 @@ impl IdQueue {
         ids: &[TenantId],
         lifetime: Duration,
     ) -> laravel::Result<JobId> {
-        self.operation(operation, target.scope())?;
+        let steps = self.operation(operation, target.scope())?.steps.len();
         let expires = now()?
             .checked_add(lifetime.as_secs().try_into()?)
             .ok_or_else(rejected)?;
@@ -264,6 +337,7 @@ impl IdQueue {
             expires,
             target,
             operation: operation.to_owned(),
+            steps,
             ids: ids.iter().map(TenantId::canonical_bytes).collect(),
         };
         let sealed = self.keys.keys[&envelope.key].0.encrypt(&envelope)?;
@@ -298,7 +372,14 @@ impl IdQueue {
         {
             return Err(rejected());
         }
-        self.operation(&envelope.operation, envelope.target.scope())?;
+        if self
+            .operation(&envelope.operation, envelope.target.scope())?
+            .steps
+            .len()
+            != envelope.steps
+        {
+            return Err(rejected());
+        }
         Ok(envelope)
     }
 
@@ -324,7 +405,7 @@ impl IdQueue {
         let outcome = match envelope.target {
             Target::Central => {
                 run_central(self.authority.grant_central()?, async {
-                    (operation.run)(input).await
+                    self.listeners(operation, input).await
                 })
                 .await?
             }
@@ -340,15 +421,26 @@ impl IdQueue {
                 .await??;
                 // Preserve the distinction between a handler error and an
                 // admission/lease failure. Only the former is retryable.
-                run_durable_tenant(grant, async { Ok((operation.run)(input).await) }).await?
+                run_durable_tenant(grant, async {
+                    let work = self.listeners(operation, input);
+                    match &self.bootstrap {
+                        Some(pipeline) => pipeline.run_current(work).await,
+                        None => Ok(work.await),
+                    }
+                })
+                .await?
             }
         };
-        if outcome.is_err() {
-            self.mark_retryable(&envelope.dispatch, native, attempt, &job.receipt)
-                .await?;
+        match outcome {
+            Ok(()) => Ok(Ok(())),
+            Err(ListenerError::Registry(error)) => Err(error),
+            Err(ListenerError::Handler) => {
+                self.mark_retryable(&envelope.dispatch, native, attempt, &job.receipt)
+                    .await?;
+                // Application errors may contain secrets. Never persist them.
+                Ok(Err(io::Error::other("ID-only queue handler failed").into()))
+            }
         }
-        // Application errors may contain secrets. Do not persist them on the queue.
-        Ok(outcome.map_err(|_| io::Error::other("ID-only queue handler failed").into()))
     }
 }
 

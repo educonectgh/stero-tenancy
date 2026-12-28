@@ -28,6 +28,15 @@ use tokio::sync::oneshot;
 
 type Mapping = Vec<(TenantId, String, PathBuf)>;
 
+fn fixture_connection(path: &Path) -> laravel::Result<db::Connection> {
+    let manager = DatabaseManager::new(&Database::default(), ".");
+    manager.add_connection(
+        "fixture",
+        ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+    );
+    manager.connection("fixture")
+}
+
 struct Node {
     issuer: Authority,
     registry: Arc<SqliteRegistry>,
@@ -829,5 +838,7 @@ async fn streaming_holds_a_lease_and_stops_delivery_after_registry_rotation() ->
     Ok(())
 }
 
+#[path = "durable_admission/phase4.rs"]
+mod phase4;
 #[path = "durable_admission/queue.rs"]
 mod queue;

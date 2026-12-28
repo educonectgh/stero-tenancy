@@ -1,7 +1,15 @@
+use std::time::Duration;
+
 use laravel::{db::Transaction, queue::JobId};
 
 use super::{Envelope, IdQueue, now, rejected};
 use crate::run_central;
+
+enum ClaimState {
+    Claimed,
+    Rejected,
+    AwaitingRelease,
+}
 
 impl IdQueue {
     /// Install the replay table in the central registry under explicit authority.
@@ -16,8 +24,43 @@ impl IdQueue {
                 expires INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('reserved', 'running', 'retryable', 'released'))
             )").statement().await?;
+            tx.query("CREATE TABLE IF NOT EXISTS tenancy_queue_steps (
+                dispatch TEXT NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(dispatch,step)
+            )").statement().await?;
             Ok(())
         }).await
+    }
+
+    pub(super) async fn completed(
+        &self,
+        dispatch: &str,
+        index: i64,
+        record: bool,
+    ) -> laravel::Result<bool> {
+        let registry = self.authority.registry();
+        let owner = registry
+            .verifier()
+            .snapshot_tenant(&crate::current_tenant()?)?;
+        owner.require_current()?;
+        registry
+            .tenant_transaction(&owner, async |tx| {
+                if record {
+                    tx.query("INSERT INTO tenancy_queue_steps(dispatch,step) VALUES(?,?)")
+                        .bind(dispatch)
+                        .bind(index)
+                        .statement()
+                        .await?;
+                    return Ok(true);
+                }
+                Ok(tx
+                    .query("SELECT step FROM tenancy_queue_steps WHERE dispatch=? AND step=?")
+                    .bind(dispatch)
+                    .bind(index)
+                    .scalar::<i64>()
+                    .await?
+                    .is_some())
+            })
+            .await
     }
 
     async fn replay_transaction<T>(
@@ -39,23 +82,59 @@ impl IdQueue {
         receipt: &str,
     ) -> laravel::Result<bool> {
         let native = native.to_string();
+        // A zero-delay redelivery may arrive after the transport acknowledges
+        // release but before the prior worker records it in the registry.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match self
+                .claim_delivery(envelope, &native, attempt, receipt)
+                .await?
+            {
+                ClaimState::Claimed => return Ok(true),
+                ClaimState::Rejected => return Ok(false),
+                ClaimState::AwaitingRelease if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                ClaimState::AwaitingRelease => return Ok(false),
+            }
+        }
+    }
+
+    async fn claim_delivery(
+        &self,
+        envelope: &Envelope,
+        native: &str,
+        attempt: u32,
+        receipt: &str,
+    ) -> laravel::Result<ClaimState> {
         self.replay_transaction(async |tx| {
-            let time = now()?;
-            if envelope.expires <= time {
-                return Ok(false);
+            if envelope.expires <= now()? {
+                return Ok(ClaimState::Rejected);
             }
             let result = if attempt == 1 {
                 tx.query("INSERT INTO tenancy_queue_dispatches (dispatch, native_job, attempt, receipt, expires, state)
                     VALUES (?, ?, 1, ?, ?, 'reserved') ON CONFLICT(dispatch) DO NOTHING")
-                    .bind(&envelope.dispatch).bind(&native).bind(receipt).bind(envelope.expires)
+                    .bind(&envelope.dispatch).bind(native).bind(receipt).bind(envelope.expires)
                     .statement().await?
             } else {
                 tx.query("UPDATE tenancy_queue_dispatches SET attempt = ?, receipt = ?, state = 'reserved'
                     WHERE dispatch = ? AND native_job = ? AND attempt = ? AND expires = ? AND state = 'released'")
-                    .bind(i64::from(attempt)).bind(receipt).bind(&envelope.dispatch).bind(&native)
+                    .bind(i64::from(attempt)).bind(receipt).bind(&envelope.dispatch).bind(native)
                     .bind(i64::from(attempt) - 1).bind(envelope.expires).statement().await?
             };
-            Ok(result.rows_affected() == 1)
+            if result.rows_affected() == 1 {
+                return Ok(ClaimState::Claimed);
+            }
+            if attempt > 1 {
+                let awaiting_release = tx.query("SELECT 1 FROM tenancy_queue_dispatches
+                    WHERE dispatch = ? AND native_job = ? AND attempt = ? AND expires = ? AND state = 'retryable'")
+                    .bind(&envelope.dispatch).bind(native).bind(i64::from(attempt) - 1)
+                    .bind(envelope.expires).scalar::<i64>().await?;
+                if awaiting_release.is_some() {
+                    return Ok(ClaimState::AwaitingRelease);
+                }
+            }
+            Ok(ClaimState::Rejected)
         }).await
     }
 
