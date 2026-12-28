@@ -223,7 +223,11 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
             };
             let marker = connection
                 .query("SELECT customized FROM tenancy_allocation WHERE singleton=1 AND owner=?")
-                .bind(id.canonical_bytes())
+                .bind(format!(
+                    "{}:{}",
+                    self.backend.binding,
+                    hex(&id.canonical_bytes())
+                ))
                 .scalar::<i64>()
                 .await;
             if !matches!(marker, Ok(Some(0 | 1))) {

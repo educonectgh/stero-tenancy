@@ -453,7 +453,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
     let a = "school-a".parse::<TenantId>()?;
     let b = "school-b".parse::<TenantId>()?;
     let (registry, provisioner, a_revision, b_revision) =
-        run_central(issuer.grant_central()?, async {
+        run_central(issuer.grant_central()?, Box::pin(async {
             let registry = Arc::new(
                 SqliteRegistry::create_sqlite(
                     &issuer.verifier(),
@@ -636,11 +636,13 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                     assert!(empty.dump_schema(&c_rev,&migrations).await.is_err());
                     empty.maintain(&c_rev,&migrations,&[],Operation::Migrate,Mode::Apply).await?;
                     let dump=empty.dump_schema(&c_rev,&migrations).await?;
-                    let c_admin = native(options.clone().database("newtenant_c_db"))?;
                     let d_admin = native(options.clone().database("newtenant_d_db"))?;
                     d_admin.query("CREATE SEQUENCE existing_sequence").statement().await?;
+                    d_admin.close().await;
                     assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Preview).await.is_err());
+                    let d_admin = native(options.clone().database("newtenant_d_db"))?;
                     d_admin.query("DROP SEQUENCE existing_sequence").statement().await?;
+                    d_admin.close().await;
                     let mut corrupt=dump.clone();
                     corrupt[0]^=1;
                     assert!(empty.load_schema(&d_rev,&migrations,&corrupt,Mode::Apply).await.is_err());
@@ -649,11 +651,13 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                     assert!(empty.load_schema(&d_rev,&migrations,&dump,Mode::Apply).await.is_err());
                     assert_eq!(empty.dump_schema(&d_rev,&migrations).await?,dump);
                     let targets=[c_rev.clone(),d_rev.clone()];
+                    let c_admin = native(options.clone().database("newtenant_c_db"))?;
                     c_admin.query("CREATE INDEX records_marker_drift ON records(marker)").statement().await?;
+                    c_admin.close().await;
                     assert!(empty.compact_schema(&targets,&migrations,&dump,|_|true).await.is_err());
+                    let c_admin = native(options.clone().database("newtenant_c_db"))?;
                     c_admin.query("DROP INDEX records_marker_drift").statement().await?;
                     c_admin.close().await;
-                    d_admin.close().await;
                     assert!(empty.compact_schema(&targets[..1],&migrations,&dump,|_|true).await.is_err());
                     assert!(empty.compact_schema(&targets,&migrations,&corrupt,|_|true).await.is_err());
                     assert!(empty.compact_schema(&targets,&migrations,&dump,|_|false).await.is_err());
@@ -844,7 +848,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                 admin.query(sql).unprepared().await?;
             }
             Ok::<_, laravel::Error>((registry, provisioner, a_revision, b_revision))
-        })
+        }))
         .await??;
     assert!(provisioner.delete_retired(&a_revision).await.is_err());
 
@@ -934,9 +938,20 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
             Recorded::AlreadyCompleted
         );
         let events = registry.database_events(&a).await?;
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].operation, DatabaseOperation::Create);
-        assert_eq!(events[1].operation, DatabaseOperation::Delete);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.operation)
+                .collect::<Vec<_>>(),
+            [
+                DatabaseOperation::Create,
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Migrate,
+                DatabaseOperation::Fresh,
+                DatabaseOperation::Rollback,
+                DatabaseOperation::Delete,
+            ]
+        );
         assert!(
             events
                 .iter()
