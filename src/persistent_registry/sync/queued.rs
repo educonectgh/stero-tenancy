@@ -111,7 +111,7 @@ impl SqliteRegistry {
         self.register_worker()?;
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
-            let event = self.pending_sync_in(tx, key, target, version).await?;
+            let event = self.pending_sync_in(tx, key, target, Some(version)).await?;
             if let Some(event) = &event {
                 tx.query("INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,?)")
                     .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())

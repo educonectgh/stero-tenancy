@@ -576,6 +576,105 @@ async fn res_11_local_and_shared_membership_revocation() -> Result {
 }
 
 #[tokio::test]
+async fn feat_09_http_actor_rotation_and_logout() -> Result {
+    use rust_tenancy_lab::persistent_registry::impersonation::{ActingAs, ActorGuard, Subject};
+    let f = Fixture::new().await;
+    let session = run_central(f.first.issuer.grant_central()?, async {
+        let registry = &f.first.registry;
+        registry.install_impersonation().await?;
+        let row = registry.get(&f.ids[0]).await?.unwrap();
+        let who = Subject {
+            owner: row.revision(),
+            actor: 4,
+            user: 7,
+        };
+        let token = registry.issue_impersonation(who, TTL, |_| true).await?;
+        registry.redeem_impersonation(who, token.expose()).await
+    })
+    .await??;
+    let cookie = session.session_cookie()?;
+    assert!(cookie.is_sensitive());
+    let original = cookie.to_str()?.split(';').next().unwrap();
+    let guard = ActorGuard::new(f.first.registry.clone(), |request, _| {
+        // Synthetic authenticated identities provided by the test harness.
+        match request.header("x-fixture-actor") {
+            Some("admin") => Some((4, 7)),
+            Some("other") => Some((5, 7)),
+            _ => None,
+        }
+    });
+    let admission = ResolveDurableTenant::new(
+        f.first.authority(),
+        RotatePolicy {
+            node: Arc::new(f.second),
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .prefix("/schools/{tenant}")
+                    .middleware(admission)
+                    .middleware(guard)
+                    .group(|router| {
+                        router.get("/actor", |request: Request| async move {
+                            let who = request.extension::<ActingAs>().unwrap();
+                            assert_eq!((who.actor, who.user), (4, 7));
+                            if request.header("x-logout") == Some("yes") {
+                                who.logout()
+                            }
+                            "allowed"
+                        });
+                    });
+            });
+        })
+        .create();
+    let send = async |id: &str, actor: &str, value: &str, logout: &str| {
+        app.get(format!("/schools/{id}/actor"))
+            .header("x-fixture-policy", "allow")
+            .header("cookie", value)
+            .header("x-fixture-actor", actor)
+            .header("x-logout", logout)
+            .await
+    };
+    send("school-b", "admin", original, "no")
+        .await
+        .assert_status(401);
+    send("school-a", "other", original, "no")
+        .await
+        .assert_status(401);
+    send(
+        "school-a",
+        "admin",
+        &format!("{original}; {original}"),
+        "no",
+    )
+    .await
+    .assert_status(401);
+    let response = send("school-a", "admin", original, "no").await;
+    response
+        .assert_ok()
+        .assert_header("cache-control", "no-store");
+    let rotated = response
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    send("school-a", "admin", original, "no")
+        .await
+        .assert_status(401);
+    let logout = send("school-a", "admin", rotated, "yes").await;
+    logout.assert_ok();
+    assert!(logout.header("set-cookie").unwrap().contains("Max-Age=0"));
+    send("school-a", "admin", rotated, "no")
+        .await
+        .assert_status(401);
+    Ok(())
+}
+
+#[tokio::test]
 async fn res_09_http_session_before_handler_and_rotation() -> Result {
     let f = Fixture::new().await;
     let sessions = login(&f, memory(&f.first).await?, None, "web", TTL).await?;

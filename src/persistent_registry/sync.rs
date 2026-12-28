@@ -135,6 +135,8 @@ struct Link {
 }
 
 pub struct Delivery {
+    pub(crate) owner: RegistryRevision,
+    pub(crate) key: GlobalId,
     pub version: i64,
     pub local_id: i64,
     pub fields: Fields,
@@ -286,7 +288,26 @@ impl SqliteRegistry {
     ) -> Result<Option<Delivery>> {
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
-            self.pending_sync_in(tx, key, target, version).await
+            self.pending_sync_in(tx, key, target, Some(version)).await
+        })
+        .await
+    }
+
+    /// Discover the latest pending delivery, including any unacknowledged
+    /// detach, under fresh authorization.
+    pub async fn reconcile_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        permit: impl FnOnce(GlobalId, &RegistryRevision) -> bool,
+    ) -> Result<Option<Delivery>> {
+        self.verifier().require_central()?;
+        if !permit(key, target) {
+            return Err(ScopeError::Conflict.into());
+        }
+        self.transact(async |tx| {
+            ensure_unclaimed(tx, key, target).await?;
+            self.pending_sync_in(tx, key, target, None).await
         })
         .await
     }
@@ -296,7 +317,7 @@ impl SqliteRegistry {
         tx: &mut Transaction<'_>,
         key: GlobalId,
         target: &RegistryRevision,
-        requested: i64,
+        requested: Option<i64>,
     ) -> Result<Option<Delivery>> {
         self.sync_owner(tx, target).await?;
         let link = find_link(tx, key, target).await?;
@@ -318,7 +339,7 @@ impl SqliteRegistry {
         } else {
             master.version
         };
-        if requested != version && requested != master.version {
+        if requested.is_some_and(|requested| requested != version && requested != master.version) {
             return Err(ScopeError::Conflict.into());
         }
         if link.applied >= version || link.attached == 0 {
@@ -337,6 +358,8 @@ impl SqliteRegistry {
             (master.state, serde_json::from_str(&master.fields)?)
         };
         Ok(Some(Delivery {
+            owner: target.clone(),
+            key,
             version,
             local_id: link.local_id,
             fields,
@@ -359,7 +382,7 @@ impl SqliteRegistry {
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
             if self
-                .pending_sync_in(tx, key, target, version)
+                .pending_sync_in(tx, key, target, Some(version))
                 .await?
                 .is_none_or(|event| event.version != version)
             {

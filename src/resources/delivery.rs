@@ -131,6 +131,58 @@ impl Delivery {
         })
         .await
     }
+    /// Mount as a POST handler after durable admission and authentication.
+    /// One fixed connection and exact revision-bound channel per handler.
+    pub fn subscription_channels(
+        self: &Arc<Self>,
+        owner: &RegistryRevision,
+        topic: &str,
+        member: impl Fn(&laravel::http::Request, &TenantId, &str) -> Option<u64> + Send + Sync + 'static,
+    ) -> laravel::Result<broadcast::Channels> {
+        let channel = self.channel(owner, topic, false)?;
+        let (name, _) = self.route(owner)?;
+        let mut channels = broadcast::Channels::default();
+        channels.via(name);
+        let member = Arc::new(member);
+        let route = |presence: bool| {
+            let service = self.clone();
+            let topic = topic.to_owned();
+            let member = member.clone();
+            let wire = format!(
+                "{}-{}",
+                if presence { "presence" } else { "private" },
+                channel.name()
+            );
+            move |request: laravel::http::Request| {
+                let (service, topic, member, wire) =
+                    (service.clone(), topic.clone(), member.clone(), wire.clone());
+                async move {
+                    service
+                        .subscribe(&topic, &wire, presence, |id, topic| {
+                            member(&request, id, topic)
+                        })
+                        .await
+                        .ok()
+                }
+            }
+        };
+        let private = route(false);
+        channels.private(channel.name(), move |request: laravel::http::Request| {
+            let decision = private(request);
+            async move { decision.await.is_some() }
+        });
+        let presence = route(true);
+        channels.presence(channel.name(), move |request: laravel::http::Request| {
+            let decision = presence(request);
+            async move {
+                decision
+                    .await
+                    .and_then(|id| broadcast::Member::new(id, serde_json::json!({})).ok())
+            }
+        });
+        Ok(channels)
+    }
+
     pub async fn publish(
         &self,
         topic: &str,
