@@ -52,6 +52,22 @@ Mount durable tenant admission and authenticated session middleware before tenan
 
 Use the checked catalog's `current()` connection in tenant handlers and accept local record IDs. Keep central actions on a separate route group with independent operator authentication and policy. Issue a matching central grant only after that policy authorizes the action. [Runnable admin integration](../tests/durable_admission/phase4.rs)
 
+## Rust scope helpers
+
+Use `within_central(&verifier, async { ... })` for an operation on a centrally bound service. Use `within_tenant(&owner_snapshot, async { ... })` for an operation bound to a tenant resource. Capture these bindings during trusted setup. The helpers check the existing scope without issuing a grant or switching tenants. Use `run_central` or `run_tenant` with an application-authorized grant to enter a scope.
+
+```rust
+let report = within_central(&registry_verifier, async {
+    registry.list().await
+}).await??;
+
+let record = within_tenant(&record_owner, async {
+    connection.find::<Record>("records", 1).await
+}).await??;
+```
+
+The outer result reports a scope error. `Missing` means there is no active scope, `Conflict` means the scope, issuer or tenant does not match, and `Stale` means authority was rotated or revoked. The inner result comes from the operation. The helpers check scope on every poll. Keep the catalog's own durable admission and lease checks in place for database work. [Runnable scope tests](../tests/foundation.rs)
+
 ## Phase 5C review boundaries
 
 Register `Delivery::subscription_channels` as a Laravel POST handler behind durable admission and authentication. Bind the owner revision, topic and named Reverb connection at registration. The application must independently verify membership and protect the route against CSRF. Register new handlers when a revision changes.
