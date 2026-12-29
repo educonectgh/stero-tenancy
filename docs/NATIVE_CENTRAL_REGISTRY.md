@@ -5,8 +5,10 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
 Both the native and legacy SQLite registries implement the sealed
 `persistent_registry::CentralRegistry` persistence contract. This interface
 does not confer execution authority or select a storage backend.
-The separate private admission capability remains implemented only for
-the legacy SQLite registry. See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
+The separate private admission capability is now implemented experimentally
+for a versioned native V2 store as well as the legacy SQLite registry.
+Only legacy SQLite is wired into protected runtime execution.
+See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
 
 The next lifecycle increment uses the same `with_observer` callback
 contract as the legacy registry: `Before` describes proposed mutations
@@ -18,7 +20,52 @@ not durable delivery, invalidation authority or a replacement for atomic
 revision checks. Denied and uncertain administrative attempts are recorded
 in the existing bounded issuer-local redacted audit, not in a durable log.
 Existing active/tombstone status remains unchanged; provisioning and admission
-remain separate future increments.
+remain separate runtime-integration increments.
+
+## Native V2 lease experiment (roadmap step 3)
+
+For fresh disposable stores only, review and apply
+`installer/templates/create_native_leases.rs` alongside the existing
+native central migrations. Use `NativeRegistry::initialize_with_leases`
+and `open_with_leases` explicitly. A V1 marker cannot open as V2, even
+if the extra table has been added. V2 cannot open via V1 entry points.
+Initialization requires all four tables to be empty. No version change,
+reuse of an existing store, automatic migration, or fallback is provided.
+
+The private execution/operation lease operations acquire the same
+transactional marker lock as lifecycle mutations; verify actual
+database target, store, issuer, tenant and revision; and require an exact
+live parent token for operation admission. Rotation denies subsequent
+old work and blocks replacement admission until all older leases are
+settled. A lost/canceled call does not release a lease, and no lease
+expires. Central `drain_status` is observational only. The design
+deliberately does not expose native protected runtime admission until
+fleet, receipts, reconciliation and provider integration are available.
+Physical resource fencing, durable worker recovery and actual-driver
+proof remain required; do not use a staged V2 store as a production
+authority or substitute it for an existing legacy registry.
+
+Run the private backend fixtures from the full checkout:
+
+```sh
+cargo test --locked --all-features --lib native_sqlite_leases
+cargo test --locked --all-features --lib native_sqlite_v1_cannot_be_adopted
+```
+
+For the three matching server engines, create a fresh disposable loopback
+database named `tenancy_native_leases` with the isolated test account
+and environment described below, then run separately:
+
+```sh
+cargo test --locked --all-features --lib native_postgres_leases -- --ignored
+cargo test --locked --all-features --lib native_mysql_leases -- --ignored
+cargo test --locked --all-features --lib native_mariadb_leases -- --ignored
+```
+
+The fixtures exercise two independently bound issuers/pools, exact parent
+and revision checks, rotation races, stale-operation drain, token replay,
+and retention after cancellation and reopening. They require compilation
+and actual driver execution; no test success is implied by adding them.
 
 ## Setup and boundaries
 

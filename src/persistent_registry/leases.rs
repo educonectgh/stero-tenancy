@@ -30,9 +30,9 @@ impl DrainStatus {
 /// A private, single-release token. No Drop release: native finalization can
 /// outlive a cancelled future. An uncertain lease remains for reconciliation.
 pub(crate) struct Lease {
-    id: String,
-    revision: RegistryRevision,
-    parent: String,
+    pub(super) id: String,
+    pub(super) revision: RegistryRevision,
+    pub(super) parent: String,
 }
 
 impl Lease {
@@ -40,7 +40,7 @@ impl Lease {
         &self.revision
     }
 
-    fn kind(&self) -> i64 {
+    pub(super) fn kind(&self) -> i64 {
         if self.parent.is_empty() { 0 } else { 1 }
     }
 }
@@ -106,6 +106,18 @@ impl SqliteRegistry {
         let expected = lease.revision();
         self.check_owner(owner, expected)?;
         self.tenant_transaction(owner, async |tx| {
+            if lease.kind() != 0
+                || tx
+                    .query("SELECT COUNT(*) FROM tenancy_registry_leases
+                        WHERE lease_id = ? AND identity = ? AND revision = ? AND kind = 0 AND parent = ''")
+                    .bind(lease.id.as_str())
+                    .bind(expected.tenant_id().canonical_bytes())
+                    .bind(expected.number())
+                    .scalar::<i64>()
+                    .await? != Some(1)
+            {
+                return Err(RegistryError::InvalidLease.into());
+            }
             let record = self
                 .read_record(tx, expected.tenant_id())
                 .await?
