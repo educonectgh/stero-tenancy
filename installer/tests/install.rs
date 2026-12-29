@@ -204,6 +204,8 @@ fn refuses_modified_or_ambiguous_legacy_registration_before_writing() {
     for callback in [
         "|p| { p.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); }",
         "|providers| { providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default().with_schema(issuer, store)); }",
+        "|p| { let existing = rust_tenancy_lab::provider::TenancyConsoleProvider::default(); p.add(existing); }",
+        "|p| { type Existing = rust_tenancy_lab::provider::TenancyConsoleProvider; p.add(Existing::default()); }",
     ] {
         let source = MAIN.replace(
             "Application::configure().create()",

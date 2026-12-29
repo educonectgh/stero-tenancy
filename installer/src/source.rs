@@ -129,20 +129,12 @@ struct Registrations {
 }
 
 #[derive(Default)]
-struct ProviderImports(bool);
-impl<'ast> Visit<'ast> for ProviderImports {
-    fn visit_use_tree(&mut self, tree: &'ast UseTree) {
-        let name = match tree {
-            UseTree::Name(name) => Some(&name.ident),
-            UseTree::Rename(rename) => Some(&rename.ident),
-            _ => None,
-        };
-        if name.is_some_and(|name| {
-            *name == "TenancyConsoleProvider" || *name == "TenantServiceProvider"
-        }) {
-            self.0 = true;
+struct ProviderReferences(usize);
+impl<'ast> Visit<'ast> for ProviderReferences {
+    fn visit_ident(&mut self, name: &'ast syn::Ident) {
+        if *name == "TenancyConsoleProvider" || *name == "TenantServiceProvider" {
+            self.0 += 1;
         }
-        visit::visit_use_tree(self, tree);
     }
 }
 
@@ -290,11 +282,8 @@ fn provider_module(items: &[Item]) -> Result<bool, &'static str> {
 
 pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
     let file = syn::parse_file(source).map_err(|_| "cannot parse Rust source")?;
-    let mut imports = ProviderImports::default();
-    imports.visit_file(&file);
-    if imports.0 {
-        return Err("provider imported outside the managed registration, left unchanged");
-    }
+    let mut references = ProviderReferences::default();
+    references.visit_file(&file);
     let mut functions = file.items.iter().filter_map(|item| match item {
         Item::Fn(f) if f.sig.ident == function => Some(f),
         _ => None,
@@ -339,6 +328,11 @@ pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
 
     if found.providers > 1 || found.configs > 1 {
         return Err("duplicate tenancy registrations, left unchanged");
+    }
+    // A managed registration has exactly one provider identifier. Any other
+    // reference may register through an alias, a binding, or a helper.
+    if references.0 != found.local + usize::from(legacy.is_some()) {
+        return Err("cannot identify ownership of existing provider registration, left unchanged");
     }
     let module = provider_module(&file.items)?;
     if module != (found.local == 1) {
