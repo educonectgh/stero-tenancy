@@ -599,19 +599,31 @@ impl NativeRegistry {
         self.check_revision(expected)?;
         self.transact(true, async |tx| {
             self.current(tx, expected).await?;
-            let revision = expected.number().checked_add(1).ok_or(RegistryError::RevisionExhausted)?;
+            let revision = expected
+                .number()
+                .checked_add(1)
+                .ok_or(RegistryError::RevisionExhausted)?;
             let retire = kind == TenantMutation::Retired;
+            let tenant = expected.tenant_id();
+            let previous = if retire {
+                Some(self.names(tx, tenant).await?)
+            } else {
+                None
+            };
             if self.observer.is_some() {
-                let tenant = expected.tenant_id();
-                let mut events = vec![Mutation::Tenant { tenant: tenant.clone(), revision, kind }];
-                if retire {
-                    let previous = self.names(tx, tenant).await?;
+                let mut events = vec![Mutation::Tenant {
+                    tenant: tenant.clone(),
+                    revision,
+                    kind,
+                }];
+                if let Some(previous) = previous {
                     events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
                 }
                 lifecycle::notify(self.observer.as_ref(), tx, events).await?;
             }
             self.change(tx, expected, metadata, retire).await
-        }).await
+        })
+        .await
     }
 
     pub async fn replace_metadata(
@@ -754,10 +766,15 @@ impl NativeRegistry {
             if expected.number() == i64::MAX {
                 return Err(RegistryError::RevisionExhausted.into());
             }
+            let tenant = expected.tenant_id();
+            let old = self.names(tx, tenant).await?;
             if self.observer.is_some() {
-                let tenant = expected.tenant_id();
-                let old = self.names(tx, tenant).await?;
-                lifecycle::notify(self.observer.as_ref(), tx, lifecycle::diff(&[(tenant, &old, &names)])).await?;
+                lifecycle::notify(
+                    self.observer.as_ref(),
+                    tx,
+                    lifecycle::diff(&[(tenant, &old, &names)]),
+                )
+                .await?;
             }
             self.clear_domains(tx, expected.tenant_id()).await?;
             self.write_names(tx, expected.tenant_id(), &names).await?;
@@ -780,7 +797,12 @@ impl NativeRegistry {
                 if row.domain != name { return Err(RegistryError::CorruptRecord.into()); }
                 Row { identity_hash: row.identity_hash, identity_hex: row.identity_hex, revision: row.revision, active: row.active, metadata: row.metadata }.validate(&self.store)
             }).transpose()?;
-            if owner.as_ref().is_some_and(|row| !row.is_active()) { return Err(RegistryError::StaleRevision.into()); }
+            if let Some(row) = &owner {
+                if !row.is_active() { return Err(RegistryError::StaleRevision.into()); }
+                if !self.names(tx, row.tenant_id()).await?.contains(&name) {
+                    return Err(RegistryError::CorruptRecord.into());
+                }
+            }
             Ok(owner)
         }).await
     }
@@ -833,10 +855,15 @@ impl NativeRegistry {
                 to[1..].sort();
             }
             if let Some((previous_from, previous_to)) = previous {
-                lifecycle::notify(self.observer.as_ref(), tx, lifecycle::diff(&[
-                    (source.tenant_id(), &previous_from, &from),
-                    (target.tenant_id(), &previous_to, &to),
-                ])).await?;
+                lifecycle::notify(
+                    self.observer.as_ref(),
+                    tx,
+                    lifecycle::diff(&[
+                        (source.tenant_id(), &previous_from, &from),
+                        (target.tenant_id(), &previous_to, &to),
+                    ]),
+                )
+                .await?;
             }
             self.clear_domains(tx, source.tenant_id()).await?;
             self.clear_domains(tx, target.tenant_id()).await?;

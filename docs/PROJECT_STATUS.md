@@ -1,13 +1,17 @@
 # Project status
 
-Durable roadmap step 2 (stacked proposal) aligns the native central registry
+Durable roadmap step 2 (#62, based on merged #61) aligns the native central registry
 with legacy SQLite lifecycle observers and issuer-local redacted
 administrative denial evidence. Native revision CAS now verifies metadata
 and predicted status after writes, guards revision exhaustion before
 domain mutations and checks canonical alias order. Shared lifecycle and
 rollback tests are present in the four native fixtures and the legacy
-SQLite fixture. Native admission, pending provisioning and durable event
-receipts remain separate steps; runtime checks are pending.
+SQLite fixture. Local review on 2026-12-29 passed fresh and legacy upgrade
+fixtures on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. The fresh
+fixture also verifies that malformed alias order prevents resolution,
+replacement and retirement without an observer and leaves the revision
+unchanged. Native admission, pending provisioning and durable event
+receipts remain separate steps.
 
 PRs #59 and #60 are merged into main. The driver-independent durable
 authority roadmap now begins with a proposed shared persistence contract,
