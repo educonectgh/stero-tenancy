@@ -31,8 +31,8 @@ pub enum DatabaseStrategy {
 #[derive(Clone)]
 pub struct DatabaseSettings {
     pub central_connection: Option<String>,
-    /// The central engine is independent of the tenant engine. None leaves
-    /// the application's existing authority/central binding unchanged.
+    /// Optional check of the central engine, independently of the tenant
+    /// engine. None accepts the resolved native central connection's driver.
     pub central_adapter: Option<DatabaseAdapter>,
     pub tenant_template: Option<String>,
     pub strategy: DatabaseStrategy,
@@ -189,11 +189,6 @@ impl TenancyConfig {
                 "invalid or overlapping central and tenant connection settings",
             ));
         }
-        if self.database.central_connection.is_some() != self.database.central_adapter.is_some() {
-            return Err(invalid(
-                "select both central_connection and central_adapter, or leave both unset",
-            ));
-        }
         if self
             .database
             .central_adapter
@@ -243,23 +238,27 @@ impl TenancyConfig {
     /// a connection or granting access. Factories must still verify physical
     /// database identity and isolation (distinct names do not prove that).
     pub fn validate_database_connections(&self, database: &Database) -> laravel::Result<()> {
+        let base = std::env::current_dir()?;
+        self.validate_database_connections_at(database, None, &base)
+    }
+
+    fn validate_database_connections_at(
+        &self,
+        database: &Database,
+        central: Option<&super::CentralTenancy>,
+        base: &std::path::Path,
+    ) -> laravel::Result<()> {
         self.validate()?;
-        if let (Some(name), Some(adapter)) = (
-            &self.database.central_connection,
-            self.database.central_adapter,
-        ) {
-            let connection = database.connections.get(name).ok_or_else(|| {
-                invalid("central_connection is not defined in Laravel's database configuration")
-            })?;
-            adapter.validate_connection(connection)
-                .map_err(|_| invalid("central connection does not match central_adapter; use a typed connection and enable its driver feature"))?;
-            validate_named_source(connection)?;
+        if self.database.central_connection.is_some() || self.database.central_adapter.is_some() {
+            let default = super::CentralTenancy::default();
+            let connection = central.unwrap_or(&default).resolve_connection(database, &self.database, base)?;
+            validate_named_source(&connection)?;
             let template = self
                 .database
                 .tenant_template
                 .as_ref()
                 .and_then(|name| database.connections.get(name));
-            reject_report_overlap(connection, &self.reports, Some(&self.servers))?;
+            reject_report_overlap(&connection, &self.reports, Some(&self.servers))?;
             if template.is_some_and(|tenant| overlaps(&connection.source, &tenant.source)) {
                 return Err(overlapping_databases());
             }
@@ -278,10 +277,13 @@ impl TenancyConfig {
     pub(super) fn validate_host_database(
         &self,
         database: Option<&Database>,
+        central: Option<&super::CentralTenancy>,
+        base: &std::path::Path,
     ) -> laravel::Result<()> {
-        if self.database.central_connection.is_some() || self.database.tenant_template.is_some() {
+        if self.database.central_connection.is_some() || self.database.central_adapter.is_some()
+            || self.database.tenant_template.is_some() {
             let database = database.ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
-            self.validate_database_connections(database)
+            self.validate_database_connections_at(database, central, base)
         } else {
             self.validate()
         }
@@ -481,7 +483,11 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     ))
                 } else {
                     self.selected(&config).and_then(|selected| {
-                        config.validate_host_database(app.config().get::<Database>())?;
+                        config.validate_host_database(
+                            app.config().get::<Database>(),
+                            app.config().get::<super::CentralTenancy>(),
+                            &app.config().app.base_path,
+                        )?;
                         for extension in selected {
                             // Do not expose arbitrary factory errors, which
                             // may contain credentials or private endpoints.

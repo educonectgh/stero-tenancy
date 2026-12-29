@@ -145,7 +145,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         "missing" => None,
         "collision" => Some(tenant),
         "invalid" => Some(ConnectionConfig::postgres(options.clone())),
-        _ => Some(ConnectionConfig::postgres(options.database("scaffold56_central"))),
+        _ => None,
     }};
     config.set(CentralTenancy {{
         connection,
@@ -159,15 +159,20 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
 
     let run = |mode: &str, command: &str| {
-        Command::new(env!("CARGO"))
-            .args(["run", "--locked", "--", command])
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.args(["run", "--locked", "--", command])
             .current_dir(root)
             .env(
                 "CARGO_TARGET_DIR",
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
             )
             .env("INSTALL_FIXTURE_MODE", mode)
-            .output()
+            .env("DB_CONNECTION", "postgres")
+            .env_remove("DATABASE_URL");
+        if mode != "missing" {
+            cargo.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
+        }
+        cargo.output()
             .unwrap()
     };
     let exists = |database: &str| {

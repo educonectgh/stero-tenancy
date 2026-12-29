@@ -60,11 +60,25 @@ schema command.
 
 The generated provider supports package-owned installation through
 `CentralTenancy`. The scaffold starts with `CentralTenancy::default()`
-(no database and no authorized operators). In an already scaffolded
+(no override and no authorized operators). In an already scaffolded
 application, add the section manually; reinstall deliberately preserves
 your edited provider and config.
 
-For example, enable the package's `postgres` feature and put this inside
+If Laravel already configures the desired central database, including with
+`DB_CONNECTION` and `DATABASE_URL`, do not duplicate its connection:
+
+```rust
+config.set(CentralTenancy {
+    connection: None,
+    install_uids: vec![1000], // replace with the explicitly trusted operator UID
+});
+```
+
+Set `tenancy.database.central_connection` when the central database is not
+Laravel's configured default. Optionally set `central_adapter` to validate its
+engine, independently of tenant storage. No active tenant connection is used.
+
+For a separate restricted migration login, enable the package's `postgres` feature and put this inside
 `src/config/tenancy.rs`'s config callback (with `env: &Env`). Replace
 the database, login and UID with your own explicitly authorized values:
 
@@ -73,7 +87,9 @@ use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
 use rust_tenancy_lab::provider::CentralTenancy;
 
 config.set(CentralTenancy {
-    connection: env.get::<String>("CENTRAL_INSTALL_PASSWORD").ok().map(|password| {
+    connection: Some({
+        let password = env.get::<String>("CENTRAL_INSTALL_PASSWORD")
+            .expect("configure the central migration password");
         ConnectionConfig::postgres(PostgresOptions::new()
             .host("central.example.test")
             .database("application_central")
@@ -94,8 +110,10 @@ TLS. The same section accepts typed `ConnectionConfig::mysql(MySqlOptions)`
 or `ConnectionConfig::mariadb(MySqlOptions)` with the `mysql` feature, and
 `ConnectionConfig::sqlite(SqliteOptions::new().filename("/absolute/central.sqlite"))`
 with the default SQLite feature. The database/file must already exist.
-Never configure a tenant database as the central database, use a URL or
-add connection-routing overrides or startup SQL. Central and configured
+Never configure a tenant database as the central database or add
+connection-routing overrides or startup SQL. URL-backed central sources must
+use the supported options described in the configuration guide and verified
+TLS (explicit disable is allowed only for loopback fixtures). Central and configured
 tenant database names must be distinct within a server-driver family, and
 SQLite central and tenant files must be physically distinct. Protect the
 configuration, file paths and environment from untrusted callers.
@@ -115,11 +133,16 @@ tenant migrations. Existing V1 data is retained, V2 installs are no-ops,
 and an unexpected layout is rejected. Run offline without independent
 schema writers. The MySQL or MariaDB installation account needs a direct
 database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
+For a pending schema migration it additionally checks direct CREATE, ALTER and
+INSERT privileges before the first DDL. PostgreSQL checks public schema USAGE,
+CREATE for a missing table, and ownership of an existing protected table. A
+central-only PostgreSQL installer does not need CREATEDB. SQLite requires
+effective read/write file access and write/search directory access.
 PostgreSQL and SQLite use transactional DDL; MySQL and
 MariaDB can implicitly commit, so inspect the schema after interruption
 before retrying. Keep a separately authorized manual migration role for
-unrelated application schema. No default database, central registry
-creation or tenant provisioning is inferred.
+unrelated application schema. Selecting a configured Laravel default does not
+create the central registry or provision tenant databases.
 
 Applications with a custom `CentralSchema` adapter can still use
 `.with_schema(verifier, store)` instead. Leave the central config disabled

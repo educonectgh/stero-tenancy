@@ -257,7 +257,7 @@ fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel:
                 .insert("tenant-template".into(), tenant_connection);
             settings.validate_database_connections(&native)?;
             settings.database.central_adapter = None;
-            assert!(settings.validate_database_connections(&native).is_err());
+            settings.validate_database_connections(&native)?;
             settings.database.central_adapter = Some(*central);
             if central != tenant {
                 settings.database.central_adapter = Some(*tenant);
@@ -311,6 +311,59 @@ async fn mismatched_central_connection_fails_before_any_factory_runs() {
         .create();
     assert!(app.boot().await.is_err());
     assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn named_central_url_takes_precedence_over_default_and_rejects_override_conflict() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let central = root.path().join("central.sqlite");
+    let tenant = root.path().join("tenant.sqlite");
+    std::fs::File::create(&central)?;
+    std::fs::File::create(&tenant)?;
+    let mut db = Database::default();
+    db.default = "default".into();
+    db.add_connection("default", ConnectionConfig::sqlite(SqliteOptions::new().filename(&tenant)));
+    db.add_connection("central", ConnectionConfig::new(format!("sqlite://{}?mode=rw", central.display())));
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+    settings.reports.tenants.push(("school-a".into(), tenant.clone()));
+    let uid = rustix::process::getuid().as_raw();
+    let operator = CentralTenancy { connection: None, install_uids: vec![uid] };
+    let resolved = operator.resolve_connection(&db, &settings.database, root.path())?;
+    assert!(matches!(resolved.source, laravel::config::database::Source::Sqlite(options) if options.filename == central));
+    let wrong = CentralTenancy {
+        connection: Some(ConnectionConfig::sqlite(SqliteOptions::new().filename(&tenant))),
+        install_uids: vec![uid],
+    };
+    assert!(wrong.resolve_connection(&db, &settings.database, root.path()).is_err());
+    let mut missing = settings.database.clone();
+    missing.central_connection = Some("unknown".into());
+    assert!(operator.resolve_connection(&db, &missing, root.path()).is_err());
+    #[cfg(feature = "postgres")]
+    {
+        let mut mismatch = settings.database.clone();
+        mismatch.central_adapter = Some(DatabaseAdapter::Postgres);
+        assert!(operator.resolve_connection(&db, &mismatch, root.path()).is_err());
+    }
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config(move |config, _| {
+            config.set(db);
+            config.set(settings);
+            config.set(operator);
+        })
+        .create();
+    app.boot().await?;
+    app.command("list").await.assert_successful();
+    assert_eq!(std::fs::metadata(&central)?.len(), 0);
+    app.command("tenancy:install").await.assert_successful();
+    assert!(std::fs::metadata(central)?.len() > 0);
+    assert_eq!(std::fs::metadata(tenant)?.len(), 0);
+    Ok(())
 }
 
 #[tokio::test]

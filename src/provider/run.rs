@@ -185,8 +185,17 @@ impl Runtime {
 
 pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
-        let central = app.config().get::<super::CentralTenancy>()
-            .and_then(|central| central.connection.as_ref());
+        let host = app.config();
+        let central_section = host.get::<super::CentralTenancy>();
+        let database = host.get::<laravel::config::database::Database>();
+        let default_database = laravel::config::database::Database::default();
+        let settings = super::DatabaseSettings::default();
+        let central = central_section.filter(|central| central.is_configured())
+            .map(|central| central.resolve_connection(
+                database.unwrap_or(&default_database),
+                host.get::<TenancyConfig>().map(|config| &config.database).unwrap_or(&settings),
+                &host.app.base_path,
+            )).transpose()?;
         if let Some(config) = app.config().get::<TenancyConfig>() {
             if app.config().get::<Tenancy>().is_some()
                 || app.config().get::<ServerTenancy>().is_some()
@@ -194,8 +203,8 @@ pub(super) fn bind(app: &mut Registrar) {
             {
                 return Err(ScopeError::Conflict.into());
             }
-            config.validate_host_database(app.config().get::<laravel::config::database::Database>())?;
-            if let Some(central) = central {
+            config.validate_host_database(database, central_section, &host.app.base_path)?;
+            if let Some(central) = central.as_ref() {
                 super::configured::reject_report_overlap(central, &config.reports, Some(&config.servers))?;
             }
             return Runtime::build(&config.reports, Some(&config.servers), Some(&config.identity))
@@ -203,7 +212,7 @@ pub(super) fn bind(app: &mut Registrar) {
         }
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
         let servers = app.config().get::<ServerTenancy>();
-        if let Some(central) = central {
+        if let Some(central) = central.as_ref() {
             super::configured::reject_report_overlap(central, config, servers)?;
         }
         let profile = app.config().get::<TenancyProfile>();
