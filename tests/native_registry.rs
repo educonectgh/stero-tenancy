@@ -14,6 +14,8 @@ use rust_tenancy_lab::{
 
 #[path = "../installer/templates/create_domains.rs"]
 mod domains;
+#[path = "support/registry_contract.rs"]
+mod registry_contract;
 #[path = "../installer/templates/create_tenants.rs"]
 mod tenants;
 
@@ -279,7 +281,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(())
     })
     .await??;
-    Ok(())
+    registry_contract::exercise(&issuer, &registry, &second).await
 }
 
 // Simulate the older published 0002 migration and a reviewed, empty-only

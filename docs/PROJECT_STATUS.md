@@ -1,12 +1,23 @@
 # Project status
 
-PR #59 proposes a unified typed configuration, ordered provider extension
+PRs #59 and #60 are merged into main. The driver-independent durable
+authority roadmap now begins with a proposed shared persistence contract,
+implemented by the legacy SQLite and native Laravel registry adapters, and
+a separate private admission capability implemented only by the legacy
+SQLite adapter. Neither the provider nor any authoritative store is
+switched by this change. The common synthetic fixture is included in the
+legacy SQLite and all four native engine fixtures. Actual compilation,
+driver execution and regression checks remain review gates for this
+proposal; no new production readiness or parity sign-off is claimed.
+See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
+
+PR #59 adds a unified typed configuration, ordered provider extension
 selection and installer publishing of application model/route/central schema
 templates. The existing configured report runtime consumes the unified
 settings. Privileged lifecycle/resource implementations require explicit
 trusted factories; the generated host does not automatically provision or
-authorize tenants. The native central schema templates are staged pending the
-separate central registry work. The initial proposal supplied regressions
+authorize tenants. The native central schema templates were staged pending
+the separate central registry work, now merged in PR #60. The initial proposal supplied regressions
 without executing them. No new parity gate is claimed.
 The independent review follow-up adds separate central/tenant engine policy,
 typed named-connection validation, explicit schema adapter delegation, safer
