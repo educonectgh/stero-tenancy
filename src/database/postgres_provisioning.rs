@@ -65,7 +65,7 @@ impl super::maintenance::ServerLifecycle for PostgresProvisioner {
     async fn maintain_fleet_target(
         &self,
         expected: &RegistryRevision,
-        migrations: &[Migration],
+        migrations: super::maintenance::Steps<'_>,
         seeders: &[Seeder],
         operation: Operation,
         mode: Mode,
@@ -335,6 +335,12 @@ impl PostgresProvisioner {
         ))?;
         let result = async {
             Self::verify_marker(&control, target).await?;
+            if let Some(result) = plan
+                .native_report(&self.registry, expected.tenant_id(), &connection)
+                .await
+            {
+                return result;
+            }
             super::maintenance::observed_transaction(&self.registry, &connection, async |tx| {
                 plan.server_report(tx, expected.tenant_id()).await
             })

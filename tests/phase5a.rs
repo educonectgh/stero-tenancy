@@ -237,6 +237,99 @@ central_test!(ops_13_combined_expiry, f, {
     f.registry.redeem_impersonation(who, valid.expose()).await?;
 });
 
+#[path = "support/native_lifecycle.rs"]
+#[allow(dead_code, reason = "Server cases are run in the engine integration suites")]
+mod native_lifecycle;
+
+laravel::db::migrations!(fn interrupted_files = "tests/fixtures/tenant_failure");
+
+central_test!(native_tenant_files_use_one_ledger_and_fence_interruption, f, {
+    use rust_tenancy_lab::{
+        durable::console::{CommandOutput, FleetConsole, Operator},
+        persistent_registry::DatabaseOutcome,
+        provider::TenancyConsoleProvider,
+    };
+    use sha2::{Digest, Sha256};
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], _: Option<&TenantId>) -> bool {
+            matches!(name, "migrate" | "list" | "fresh" | "rollback")
+        }
+
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
+            panic!("unexpected host dispatch")
+        }
+    }
+
+    let a = f.register("a").await?;
+    f.register("b").await?;
+    let connect = |name: &str| -> Result<laravel::db::Connection> {
+        let path = if name == "central" {
+            f.dir.path().join("central.sqlite")
+        } else {
+            let id: TenantId = name.parse()?;
+            let hash: String = Sha256::digest(id.canonical_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            f.dir.path().join("db").join(format!("{hash}.sqlite"))
+        };
+        DatabaseManager::new(&Database::default(), ".").connect(ConnectionConfig::sqlite(
+            SqliteOptions::new().filename(path).create_if_missing(false),
+        ))
+    };
+    let service = |files: laravel::db::Migrations| {
+        FleetConsole::new(f.authority(), Arc::new(Admin))
+            .with_lifecycle(f.pool.clone(), files, vec![], vec![])
+    };
+    native_lifecycle::exercise(service(native_lifecycle::files()), &connect).await?;
+
+    let mut files = native_lifecycle::files();
+    files.add(interrupted_files());
+    let operations = service(files);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(TenancyConsoleProvider::default());
+        })
+        .with_services(move |services| {
+            services.instance(operations);
+        })
+        .create();
+    let db = connect("b")?;
+    db.query("CREATE TABLE tenancy_lab_maintenance (owner BLOB, kind INTEGER, name TEXT, position INTEGER)")
+        .statement().await?;
+    db.query("INSERT INTO tenancy_lab_maintenance VALUES (X'01', 0, 'old', 0)")
+        .statement().await?;
+    db.close().await;
+    app.command("tenancy:migrate --tenant b --preview")
+        .await
+        .assert_failed();
+    let db = connect("b")?;
+    assert!(!db.schema().has_table("migrations").await?);
+    db.close().await;
+
+    app.command("tenancy:migrate --tenant a").await.assert_failed();
+    let events = f.registry.database_events(a.tenant_id()).await?;
+    assert!(matches!(
+        events.last().map(|event| &event.outcome),
+        Some(DatabaseOutcome::Unconfirmed | DatabaseOutcome::Pending)
+    ));
+    app.command("tenancy:migrate --tenant a").await.assert_failed();
+    assert_eq!(f.registry.database_events(a.tenant_id()).await?, events);
+    let db = connect("a")?;
+    assert!(db.schema().has_table("interrupted").await?);
+    assert_eq!(
+        db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?,
+        Some(1)
+    );
+    db.close().await;
+});
+
 central_test!(ops_14_migrate_routes_pending_opt_in, f, {
     use rust_tenancy_lab::{
         database::maintenance::Migration,
@@ -383,7 +476,7 @@ central_test!(
 central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
     use rust_tenancy_lab::{
         database::maintenance::{Migration, Seeder},
-        durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator},
+        durable::console::{CommandOutput, FleetConsole, Operator},
         persistent_registry::{DatabaseOperation, DatabaseOutcome},
     };
     use sha2::{Digest, Sha256};
@@ -492,7 +585,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
                 services.instance(conflict);
             })
             .with_commands(|commands, _| {
-                commands.add::<FleetCommand>();
+                commands.add::<rust_tenancy_lab::durable::console::FleetCommand>();
             })
             .create();
         app.command("tenancy:fleet migrate --tenant a -- --preview")
@@ -546,13 +639,11 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
         .with_services(move |s| {
             s.instance(service);
         })
-        .with_commands(|cmd, _| {
-            cmd.add::<FleetCommand>();
+        .with_providers(|providers| {
+            providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default());
         })
         .create();
-    app.command("tenancy:fleet migrate --all")
-        .await
-        .assert_successful();
+    app.command("tenancy:migrate --all").await.assert_successful();
     assert_eq!(read(&a_file).await?.as_deref(), Some("a"));
     assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
     let before = (fs::read(&a_file)?, fs::read(&b_file)?);
@@ -574,11 +665,11 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
         .await
         .assert_successful()
         .assert_output_contains("a rollback preview 1 changes");
-    app.command("tenancy:fleet fresh --tenant a -- --preview")
+    app.command("tenancy:fresh --tenant a --preview")
         .await
         .assert_successful()
         .assert_output_contains("a fresh preview 2 changes");
-    app.command("tenancy:fleet seed --tenant a -- --preview")
+    app.command("tenancy:seed --tenant a --preview")
         .await
         .assert_successful()
         .assert_output_contains("a seed preview 1 changes");
@@ -624,7 +715,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
         ));
     }
     policy.store(true, Ordering::SeqCst);
-    app.command("tenancy:fleet seed --all")
+    app.command("tenancy:seed --all")
         .await
         .assert_failed()
         .assert_output_contains("a seed applied 0 changes")

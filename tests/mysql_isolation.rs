@@ -20,8 +20,21 @@ use tokio::sync::oneshot;
 )]
 mod fleet_lifecycle;
 
+#[path = "support/native_lifecycle.rs"]
+mod native_lifecycle;
+
 #[tokio::test]
 async fn mysql_compatible_fleet_lifecycle_uses_actual_console_provider() -> laravel::Result<()> {
+    mysql_lifecycle(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires a separate fresh disposable MySQL or MariaDB fleet fixture"]
+async fn mysql_native_tenant_files() -> laravel::Result<()> {
+    mysql_lifecycle(true).await
+}
+
+async fn mysql_lifecycle(native_files: bool) -> laravel::Result<()> {
     use laravel::str::Uuid;
     use rust_tenancy_lab::{
         database::{MySqlProvisioner, ServerAllocation},
@@ -89,6 +102,23 @@ async fn mysql_compatible_fleet_lifecycle_uses_actual_console_provider() -> lara
         Ok::<_, laravel::Error>((registry, provisioner))
     })
     .await??;
+    if native_files {
+        issuer.activate(&"a".parse()?)?;
+        issuer.activate(&"b".parse()?)?;
+        return native_lifecycle::exercise_server(
+            &issuer,
+            &registry,
+            |files| {
+                FleetConsole::new(
+                    DurableAuthority::new(issuer.clone(), registry.clone())?,
+                    Arc::new(fleet_lifecycle::Admin),
+                )
+                .with_mysql_lifecycle(provisioner.clone(), files, vec![])
+            },
+            |name| native(flavor, options.clone().database(name)),
+        )
+        .await;
+    }
     let (migrations, seeders) = fleet_lifecycle::manifests();
     let service = FleetConsole::new(
         DurableAuthority::new(issuer.clone(), registry.clone())?,

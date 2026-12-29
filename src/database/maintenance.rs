@@ -8,6 +8,10 @@ use crate::persistent_registry::{
 use laravel::str::Uuid;
 use std::pin::Pin;
 
+mod native;
+pub use native::TenantMigrations;
+pub(crate) use native::Steps;
+
 /// A trusted schema or data step. Use only the supplied transaction. Native
 /// commit, attachment, other connections and external effects are outside
 /// this contract. Keep the declared operations and names stable after use.
@@ -130,7 +134,7 @@ pub(crate) trait ServerLifecycle: Send + Sync + 'static {
     fn maintain_fleet_target(
         &self,
         expected: &RegistryRevision,
-        migrations: &[Migration],
+        migrations: Steps<'_>,
         seeders: &[Seeder],
         operation: Operation,
         mode: Mode,
@@ -162,18 +166,22 @@ pub(crate) async fn maintain_pool_file(
     registry: &SqliteRegistry,
     tenant: &TenantId,
     connection: &Connection,
-    migrations: &[Migration],
+    migrations: Steps<'_>,
     seeders: &[Seeder],
     operation: Operation,
     mode: Mode,
 ) -> laravel::Result<laravel::Result<Report>> {
-    let plan = match Plan::new(migrations, seeders, operation, mode) {
+    let plan = match Plan::fleet(migrations, seeders, operation, mode) {
         Ok(plan) => plan,
         Err(error) => {
             connection.close().await;
             return Ok(Err(error));
         }
     };
+    if let Some(result) = plan.native_report(registry, tenant, connection).await {
+        connection.close().await;
+        return result;
+    }
     observed_transaction(registry, connection, async |tx| {
         plan.tenant_report(tx, tenant).await
     })
@@ -263,7 +271,7 @@ pub(crate) async fn record_transaction_result<T>(
 pub(super) async fn maintain_server_fleet_target(
     registry: &SqliteRegistry,
     expected: &RegistryRevision,
-    migrations: &[Migration],
+    migrations: Steps<'_>,
     seeders: &[Seeder],
     operation: Operation,
     mode: Mode,
@@ -276,7 +284,7 @@ pub(super) async fn maintain_server_fleet_target(
     );
     let result = async {
         registry.verifier().require_central()?;
-        let plan = Plan::new(migrations, seeders, operation, mode)?;
+        let plan = Plan::fleet(migrations, seeders, operation, mode)?;
         let _exclusive = registry.lock_stopped_workers()?;
         if mode == Mode::Preview {
             return registry
@@ -491,6 +499,7 @@ impl SqliteRegistry {
 }
 
 pub(super) struct Plan<'a> {
+    native: Option<native::ScopedFiles<'a>>,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(super) schema: Option<server_schema::Task<'a>>,
     pub(super) reviewed: Option<&'a [Change]>,
@@ -521,6 +530,7 @@ impl<'a> Plan<'a> {
     #[cfg(feature = "mysql")]
     pub(super) fn preview(&self) -> Self {
         Self {
+            native: self.native.clone(),
             mode: Mode::Preview,
             ..*self
         }
@@ -539,6 +549,7 @@ impl<'a> Plan<'a> {
             ));
         }
         Ok(Self {
+            native: None,
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             schema: None,
             reviewed: None,
@@ -555,6 +566,9 @@ impl<'a> Plan<'a> {
         tenant: &TenantId,
         connection: &Connection,
     ) -> laravel::Result<Report> {
+        if let Some(result) = self.native_report(registry, tenant, connection).await {
+            return result?;
+        }
         Box::pin(connection.transaction(async |tx| {
             let report = self.server_report(tx, tenant).await?;
             registry.verifier().require_central()?;
@@ -585,6 +599,14 @@ impl<'a> Plan<'a> {
         tx: &mut Transaction<'_>,
         tenant: &TenantId,
     ) -> laravel::Result<Report> {
+        if self.native.is_none()
+            && !self.migrations.is_empty()
+            && tx.schema().has_table("migrations").await?
+        {
+            return Err(invalid(
+                "Review Laravel history before switching to reversible steps",
+            ));
+        }
         let CentralReport { applied, changes } =
             self.run_steps(tx, &tenant.canonical_bytes()).await?;
         Ok(Report {

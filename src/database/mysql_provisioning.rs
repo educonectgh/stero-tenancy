@@ -64,7 +64,7 @@ impl super::maintenance::ServerLifecycle for MySqlProvisioner {
     async fn maintain_fleet_target(
         &self,
         expected: &RegistryRevision,
-        migrations: &[Migration],
+        migrations: super::maintenance::Steps<'_>,
         seeders: &[Seeder],
         operation: Operation,
         mode: Mode,

@@ -6,7 +6,8 @@ Register `provider::TenancyConsoleProvider::default()` once in `with_providers`.
 The [example host](../examples/console_host.rs) lists commands without adding
 HTTP ingress or connecting to storage. Run `cargo run --locked --example console_host --no-default-features -- list`
 for `tenancy:install`. With `--features postgres` the list also includes
-`tenancy:fleet` and `tenancy:run` because PostgreSQL enables the SQLite feature.
+the [tenant commands](../docs/TENANT_COMMANDS.md) and the compatibility
+entry point `tenancy:fleet` because PostgreSQL enables the SQLite feature.
 
 For installation in a console-only host with a package database driver,
 configure [CentralTenancy](../installer/README.md#enable-central-schema-installation)
@@ -136,25 +137,28 @@ Use the [console provider setup](#console-only-hosts) and bind `FleetConsole` on
 
 For offline SQLite use `preview_fleet` with explicit active IDs, review every report, then `confirm` with a limit of 1–32 and an application authorization decision per report. Stop applies between waves. Confirmation, schema load and compaction record durable receipts before tenant writes. Cancellation or a lost acknowledgement can leave a receipt unresolved even when a tenant commit survived. Inspect the affected ledgers and use `review_database_event` in a stopped-worker maintenance process before resuming affected tenants. Skipped work and acknowledged rollbacks may be previewed again. `preview_central_fresh` preserves tenant files. Additional cleanup requires `include_retired`, exact retired revisions and separate confirmation. Check `unresolved` and inspect physical state before retrying.
 
-### Fleet lifecycle commands
+### Tenant lifecycle commands
 
 Bind `FleetConsole::with_lifecycle(pool, tenant_migrations, tenant_seeders,
 central_migrations)` in the trusted operator application. The existing
 `with_migrations` method remains valid for migration, rollback and fresh;
 seeding requires an explicitly configured nonempty seeder manifest. Use
 one or more explicit `--tenant ID` selectors, or `--all` for the configured
-pool's active allocations, with operation flags after the separator:
+pool's active allocations. See [Laravel tenant files](../docs/TENANT_COMMANDS.md)
+for forward migrations. Fresh is available for managed reversible steps only.
 
 ```sh
-tenancy:fleet rollback --tenant school-a -- --preview
-tenancy:fleet rollback --tenant school-a -- --confirm
-tenancy:fleet fresh --tenant school-a -- --preview
-tenancy:fleet fresh --tenant school-a -- --confirm
-tenancy:fleet seed --tenant school-a -- --preview
-tenancy:fleet seed --tenant school-a
+tenancy:list --all
+tenancy:migrate --tenant school-a --preview
+tenancy:migrate --tenant school-a
+tenancy:seed --tenant school-a --preview
+tenancy:seed --tenant school-a
+tenancy:fresh --tenant school-a --preview
+tenancy:fresh --tenant school-a --confirm
 ```
 
-`rollback` reverses only the last applied migration. `fresh` reverses the
+Existing `tenancy:fleet` scripts retain their previous syntax and reversible
+manifest handling, including legacy rollback. `tenancy:fresh` reverses the
 managed migrations, clears their seeder history and reapplies migrations;
 run `seed` separately. It does not drop unmanaged tables or the allocation
 marker. `seed` applies outstanding named seeders once, after all migrations.

@@ -145,7 +145,12 @@ impl ServiceProvider for TenancyConsoleProvider {
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
         {
+            use crate::durable::console::commands;
             app.commands()
+                .add::<commands::List>()
+                .add::<commands::Migrate>()
+                .add::<commands::Fresh>()
+                .add::<commands::Seed>()
                 .add::<crate::durable::console::FleetCommand>()
                 .add::<run::Run>();
             run::bind(app);

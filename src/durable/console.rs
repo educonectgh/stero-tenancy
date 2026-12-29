@@ -1,4 +1,5 @@
 //! Register only in the trusted operator application.
+pub(crate) mod commands;
 use super::{
     DurableAuthority, DurableCandidate,
     execution::{FailurePolicy, Outcome, Selection},
@@ -23,7 +24,7 @@ use std::{
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 type ExpiryService =
     Box<dyn Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Task<u64> + Send + Sync>;
-use crate::database::maintenance::{Migration, Mode, Operation, Report, Seeder};
+use crate::database::maintenance::{Migration, Mode, Operation, Report, Seeder, TenantMigrations};
 use crate::persistent_registry::fleet::{SqliteFiles, SqliteTemplate};
 struct MaintenanceRequest {
     operation: Operation,
@@ -134,18 +135,22 @@ impl FleetConsole {
     pub fn with_lifecycle<T: SqliteTemplate>(
         mut self,
         pool: Arc<Pool<SqliteFiles<T>>>,
-        tenant: Vec<Migration>,
+        tenant: impl Into<TenantMigrations>,
         seeders: Vec<Seeder>,
         central: Vec<Migration>,
     ) -> Self {
-        if self.migrations.is_some() && self.central_steps.is_none() {
+        if !pool.belongs_to(self.issuer.registry())
+            || (self.migrations.is_some() && self.central_steps.is_none())
+        {
             self.lifecycle_conflict = true;
             return self;
         }
         self.central_steps = Some(central);
-        let steps = Arc::new(tenant);
+        let steps = Arc::<TenantMigrations>::new(tenant.into());
+        let issuer = self.issuer.authority.clone();
         let seeders = Arc::new(seeders);
         self.migrations = Some(Box::new(move |ids, all, request, operator| {
+            let issuer = issuer.clone();
             let steps = steps.clone();
             let seeders = seeders.clone();
             let pool = pool.clone();
@@ -153,6 +158,7 @@ impl FleetConsole {
                 if request.operation == Operation::Seed && seeders.is_empty() {
                     return Err(ScopeError::Conflict.into());
                 }
+                steps.validate(request.operation, request.pending)?;
                 let mut targets = pool.migration_targets(request.pending).await?;
                 if !all {
                     let wanted: HashSet<_> = ids.iter().collect();
@@ -161,6 +167,10 @@ impl FleetConsole {
                         return Err(ScopeError::Conflict.into());
                     }
                 }
+                let plans = targets
+                    .iter()
+                    .map(|id| steps.for_target(&issuer, id))
+                    .collect::<Result<Vec<_>>>()?;
                 // Authorize all options and targets before touching any allocation.
                 if targets.is_empty()
                     || targets
@@ -170,12 +180,12 @@ impl FleetConsole {
                     return Err(ScopeError::Conflict.into());
                 }
                 let mut results = Vec::new();
-                for id in targets {
+                for (id, plan) in targets.into_iter().zip(plans) {
                     let report = pool
-                        .maintain_allocation(
+                        .maintain_steps(
                             &id,
                             request.pending,
-                            &steps,
+                            plan,
                             &seeders,
                             request.operation,
                             request.mode,
@@ -196,10 +206,10 @@ impl FleetConsole {
     pub fn with_postgres_lifecycle(
         self,
         provisioner: Arc<crate::database::PostgresProvisioner>,
-        tenant: Vec<Migration>,
+        tenant: impl Into<TenantMigrations>,
         seeders: Vec<Seeder>,
     ) -> Result<Self> {
-        self.with_server_lifecycle(provisioner, tenant, seeders)
+        self.with_server_lifecycle(provisioner, tenant.into(), seeders)
     }
 
     /// Register dedicated MySQL or MariaDB allocations. Retains the selected
@@ -208,17 +218,17 @@ impl FleetConsole {
     pub fn with_mysql_lifecycle(
         self,
         provisioner: Arc<crate::database::MySqlProvisioner>,
-        tenant: Vec<Migration>,
+        tenant: impl Into<TenantMigrations>,
         seeders: Vec<Seeder>,
     ) -> Result<Self> {
-        self.with_server_lifecycle(provisioner, tenant, seeders)
+        self.with_server_lifecycle(provisioner, tenant.into(), seeders)
     }
 
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     fn with_server_lifecycle<P: crate::database::maintenance::ServerLifecycle>(
         mut self,
         provisioner: Arc<P>,
-        tenant: Vec<Migration>,
+        tenant: TenantMigrations,
         seeders: Vec<Seeder>,
     ) -> Result<Self> {
         if self.migrations.is_some() || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry())
@@ -226,8 +236,10 @@ impl FleetConsole {
             return Err(ScopeError::Conflict.into());
         }
         let steps = Arc::new(tenant);
+        let issuer = self.issuer.authority.clone();
         let seeders = Arc::new(seeders);
         self.migrations = Some(Box::new(move |ids, all, request, operator| {
+            let issuer = issuer.clone();
             let steps = steps.clone();
             let seeders = seeders.clone();
             let provisioner = provisioner.clone();
@@ -235,6 +247,7 @@ impl FleetConsole {
                 if request.pending || (request.operation == Operation::Seed && seeders.is_empty()) {
                     return Err(ScopeError::Conflict.into());
                 }
+                steps.validate(request.operation, request.pending)?;
                 let wanted: HashSet<_> = ids.iter().collect();
                 let mut targets: Vec<_> = provisioner
                     .registry()
@@ -248,6 +261,11 @@ impl FleetConsole {
                     })
                     .map(|row| row.revision().clone())
                     .collect();
+                targets.sort_by_cached_key(|revision| revision.tenant_id().canonical_bytes());
+                let plans = targets
+                    .iter()
+                    .map(|revision| steps.for_target(&issuer, revision.tenant_id()))
+                    .collect::<Result<Vec<_>>>()?;
                 if targets.is_empty()
                     || (!all && (wanted.len() != ids.len() || targets.len() != ids.len()))
                     || targets.iter().any(|revision| {
@@ -260,13 +278,12 @@ impl FleetConsole {
                 {
                     return Err(ScopeError::Conflict.into());
                 }
-                targets.sort_by_cached_key(|revision| revision.tenant_id().canonical_bytes());
                 let mut results = Vec::new();
-                for revision in targets {
+                for (revision, plan) in targets.into_iter().zip(plans) {
                     let report = provisioner
                         .maintain_fleet_target(
                             &revision,
-                            &steps,
+                            plan,
                             &seeders,
                             request.operation,
                             request.mode,
@@ -306,6 +323,7 @@ impl FleetConsole {
     }
 }
 
+/// Compatibility entry point for existing scripts and advanced administration.
 #[derive(clap::Parser)]
 #[command(name = "tenancy:fleet")]
 pub struct FleetCommand {
@@ -386,7 +404,8 @@ impl FleetCommand {
             if command == "exit" && args.is_empty() {
                 return Ok(0);
             }
-            if matches!(command, "exit" | "shell" | "tenancy:fleet")
+            if matches!(command, "exit" | "shell")
+                || command.starts_with("tenancy:")
                 || !command.starts_with(|ch: char| ch.is_ascii_alphanumeric())
                 || args.iter().any(|arg| {
                     let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
@@ -715,8 +734,14 @@ impl FleetCommand {
 #[laravel::console::command]
 impl FleetCommand {
     async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
+        self.execute(console, &service).await
+    }
+}
+
+impl FleetCommand {
+    async fn execute(self, console: &mut Console, service: &FleetConsole) -> u8 {
         if self.command == "shell" {
-            return self.shell(console, &service).await.unwrap_or_else(|_| {
+            return self.shell(console, service).await.unwrap_or_else(|_| {
                 console.error("Tenant shell closed.");
                 1
             });
@@ -724,10 +749,15 @@ impl FleetCommand {
         let Ok(grant) = service.issuer.authority.grant_central() else {
             return 1;
         };
-        run_central(grant, self.dispatch(console, &service))
+        run_central(grant, self.dispatch(console, service))
             .await
             .ok()
             .and_then(Result::ok)
-            .unwrap_or(1)
+            .unwrap_or_else(|| {
+                console.error(
+                    "Tenant operation failed. Check selection, permissions and supported options.",
+                );
+                1
+            })
     }
 }

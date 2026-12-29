@@ -174,6 +174,10 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
 }
 
 impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
+    pub(crate) fn belongs_to(&self, registry: &Arc<SqliteRegistry>) -> bool {
+        Arc::ptr_eq(&self.registry, registry)
+    }
+
     /// Explicit IDs from the pool selector only. Pending files have no
     /// registry record, grant or routable identity. A claim cannot overlap.
     pub async fn migrate_allocation(
@@ -203,6 +207,26 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
         id: &TenantId,
         include_pending: bool,
         migrations: &[crate::database::maintenance::Migration],
+        seeders: &[crate::database::maintenance::Seeder],
+        operation: crate::database::maintenance::Operation,
+        mode: crate::database::maintenance::Mode,
+    ) -> Result<crate::database::maintenance::Report> {
+        self.maintain_steps(
+            id,
+            include_pending,
+            crate::database::maintenance::Steps::Reversible(migrations),
+            seeders,
+            operation,
+            mode,
+        )
+        .await
+    }
+
+    pub(crate) async fn maintain_steps(
+        &self,
+        id: &TenantId,
+        include_pending: bool,
+        migrations: crate::database::maintenance::Steps<'_>,
         seeders: &[crate::database::maintenance::Seeder],
         operation: crate::database::maintenance::Operation,
         mode: crate::database::maintenance::Mode,

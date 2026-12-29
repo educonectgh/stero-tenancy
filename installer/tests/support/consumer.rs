@@ -1,0 +1,169 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+
+#[test]
+fn legacy_tenant_files_stop_publication_before_writes() {
+    let dir = fixture();
+    let root = dir.path();
+    let old = root.join("database/tenant_migrations");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("existing.rs"), "// existing").unwrap();
+    assert!(!install(root).status.success());
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    assert!(!root.join("src/config/tenancy.rs").exists());
+    assert!(!root.join("database/migrations/tenant").exists());
+    assert_eq!(
+        fs::read_to_string(old.join("existing.rs")).unwrap(),
+        "// existing"
+    );
+}
+
+fn configure_schools(root: &Path) {
+    let private = root.join("private");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["db", "disk"] {
+        fs::create_dir(private.join(name)).unwrap();
+    }
+    let central = private.join("central.sqlite");
+    fs::write(&central, []).unwrap();
+    fs::set_permissions(&central, fs::Permissions::from_mode(0o600)).unwrap();
+    let uid: u32 = success(Command::new("id").arg("-u").output().unwrap())
+        .trim()
+        .parse()
+        .unwrap();
+    fs::write(
+        root.join("src/schools.rs"),
+        include_str!("schools.rs").replace("UID: u32 = 0", &format!("UID: u32 = {uid}")),
+    )
+    .unwrap();
+    let main = root.join("src/main.rs");
+    let entry = fs::read_to_string(&main).unwrap() + "\nmod schools;\n";
+    fs::write(&main, &entry).unwrap();
+    let provider = root.join("src/providers/tenant_service_provider.rs");
+    let config = root.join("src/config/tenancy.rs");
+    let custom = fs::read_to_string(&provider).unwrap().replace(
+        "providers.add(ConfiguredTenancyProvider::default());",
+        r#"providers.add(ConfiguredTenancyProvider::default().extension(
+            rust_tenancy_lab::provider::Facility::Fleet, "schools", |app, _| {
+                app.singleton(|_| crate::schools::operations());
+                Ok(())
+            }
+        ));"#,
+    );
+    let settings = fs::read_to_string(&config)
+        .unwrap()
+        .replace(
+            "config.set(tenancy);",
+            "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
+        )
+        .replace("config.set(CentralTenancy::default());", "");
+    fs::write(&provider, &custom).unwrap();
+    fs::write(&config, &settings).unwrap();
+    fs::write(
+        root.join("database/migrations/tenant/0001_records.rs"),
+        r#"pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+            tx.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT)").statement().await?;
+            tx.query("INSERT INTO records VALUES (1, 'school-a-only')").statement().await?;
+            Ok(())
+        }"#,
+    )
+    .unwrap();
+    success(install(root));
+    assert_eq!(fs::read_to_string(main).unwrap(), entry);
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+    assert_eq!(fs::read_to_string(provider).unwrap(), custom);
+}
+
+#[test]
+fn fresh_sqlite_consumer_runs_one_tenant_through_the_generated_provider() {
+    let dir = fixture();
+    let root = dir.path();
+    let manifest = root.join("Cargo.toml");
+    let dependencies = r#"[dependencies]
+sha2 = "=0.11.3"
+rustix = { version = "=1.1.6", features = ["process"] }"#;
+    let host = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("[dependencies]", dependencies);
+    fs::write(manifest, host).unwrap();
+    let main = MAIN.replace(
+        "Application::configure().create()",
+        "Application::configure().with_migrations(central_files()).create()",
+    );
+    fs::write(
+        root.join("src/main.rs"),
+        main + "\nlaravel::db::migrations!(fn central_files = \"database/migrations\");\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("database/migrations")).unwrap();
+    fs::write(
+        root.join("database/migrations/0000_central.rs"),
+        r#"pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+            tx.query("CREATE TABLE central_only (id INTEGER PRIMARY KEY)").statement().await?;
+            Ok(())
+        }"#,
+    )
+    .unwrap();
+    cargo(root, &["generate-lockfile"]);
+    success(install(root));
+    let list = cargo(root, &["run", "--locked", "--", "list"]);
+    assert!(list.contains("tenancy:migrate"));
+    assert!(!list.contains("tenancy:rollback"));
+    for name in ["tenancy:list", "tenancy:migrate", "tenancy:fresh", "tenancy:seed"] {
+        let help = cargo(root, &["run", "--locked", "--", name, "--help"]);
+        assert!(help.contains("--tenant") && help.contains("--all"));
+        assert!(!help.contains("--central"));
+    }
+    assert!(!root.join("private").exists());
+    configure_schools(root);
+    let test = |name: &str| {
+        let output = cargo(
+            root,
+            &["test", "--locked", "--bin", "tenancy-install-fixture", name],
+        );
+        assert!(output.contains("1 passed"), "{output}");
+    };
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO"))
+            .args(["run", "--locked", "--"])
+            .args(args)
+            .env(
+                "CARGO_TARGET_DIR",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
+            )
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    test("prepare_schools");
+    success(run(&["list"]));
+    let central = root.join("private/central.sqlite");
+    assert_eq!(fs::metadata(central).unwrap().len(), 0);
+    for _ in 0..2 {
+        success(run(&["migrate", "--database", "central", "--force"]));
+        success(run(&["tenancy:install"]));
+    }
+    let listed = success(run(&["tenancy:list", "--all"]));
+    let ids: Vec<_> = listed
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|id| id.starts_with("key:"))
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!run(&["tenancy:migrate", "--all"]).status.success());
+    assert!(
+        !run(&["tenancy:fresh", "--tenant", ids[0], "--preview"])
+            .status
+            .success()
+    );
+    success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
+    for count in [1, 0] {
+        let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));
+        assert!(output.contains(&format!("{count} changes")));
+    }
+    let report = |id: &str| run(&["tenancy:run", "--tenant", id, "--", "school:report"]);
+    assert!(success(report("00000000-0000-4000-8000-000000000001")).contains("school-a-only"));
+    assert!(!report("00000000-0000-4000-8000-000000000002").status.success());
+    test("verify_schools");
+}

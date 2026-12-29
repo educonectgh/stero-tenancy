@@ -16,8 +16,21 @@ use tokio::sync::oneshot;
 #[path = "support/fleet_lifecycle.rs"]
 mod fleet_lifecycle;
 
+#[path = "support/native_lifecycle.rs"]
+mod native_lifecycle;
+
 #[tokio::test]
 async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Result<()> {
+    postgres_lifecycle(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires a separate fresh disposable PostgreSQL fleet fixture"]
+async fn postgres_native_tenant_files() -> laravel::Result<()> {
+    postgres_lifecycle(true).await
+}
+
+async fn postgres_lifecycle(native_files: bool) -> laravel::Result<()> {
     use rust_tenancy_lab::durable::console::FleetConsole;
 
     let options = PostgresOptions::new()
@@ -63,6 +76,23 @@ async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Res
         Ok::<_, laravel::Error>((registry, provisioner))
     })
     .await??;
+    if native_files {
+        issuer.activate(&"a".parse()?)?;
+        issuer.activate(&"b".parse()?)?;
+        return native_lifecycle::exercise_server(
+            &issuer,
+            &registry,
+            |files| {
+                FleetConsole::new(
+                    DurableAuthority::new(issuer.clone(), registry.clone())?,
+                    Arc::new(fleet_lifecycle::Admin),
+                )
+                .with_postgres_lifecycle(provisioner.clone(), files, vec![])
+            },
+            |name| native(options.clone().database(name)),
+        )
+        .await;
+    }
     let (migrations, seeders) = fleet_lifecycle::manifests();
     let service = FleetConsole::new(
         DurableAuthority::new(issuer.clone(), registry.clone())?,

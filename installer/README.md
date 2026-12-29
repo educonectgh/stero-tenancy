@@ -1,10 +1,14 @@
 # Publish the tenancy application integration
 
+Follow the [tenant command quickstart](../docs/TENANT_COMMANDS.md) after installation.
+If a previous `database/tenant_migrations/` directory exists, stop and
+reconcile the files and each tenant's migration history before publishing.
+
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
 `src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
 templates in `database/tenancy_migrations/central/`, and an empty
-`database/tenant_migrations/` directory. Model and route modules are wired in
+`database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. The central
 templates are staged outside the ordinary Laravel migration set until the
 driver-independent registry is reviewed and explicitly selected. Neither

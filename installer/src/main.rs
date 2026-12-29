@@ -234,7 +234,14 @@ fn install(root: &Path) -> io::Result<()> {
         }
         plan.push((path, *contents, present));
     }
-    let (tenant_migrations, _) = checked_path(&root, "database/tenant_migrations", true)?;
+    let (legacy, present) = checked_path(&root, "database/tenant_migrations", true)?;
+    if present {
+        return Err(at(
+            &legacy,
+            "review the previous tenant files and migration history before using database/migrations/tenant",
+        ));
+    }
+    let (tenant_migrations, _) = checked_path(&root, "database/migrations/tenant", true)?;
 
     for (path, contents, present) in plan {
         publish(&path, contents, present)?;

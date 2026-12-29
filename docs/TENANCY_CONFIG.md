@@ -103,7 +103,7 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 contracts and are deliberately not unrestricted ORM writers. The installer
 publishes native Laravel migration templates under
 `database/tenancy_migrations/central/`, separately from Laravel's usual
-application migrations, and an empty `database/tenant_migrations/` directory.
+application migrations, and an empty `database/migrations/tenant/` directory.
 The native registry tables are staged for the independently reviewed
 driver-independent registry implementation. Do **not** register/run them as
 a second authoritative central registry or switch existing tenants to them.

@@ -1,5 +1,13 @@
 # Project status
 
+## Tenant command and migration review (#72–74)
+
+The [consumer workflow](TENANT_COMMANDS.md) adds direct tenant commands,
+an opt-in Laravel migration set, and disposable application and driver
+fixtures. It retains existing maintenance authority. Compilation and runtime
+verification are pending. Recheck standard central publication (#69) and
+Laravel connection resolution (#71) on the combined base before sign-off.
+
 Durable roadmap step 5 (#65, based on merged #64) adds native V4 receipt
 reservation and exact replay, atomic exclusion of admission and lifecycle
 changes while an effect is unresolved, and durable inspection after

@@ -5,6 +5,10 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "support/consumer.rs"]
+mod consumer;
+
 const MAIN: &str = r#"use laravel::Application;
 
 fn main() -> std::process::ExitCode {
@@ -298,7 +302,7 @@ pub fn configure() -> ApplicationBuilder {
     for path in published {
         assert!(root.join(path).is_file());
     }
-    assert!(root.join("database/tenant_migrations").is_dir());
+    assert!(root.join("database/migrations/tenant").is_dir());
 
     for pass in 0..2 {
         if pass == 1 {
@@ -340,7 +344,15 @@ pub fn configure() -> ApplicationBuilder {
         commands.sort_unstable();
         assert_eq!(
             commands,
-            ["tenancy:fleet", "tenancy:install", "tenancy:run"]
+            [
+                "tenancy:fleet",
+                "tenancy:fresh",
+                "tenancy:install",
+                "tenancy:list",
+                "tenancy:migrate",
+                "tenancy:run",
+                "tenancy:seed",
+            ]
         );
     }
     assert_eq!(fs::read(root.join("Cargo.lock")).unwrap(), lock);
