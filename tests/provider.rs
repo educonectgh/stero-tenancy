@@ -85,19 +85,111 @@ fn memory(issuer: &Authority) -> Memory {
     }
 }
 
+fn console_app(provider: TenancyConsoleProvider) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_routing(|routes, _| {
+            routes.routes(|router| {
+                router.get("/health", || async { "healthy" });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn console_provider_lists_enabled_commands_without_host_services() {
+    let app = console_app(TenancyConsoleProvider::default());
+    let list = app.command("list").await;
+    list.assert_successful();
+    let mut names: Vec<_> = list
+        .output()
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| name.starts_with("tenancy:"))
+        .collect();
+    names.sort_unstable();
+    #[cfg(feature = "sqlite")]
+    assert_eq!(names, ["tenancy:fleet", "tenancy:install"]);
+    #[cfg(not(feature = "sqlite"))]
+    assert_eq!(names, ["tenancy:install"]);
+
+    app.get("/health").await.assert_ok().assert_see("healthy");
+    app.command("tenancy:install").await.assert_failed();
+    #[cfg(feature = "sqlite")]
+    app.command("tenancy:fleet list --all")
+        .await
+        .assert_failed();
+}
+
+#[tokio::test]
+async fn console_provider_only_migrates_on_explicit_install() {
+    let issuer = Authority::new();
+    let store = memory(&issuer);
+    let app = console_app(
+        TenancyConsoleProvider::default().with_schema(issuer.verifier(), store.clone()),
+    );
+    app.command("list").await.assert_successful();
+    assert!(store.steps.lock().unwrap().is_empty());
+    app.command("tenancy:install").await.assert_successful();
+    assert_eq!(store.steps.lock().unwrap().len(), 2);
+}
+
+fn gateway(issuer: Authority) -> Gateway<Catalog, Catalog> {
+    let pipeline = Pipeline::new(issuer.verifier(), vec![]).unwrap();
+    let config = Config {
+        routes: vec![Route::new("/show", Mode::Tenant, Host::Domain)],
+        ..Default::default()
+    };
+    Gateway::new(issuer, Catalog, Catalog, config, pipeline).unwrap()
+}
+
+#[tokio::test]
+async fn mixed_providers_only_install_with_one_schema() {
+    for console_first in [true, false] {
+        for console_configured in [true, false] {
+            let http_issuer = Authority::new();
+            let http_store = memory(&http_issuer);
+            let console_issuer = Authority::new();
+            let console_store = memory(&console_issuer);
+            let http = TenancyProvider::new(gateway(http_issuer), http_store.clone());
+            let mut console = TenancyConsoleProvider::default();
+            if console_configured {
+                console = console.with_schema(console_issuer.verifier(), console_store.clone());
+            }
+            let app = Application::configure()
+                .replace_env(Env::default())
+                .with_providers(move |providers| {
+                    if console_first {
+                        providers.add(console).add(http);
+                    } else {
+                        providers.add(http).add(console);
+                    }
+                })
+                .create();
+
+            let install = app.command("tenancy:install").await;
+            if console_configured {
+                install.assert_failed();
+                assert!(http_store.steps.lock().unwrap().is_empty());
+            } else {
+                install.assert_successful();
+                assert_eq!(http_store.steps.lock().unwrap().len(), 2);
+            }
+            assert!(console_store.steps.lock().unwrap().is_empty());
+        }
+    }
+}
+
 fn app(
     issuer: Authority,
     store: impl CentralSchema,
     count: Arc<AtomicUsize>,
     duplicate: bool,
 ) -> Application {
-    let pipeline = Pipeline::new(issuer.verifier(), vec![]).unwrap();
-    let config = Config {
-        routes: vec![Route::new("/show", Mode::Tenant, Host::Domain)],
-        ..Default::default()
-    };
-    let gateway = Gateway::new(issuer, Catalog, Catalog, config, pipeline).unwrap();
-    let provider = TenancyProvider::new(gateway, store)
+    let provider = TenancyProvider::new(gateway(issuer), store)
         .feature("metrics", true, move |_| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(())

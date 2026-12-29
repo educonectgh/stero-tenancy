@@ -1,5 +1,10 @@
 # Project status
 
+Issue #43 adds [console-only registration](../src/README.md#console-only-hosts)
+for installation and feature-enabled fleet commands. The HTTP provider retains
+its existing ingress and installation behavior. The host still owns authorization
+and storage configuration.
+
 **Phase 5B and 5C signed off on 28 December 2026 for the tested Linux lab.** The owner accepted the [exact-commit local evidence](#phase-5-sign-off-evidence) for 31 mandatory requirements. PR #40 merged at `a9ec967` and PR #39 at `6eb63ab`. The [remaining full-parity work](#remaining-full-parity-work) tracks the boundaries of that approval.
 
 **Phase 5A signed off on 28 December 2026 for the single-host Linux/SQLite lifecycle lab.** The [owner decision and exact-commit CI evidence](PHASE_5A.md#owner-sign-off) cover eight rows on Laravel Rust 0.7.0.

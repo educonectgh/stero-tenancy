@@ -318,7 +318,7 @@ async fn db_28_cancelled_commit_keeps_receipt_and_blocks_admission() -> laravel:
     }).await?
 }
 use laravel::{console::clap, testing::MakesConsoleRequests};
-use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
+use rust_tenancy_lab::durable::console::{CommandOutput, FleetConsole, Operator};
 
 #[derive(clap::Parser)]
 #[command(name = "probe")]
@@ -396,8 +396,8 @@ fn fleet_app(node: &Node, operator: Arc<dyn Operator>) -> Application {
         .with_services(move |services| {
             services.instance(service);
         })
-        .with_commands(|commands, _| {
-            commands.add::<FleetCommand>();
+        .with_providers(|providers| {
+            providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default());
         })
         .create()
 }
