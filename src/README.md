@@ -6,13 +6,64 @@ Register `provider::TenancyConsoleProvider::default()` once in `with_providers`.
 The [example host](../examples/console_host.rs) lists commands without adding
 HTTP ingress or connecting to storage. Run `cargo run --locked --example console_host --no-default-features -- list`
 for `tenancy:install`. With `--features postgres` the list also includes
-`tenancy:fleet` because PostgreSQL enables the SQLite registry feature.
+`tenancy:fleet` and `tenancy:run` because PostgreSQL enables the SQLite feature.
 
 For installation, call `.with_schema(issuer.verifier(), central_store)` on the
 provider. For fleet operations, bind a `durable::console::FleetConsole` with
 the host's registry authority and operator in `with_services`. Commands fail
 without their services. Keep new package commands in this provider under
 their existing feature gates and update the expected list in `tests/provider.rs`.
+
+### Running a tenant report
+
+Use the default `sqlite` feature on a Unix host with Laravel for Rust 0.7.0.
+Start with the [application](../examples/tenant_report/main.rs) and its
+[config/tenancy.rs](../examples/tenant_report/config/tenancy.rs). Register
+`TenancyConsoleProvider::default()` once and load the file with
+`.with_config(tenancy::configure)`. The file uses Laravel's `Config::set`
+to supply a `rust_tenancy_lab::provider::Tenancy` section.
+
+- `tenants: Vec<(String, PathBuf)>` maps unique text IDs to distinct, existing
+  SQLite files by absolute path. The example reads `SCHOOL_A_DB` and
+  `SCHOOL_B_DB` from `Env`. Keep these paths and their parent directories
+  under trusted control, separate from the central database and stable for
+  the host's lifetime. Restart the process after changing the mapping.
+- `permissions: Vec<RunPermission>` grants exact invocations.
+  `RunPermission::new::<Report>(1000, "school-a", &["--label", "Morning report"])`
+  authorizes only the specified command type, tenant and ordered arguments.
+  Replace 1000 with the trusted operator's numeric Unix UID. Both real and
+  effective UIDs must match. Accounts sharing a UID share permissions.
+  Protect the config and environment from callers. Never take operator
+  identity or database paths from forwarded arguments.
+
+Each existing application database in the example has a `records` table
+with an integer primary key `id` and a text `marker` at ID 1. No package
+schema, registry setup or `tenancy:install` step is required. Listing commands
+does not open the catalog. Run the example from this repository with
+
+```sh
+export SCHOOL_A_DB=/srv/schools/a.sqlite SCHOOL_B_DB=/srv/schools/b.sqlite
+cargo run --locked --example tenant_report -- list
+cargo run --locked --example tenant_report -- tenancy:run --tenant school-a -- school:report --label 'Morning report'
+```
+
+In the host binary the syntax is
+`cargo run --locked -- tenancy:run --tenant ID -- COMMAND [ARG ...]`.
+Select exactly one tenant. The first token after the separator names the
+configured command. The rest go to its clap parser as individual arguments,
+including flags and spaces. There is no shell expansion by the runner.
+Unknown tenants, extra arguments, missing permissions and unavailable
+databases fail before the handler runs. The handler's exit code is preserved.
+
+Only allow trusted, short-lived Laravel `Command` types that use
+`Inject<TenantConnection>` for tenant data. The provider resolves that
+connection inside the admitted scope and checks the selected SQLite database
+before dispatch. It never switches Laravel's default connection or redirects
+ordinary `laravel::db` calls. The command type is invoked directly, so it
+needs no public top-level registration. Commands requiring isolation locks,
+ticks, long-running commands and `tenancy:*` commands are unsupported.
+This workflow does not provision databases, run migrations or provide
+durable admission for a changing fleet.
 
 ## Phase 5B review boundaries
 

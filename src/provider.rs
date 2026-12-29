@@ -1,4 +1,9 @@
 //! Laravel provider and authorized, storage-neutral central schema installation.
+#[cfg(feature = "sqlite")]
+mod run;
+#[cfg(feature = "sqlite")]
+pub use run::{RunPermission, Tenancy};
+
 use crate::{
     AuthorityVerifier, CentralGrant, ScopeError, current_tenant,
     identification::{Directory, Gateway, Ingress, Policy},
@@ -96,7 +101,8 @@ impl Installer {
     }
 }
 
-/// Registers the package CLI without HTTP ingress. Supply a central schema
+/// Registers the package CLI without HTTP ingress. Configure the Tenancy
+/// section for read-only application reports. Supply a central schema
 /// to enable installation and bind an authorized FleetConsole separately
 /// for fleet operations on builds with SQLite support.
 #[derive(Default)]
@@ -119,8 +125,12 @@ impl ServiceProvider for TenancyConsoleProvider {
         }
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
-        app.commands()
-            .add::<crate::durable::console::FleetCommand>();
+        {
+            app.commands()
+                .add::<crate::durable::console::FleetCommand>()
+                .add::<run::Run>();
+            run::bind(app);
+        }
     }
 }
 
