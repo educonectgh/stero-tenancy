@@ -183,16 +183,49 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
         preview: bool,
         migrations: &[crate::database::maintenance::Migration],
     ) -> Result<crate::database::maintenance::Report> {
+        use crate::database::maintenance::{Mode, Operation};
+        self.maintain_allocation(
+            id,
+            include_pending,
+            migrations,
+            &[],
+            Operation::Migrate,
+            if preview { Mode::Preview } else { Mode::Apply },
+        )
+        .await
+    }
+
+    /// Run the configured manifest against one pool-owned allocation. Only
+    /// migration supports pending files; all other operations require an
+    /// active drained tenant. Destructive operations require confirmation.
+    pub async fn maintain_allocation(
+        &self,
+        id: &TenantId,
+        include_pending: bool,
+        migrations: &[crate::database::maintenance::Migration],
+        seeders: &[crate::database::maintenance::Seeder],
+        operation: crate::database::maintenance::Operation,
+        mode: crate::database::maintenance::Mode,
+    ) -> Result<crate::database::maintenance::Report> {
         use crate::database::maintenance::{
-            migrate_pool_file, record_transaction_result, recorded_fleet,
+            Mode, Operation, maintain_pool_file, record_transaction_result, recorded_fleet,
         };
+        let preview = mode == Mode::Preview;
+        if (include_pending && operation != Operation::Migrate)
+            || (matches!(operation, Operation::RollbackLast | Operation::Fresh)
+                && mode == Mode::Apply)
+        {
+            return Err(invalid());
+        }
         let _guard = self.registry.lock_stopped_workers()?;
         let owner = self.registry
             .transact(async |tx| {
                 // Reserve the registry writer before checking lifecycle state.
-                tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
-                    .statement()
-                    .await?;
+                if !preview {
+                    tx.query("UPDATE tenancy_registry_meta SET schema_version = schema_version WHERE singleton = 1")
+                        .statement()
+                        .await?;
+                }
                 let allocation = slot(tx, &self.config.name, id).await?;
                 let row = self.registry.read_record(tx, id).await?;
                 match (allocation.stage.as_str(), row) {
@@ -212,7 +245,7 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
                 }
             })
             .await?;
-        let migrate = async || {
+        let maintain = async || {
             let connection = match self
                 .backend
                 .file(id)
@@ -234,25 +267,34 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
                 connection.close().await;
                 return Ok(Err(stale()));
             }
-            migrate_pool_file(&self.registry, id, &connection, migrations, preview).await
+            maintain_pool_file(
+                &self.registry,
+                id,
+                &connection,
+                migrations,
+                seeders,
+                operation,
+                mode,
+            )
+            .await
         };
         if preview {
-            return migrate().await?;
+            return maintain().await?;
         }
         if let Some(owner) = owner {
             return recorded_fleet(
                 &self.registry,
                 &[&owner],
-                crate::persistent_registry::DatabaseOperation::Migrate,
+                operation.into(),
                 async |tx, receipts| {
-                    let result = migrate().await;
+                    let result = maintain().await;
                     record_transaction_result(tx, receipts[0], &result).await?;
                     result
                 },
             )
             .await?;
         }
-        let result = migrate().await?;
+        let result = maintain().await?;
         self.registry
             .transact(async |tx| {
                 let allocation = slot(tx, &self.config.name, id).await?;

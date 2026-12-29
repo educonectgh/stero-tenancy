@@ -142,21 +142,21 @@ const LEDGER: &str = "tenancy_lab_maintenance";
 pub mod parallel;
 
 /// Reuse normal ledger planning and observe settlement of the pool file transaction.
-pub(crate) async fn migrate_pool_file(
+pub(crate) async fn maintain_pool_file(
     registry: &SqliteRegistry,
     tenant: &TenantId,
     connection: &Connection,
     migrations: &[Migration],
-    preview: bool,
+    seeders: &[Seeder],
+    operation: Operation,
+    mode: Mode,
 ) -> laravel::Result<laravel::Result<Report>> {
-    let plan = match Plan::new(
-        migrations,
-        &[],
-        Operation::Migrate,
-        if preview { Mode::Preview } else { Mode::Apply },
-    ) {
+    let plan = match Plan::new(migrations, seeders, operation, mode) {
         Ok(plan) => plan,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => {
+            connection.close().await;
+            return Ok(Err(error));
+        }
     };
     observed_transaction(registry, connection, async |tx| {
         plan.tenant_report(tx, tenant).await
