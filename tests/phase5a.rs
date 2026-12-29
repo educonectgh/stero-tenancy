@@ -244,8 +244,8 @@ central_test!(ops_14_migrate_routes_pending_opt_in, f, {
     };
     struct Admin;
     impl Operator for Admin {
-        fn permit(&self, name: &str, _: &[String], _: Option<&TenantId>) -> bool {
-            name == "migrate"
+        fn permit(&self, name: &str, args: &[String], _: Option<&TenantId>) -> bool {
+            name == "migrate" && (args.len() < 2 || args == ["--include-pending", "--preview"])
         }
         fn invoke(
             &self,
@@ -323,6 +323,9 @@ central_test!(ops_14_migrate_routes_pending_opt_in, f, {
             .len(),
         1
     );
+    app.command("tenancy:fleet migrate --all -- --preview --include-pending")
+        .await
+        .assert_successful();
     app.command("tenancy:fleet migrate --all -- --include-pending")
         .await
         .assert_successful();

@@ -154,8 +154,7 @@ impl FleetConsole {
                         return Err(ScopeError::Conflict.into());
                     }
                 }
-                // Authorize the exact submitted options for the complete
-                // selection before touching any allocation.
+                // Authorize all options and targets before touching any allocation.
                 if targets.is_empty()
                     || targets
                         .iter()
@@ -437,6 +436,11 @@ impl FleetCommand {
                 return Ok(0);
             }
             let maintenance = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
+            // Preserve the established tenant migrate policy argument order.
+            let mut args = self.args.clone();
+            if operation == Operation::Migrate {
+                args.sort_unstable();
+            }
             let request = MaintenanceRequest {
                 operation,
                 mode: if preview {
@@ -447,7 +451,7 @@ impl FleetCommand {
                     Mode::Apply
                 },
                 command: self.command.clone(),
-                args: self.args.clone(),
+                args,
                 pending,
             };
             let mut failed = false;
