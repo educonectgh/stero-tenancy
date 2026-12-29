@@ -8,11 +8,16 @@ HTTP ingress or connecting to storage. Run `cargo run --locked --example console
 for `tenancy:install`. With `--features postgres` the list also includes
 `tenancy:fleet` and `tenancy:run` because PostgreSQL enables the SQLite feature.
 
-For installation in a console-only host, call
-`.with_schema(issuer.verifier(), central_store)` on the provider. If the host
+For installation in a console-only host with a package database driver,
+configure [CentralTenancy](../installer/README.md#enable-central-schema-installation)
+with the explicit central connection and authorized operator UIDs. The
+package delegates the two protected-field changes to Laravel's native
+schema builder, without running unrelated application migrations. For a
+custom schema adapter, call
+`.with_schema(issuer.verifier(), central_store)` instead. If the host
 already uses `TenancyProvider`, register the default console provider and let
 the HTTP provider supply the schema. `tenancy:install` rejects configurations
-where both providers supply a schema. For fleet operations, bind a
+where multiple schema adapters are enabled. For fleet operations, bind a
 `durable::console::FleetConsole` with the host's registry authority and
 operator in `with_services`. Commands fail
 without their services. Keep new package commands in this provider under
@@ -153,15 +158,41 @@ tenancy:fleet seed --tenant school-a
 managed migrations, clears their seeder history and reapplies migrations;
 run `seed` separately. It does not drop unmanaged tables or the allocation
 marker. `seed` applies outstanding named seeders once, after all migrations.
-The pool console maintenance adapter supports dedicated SQLite files only.
-PostgreSQL/MySQL/MariaDB maintenance APIs remain separate (not routed through
-this pool CLI). No new lifecycle command accepts `--central` or pending
+For dedicated server databases, bind one of the same-registry provisioners
+instead of the SQLite pool:
+
+```rust
+// PostgreSQL (postgres feature)
+let service = FleetConsole::new(issuer, operator)
+    .with_postgres_lifecycle(provisioner, tenant_migrations, tenant_seeders)?;
+// MySQL or MariaDB (mysql feature), using its matching MySqlFlavor:
+let service = FleetConsole::new(issuer, operator)
+    .with_mysql_lifecycle(provisioner, tenant_migrations, tenant_seeders)?;
+```
+
+Use one maintenance backend per console. The provisioner must be created
+under its authorized central scope for the same registry, with trusted,
+immutable allocations and a separate control database. Provision and verify
+ownership before use; static report connection configuration is not a fleet
+maintenance configuration. Register the service through `with_services` and
+the existing console provider. `--all` selects active mapped allocations only;
+an explicit unmapped, duplicate or retired ID is rejected. Server commands
+use the same syntax and additionally support tenant `migrate`. They do not
+support pending allocations or central migration through the server adapter.
+No new lifecycle command accepts `--central` or pending
 allocations; `migrate` retains its existing opt-in pending and separate central
 behavior. Every target and its complete options must pass operator policy
 before any mutation. Work requires drained tenants and stopped workers,
 uses the existing transaction/receipt reconciliation, and reports preview,
 success or failure per target. An acknowledged rollback can be retried;
 inspect unresolved receipts before repeating uncertain operations.
+For PostgreSQL, acknowledged transaction rollbacks may be retried; uncertain
+commits require receipt reconciliation. MySQL/MariaDB can implicitly commit
+DDL: failed maintenance can leave an unconfirmed receipt and physical pending
+marker. Inspect both before any recovery; do not automatically clear either.
+The provisioner locks the drained runtime account before changes; separately
+verify runtime grants and unlock the account only when safe. This workflow
+does not cover PostgreSQL shared-schema or SQL Server strategies.
 
 ## Interactive tenant shell
 

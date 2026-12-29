@@ -1,0 +1,543 @@
+//! Opt-in installation against an explicitly configured central database.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use super::ServerTenancy;
+use super::{Layout, Migration, Tenancy};
+use crate::{Authority, AuthorityVerifier, ScopeError, current_tenant, run_central};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use laravel::config::database::SslMode;
+use laravel::{
+    Result,
+    config::database::{ConnectionConfig, Database, Source},
+    container::Registrar,
+    db::{DatabaseManager, Driver, Transaction},
+};
+use std::{fmt, fs::File, path::PathBuf, time::Duration};
+
+const TABLE: &str = "tenancy_fields";
+
+/// Explicit, package-owned central schema installation configuration.
+/// Empty configuration grants no authority and never opens a database.
+#[derive(Clone, Default)]
+pub struct CentralTenancy {
+    pub connection: Option<ConnectionConfig>,
+    pub install_uids: Vec<u32>,
+}
+
+pub(super) struct ConfiguredInstaller {
+    config: CentralTenancy,
+    tenant_files: Vec<PathBuf>,
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    tenant_servers: Vec<ConnectionConfig>,
+}
+
+#[derive(Debug)]
+pub(super) enum InstallError {
+    Missing,
+    Denied,
+    Invalid,
+    Scope,
+    Ambiguous,
+    Busy,
+    Layout,
+    TriggerVisibility,
+    Database,
+    Change,
+}
+
+impl fmt::Display for InstallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "tenancy:install has no authorized central schema adapter; configure an explicit CentralTenancy connection or supply an authorized application adapter",
+            Self::Denied => "tenancy:install denied: configure install_uids for the trusted operator",
+            Self::Invalid => "tenancy:install invalid central connection or conflicting tenant mapping",
+            Self::Scope => "tenancy:install requires an unscoped operator command",
+            Self::Ambiguous => "tenancy:install has multiple central schema adapters configured",
+            Self::Busy => "tenancy:install could not acquire the exclusive central schema lock",
+            Self::Layout => "tenancy:install found an unexpected central schema; inspect before retrying",
+            Self::TriggerVisibility => "tenancy:install requires a direct TRIGGER grant covering the central database to verify its schema",
+            Self::Database => "tenancy:install central database unavailable or operation unconfirmed; check connection, privileges and schema before retrying",
+            Self::Change => "tenancy:install schema change failed or is unconfirmed; inspect before retrying",
+        })
+    }
+}
+impl std::error::Error for InstallError {}
+
+pub(super) fn bind(app: &mut Registrar) {
+    app.singleton(|app| async move {
+        let config = app.config();
+        let unified = config.get::<super::TenancyConfig>();
+        let template = unified
+            .and_then(|tenancy| tenancy.database.tenant_template.as_ref())
+            .and_then(|name| config.get::<Database>()?.connections.get(name));
+        Ok(ConfiguredInstaller {
+            config: config.get::<CentralTenancy>().cloned().unwrap_or_default(),
+            tenant_files: config
+                .get::<Tenancy>()
+                .into_iter()
+                .chain(unified.map(|tenancy| &tenancy.reports))
+                .flat_map(|tenancy| &tenancy.tenants)
+                .map(|(_, path)| path.clone())
+                .chain(
+                    template
+                        .into_iter()
+                        .filter_map(|connection| match &connection.source {
+                            Source::Sqlite(options) => Some(options.filename.clone()),
+                            _ => None,
+                        }),
+                )
+                .collect(),
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            tenant_servers: config
+                .get::<ServerTenancy>()
+                .into_iter()
+                .chain(unified.map(|tenancy| &tenancy.servers))
+                .flat_map(|tenancy| &tenancy.tenants)
+                .map(|(_, connection)| connection.clone())
+                .chain(template.cloned())
+                .collect(),
+        })
+    });
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn valid_server(host: &str, port: u16, ssl: SslMode, db: Option<&str>, user: &str) -> bool {
+    port != 0
+        && !host.is_empty()
+        && (ssl == SslMode::VerifyFull
+            || (ssl == SslMode::Disable
+                && host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())))
+        && db.is_some_and(|value| !value.is_empty() && !value.contains('\0'))
+        && !user.is_empty()
+        && !user.contains('\0')
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn valid_credentials(password: Option<&str>, cert: bool, key: bool) -> bool {
+    cert == key
+        && (cert || password.is_some())
+        && password.is_none_or(|value| !value.is_empty() && !value.contains('\0'))
+}
+
+impl ConfiguredInstaller {
+    pub(super) fn is_configured(&self) -> bool {
+        self.config.connection.is_some()
+    }
+
+    pub(super) async fn run(&self) -> Result<()> {
+        if current_tenant() != Err(ScopeError::Missing) {
+            return Err(InstallError::Scope.into());
+        }
+        let requested = self
+            .config
+            .connection
+            .as_ref()
+            .ok_or(InstallError::Missing)?;
+        let uid = rustix::process::getuid();
+        if uid != rustix::process::geteuid() || !self.config.install_uids.contains(&uid.as_raw()) {
+            return Err(InstallError::Denied.into());
+        }
+        let authority = Authority::new();
+        run_central(authority.grant_central()?, async {
+            let verifier = authority.verifier();
+            verifier.require_central()?;
+            self.install(requested, &verifier).await
+        })
+        .await?
+    }
+
+    fn validate(&self, requested: &ConnectionConfig) -> Result<(ConnectionConfig, Option<File>)> {
+        if requested.read.is_some()
+            || requested.write.is_some()
+            || requested.password_provider.is_some()
+            || !requested.init_sql.is_empty()
+        {
+            return Err(InstallError::Invalid.into());
+        }
+        let (mut connection, lock) = match &requested.source {
+            Source::Sqlite(options) => {
+                if options.in_memory
+                    || options.read_only
+                    || options.create_if_missing
+                    || options.shared_cache
+                    || options.vfs.is_some()
+                    || !options.filename.is_absolute()
+                {
+                    return Err(InstallError::Invalid.into());
+                }
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&options.filename)
+                    .map_err(|_| InstallError::Invalid)?;
+                if !file
+                    .metadata()
+                    .map_err(|_| InstallError::Invalid)?
+                    .is_file()
+                {
+                    return Err(InstallError::Invalid.into());
+                }
+                let identity = same_file::Handle::from_file(
+                    file.try_clone().map_err(|_| InstallError::Invalid)?,
+                )
+                .map_err(|_| InstallError::Invalid)?;
+                if self.tenant_files.iter().any(|path| {
+                    path == &options.filename
+                        || same_file::Handle::from_path(path).is_ok_and(|other| other == identity)
+                }) {
+                    return Err(InstallError::Invalid.into());
+                }
+                file.try_lock().map_err(|_| InstallError::Busy)?;
+                if !same_file::Handle::from_path(&options.filename)
+                    .is_ok_and(|current| current == identity)
+                {
+                    return Err(InstallError::Invalid.into());
+                }
+                (ConnectionConfig::sqlite(options.clone()), Some(file))
+            }
+            #[cfg(feature = "postgres")]
+            Source::Postgres(options) => {
+                let db = options.database.as_deref();
+                if !valid_server(
+                    &options.host,
+                    options.port,
+                    options.ssl_mode,
+                    db,
+                    &options.username,
+                ) || !valid_credentials(
+                    options.password.as_deref(),
+                    options.ssl_client_cert.is_some(),
+                    options.ssl_client_key.is_some(),
+                ) || options.socket.is_some()
+                    || options.options.is_some()
+                    || matches!(db, Some("template0" | "template1"))
+                    || self
+                        .tenant_servers
+                        .iter()
+                        .any(|tenant| match &tenant.source {
+                            Source::Postgres(other) => other.database.as_deref() == db,
+                            Source::Url(_) => true,
+                            _ => false,
+                        })
+                {
+                    return Err(InstallError::Invalid.into());
+                }
+                (ConnectionConfig::postgres(options.clone()), None)
+            }
+            #[cfg(feature = "mysql")]
+            Source::MySql(options) | Source::MariaDb(options) => {
+                let db = options.database.as_deref();
+                if !valid_server(
+                    &options.host,
+                    options.port,
+                    options.ssl_mode,
+                    db,
+                    &options.username,
+                ) || !valid_credentials(
+                    options.password.as_deref(),
+                    options.ssl_client_cert.is_some(),
+                    options.ssl_client_key.is_some(),
+                ) || options.socket.is_some()
+                    || options.enable_cleartext_plugin
+                    || options.charset != "utf8mb4"
+                    || db.is_some_and(|name| {
+                        matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "mysql" | "information_schema" | "performance_schema" | "sys"
+                        )
+                    })
+                    || self
+                        .tenant_servers
+                        .iter()
+                        .any(|tenant| match &tenant.source {
+                            Source::MySql(other) | Source::MariaDb(other) => other
+                                .database
+                                .as_deref()
+                                .zip(db)
+                                .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right)),
+                            Source::Url(_) => true,
+                            _ => false,
+                        })
+                {
+                    return Err(InstallError::Invalid.into());
+                }
+                let config = if matches!(&requested.source, Source::MariaDb(_)) {
+                    ConnectionConfig::mariadb(options.clone())
+                } else {
+                    ConnectionConfig::mysql(options.clone())
+                };
+                (config, None)
+            }
+            _ => return Err(InstallError::Invalid.into()),
+        };
+        connection.max_connections = 1;
+        connection.acquire_timeout = Duration::from_secs(5).into();
+        Ok((connection, lock))
+    }
+
+    async fn install(
+        &self,
+        requested: &ConnectionConfig,
+        verifier: &AuthorityVerifier,
+    ) -> Result<()> {
+        let (config, file_lock) = self.validate(requested)?;
+        let manager = DatabaseManager::new(&Database::default(), ".");
+        let connection = manager
+            .connect(config.clone())
+            .map_err(|_| InstallError::Database)?;
+        let result = connection
+            .transaction(async |tx| {
+                verify_target(tx, &config, file_lock.as_ref()).await?;
+                let driver = tx.driver();
+                match driver {
+                    Driver::Postgres => {
+                        if tx
+                            .query("SELECT pg_catalog.pg_try_advisory_xact_lock(6217621609556)")
+                            .scalar::<bool>()
+                            .await?
+                            != Some(true)
+                        {
+                            return Err(InstallError::Busy.into());
+                        }
+                    }
+                    Driver::MySql | Driver::MariaDb => {
+                        require_trigger_visibility(tx).await?;
+                        if tx
+                            .query("SELECT GET_LOCK('rust-tenancy-lab:central-schema', 0)")
+                            .scalar::<i64>()
+                            .await?
+                            != Some(1)
+                        {
+                            return Err(InstallError::Busy.into());
+                        }
+                    }
+                    Driver::Sqlite => {}
+                }
+                let result = upgrade(tx, verifier).await;
+                if matches!(driver, Driver::MySql | Driver::MariaDb) {
+                    // Named locks survive implicit DDL commits. The pinned
+                    // transaction session owns the lock, and closing its
+                    // private pool also releases it after errors.
+                    let released = tx
+                        .query("SELECT RELEASE_LOCK('rust-tenancy-lab:central-schema')")
+                        .scalar::<i64>()
+                        .await;
+                    if result.is_ok() && !matches!(released, Ok(Some(1))) {
+                        return Err(InstallError::Change.into());
+                    }
+                }
+                result
+            })
+            .await;
+        connection.close().await;
+        drop(file_lock);
+        result.map_err(|error| {
+            if error.downcast_ref::<InstallError>().is_some() {
+                error
+            } else {
+                InstallError::Database.into()
+            }
+        })
+    }
+}
+
+async fn verify_target(
+    tx: &mut Transaction<'_>,
+    config: &ConnectionConfig,
+    file_lock: Option<&File>,
+) -> Result<()> {
+    let matches = match &config.source {
+        Source::Sqlite(_) if tx.driver() == Driver::Sqlite => {
+            let path = tx
+                .query("SELECT file FROM pragma_database_list WHERE name = 'main'")
+                .scalar::<String>()
+                .await?;
+            match (path, file_lock) {
+                (Some(path), Some(file)) => {
+                    same_file::Handle::from_path(path).map_err(|_| InstallError::Invalid)?
+                        == same_file::Handle::from_file(
+                            file.try_clone().map_err(|_| InstallError::Invalid)?,
+                        )
+                        .map_err(|_| InstallError::Invalid)?
+                }
+                _ => false,
+            }
+        }
+        #[cfg(feature = "postgres")]
+        Source::Postgres(options) if tx.driver() == Driver::Postgres => {
+            let name = tx
+                .query("SELECT pg_catalog.current_database()")
+                .scalar::<String>()
+                .await?;
+            let user = tx
+                .query("SELECT current_user::text")
+                .scalar::<String>()
+                .await?;
+            tx.query("SET LOCAL search_path TO public")
+                .statement()
+                .await?;
+            let schema = tx
+                .query("SELECT pg_catalog.current_schema()::text")
+                .scalar::<String>()
+                .await?;
+            name.as_deref() == options.database.as_deref()
+                && user.as_deref() == Some(options.username.as_str())
+                && schema.as_deref() == Some("public")
+        }
+        #[cfg(feature = "mysql")]
+        Source::MySql(options) | Source::MariaDb(options) => {
+            let name = tx.query("SELECT DATABASE()").scalar::<String>().await?;
+            let user = tx
+                .query("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)")
+                .scalar::<String>()
+                .await?;
+            let version = tx.query("SELECT VERSION()").scalar::<String>().await?;
+            name.as_deref() == options.database.as_deref()
+                && user.as_deref() == Some(options.username.as_str())
+                && version.is_some_and(|version| {
+                    version.contains("MariaDB") == matches!(&config.source, Source::MariaDb(_))
+                })
+                && tx.driver()
+                    == if matches!(&config.source, Source::MariaDb(_)) {
+                        Driver::MariaDb
+                    } else {
+                        Driver::MySql
+                    }
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err(InstallError::Invalid.into());
+    }
+    Ok(())
+}
+
+async fn inspect(tx: &mut Transaction<'_>) -> Result<Layout> {
+    let driver = tx.driver();
+    if !tx.schema().has_table(TABLE).await? {
+        if tx.schema().has_view(TABLE).await? {
+            return Err(InstallError::Layout.into());
+        }
+        return Ok(Layout::Absent);
+    }
+    let columns = tx.schema().columns(TABLE).await?;
+    let indexes = tx.schema().indexes(TABLE).await?;
+    let (binary, text) = match driver {
+        Driver::Sqlite => ("blob", "text"),
+        Driver::Postgres => ("bytea", "text"),
+        Driver::MySql | Driver::MariaDb => ("varbinary(512)", "longtext"),
+    };
+    if indexes.len() != 1
+        || !indexes[0].primary
+        || !indexes[0].unique
+        || indexes[0].columns != ["tenant_id"]
+        || !tx.schema().foreign_keys(TABLE).await?.is_empty()
+        || columns.iter().any(|column| {
+            column.auto_increment
+                || column.default.is_some()
+                || if column.name == "tenant_id" {
+                    column.nullable || !column.type_name.eq_ignore_ascii_case(binary)
+                } else {
+                    !column.nullable || !column.type_name.eq_ignore_ascii_case(text)
+                }
+        })
+    {
+        return Err(InstallError::Layout.into());
+    }
+    // Reject foreign table kinds, extra constraints, generated columns and
+    // triggers before treating a matching column list as a package layout.
+    let valid = match driver {
+        Driver::Sqlite => {
+            let definition = tx.query("SELECT sql FROM sqlite_schema WHERE type='table' AND name='tenancy_fields'")
+                .scalar::<String>().await?.ok_or(InstallError::Layout)?;
+            let unsupported = definition.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|token| matches!(token.to_ascii_lowercase().as_str(),
+                    "check" | "collate" | "references" | "generated" | "unique" | "conflict"));
+            !unsupported && tx.query(
+                "SELECT count(*) FROM pragma_table_list WHERE schema='main' AND name='tenancy_fields' AND type='table' AND wr=0 AND strict=0",
+            ).scalar::<i64>().await? == Some(1)
+                && tx.query("SELECT count(*) FROM pragma_table_xinfo('tenancy_fields') WHERE hidden != 0")
+                    .scalar::<i64>().await? == Some(0)
+                && tx.query("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='tenancy_fields'")
+                    .scalar::<i64>().await? == Some(0)
+        }
+        Driver::Postgres => tx.query(
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='tenancy_fields' AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity AND c.relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)",
+        ).scalar::<i64>().await? == Some(1)
+            && tx.query("SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid='public.tenancy_fields'::regclass AND NOT tgisinternal")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM pg_catalog.pg_rewrite WHERE ev_class='public.tenancy_fields'::regclass")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid='public.tenancy_fields'::regclass AND contype NOT IN ('p','n')")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.tenancy_fields'::regclass AND attgenerated <> ''")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM pg_catalog.pg_inherits WHERE inhrelid='public.tenancy_fields'::regclass OR inhparent='public.tenancy_fields'::regclass")
+                .scalar::<i64>().await? == Some(0),
+        Driver::MySql | Driver::MariaDb => tx.query(
+            "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_fields' AND TABLE_TYPE='BASE TABLE' AND ENGINE='InnoDB'",
+        ).scalar::<i64>().await? == Some(1)
+            && tx.query("SELECT count(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_fields' AND INDEX_NAME='PRIMARY' AND SUB_PART IS NOT NULL")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE='tenancy_fields'")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_fields' AND CONSTRAINT_TYPE <> 'PRIMARY KEY'")
+                .scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT count(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_fields' AND EXTRA LIKE '%GENERATED%'")
+                .scalar::<i64>().await? == Some(0),
+    };
+    if !valid {
+        return Err(InstallError::Layout.into());
+    }
+    let names: Vec<_> = columns.iter().map(|column| column.name.as_str()).collect();
+    match names.as_slice() {
+        ["tenant_id", "attributes"] => Ok(Layout::AttributesV1),
+        ["tenant_id", "attributes", "credential_ref"] => Ok(Layout::CurrentV2),
+        _ => Err(InstallError::Layout.into()),
+    }
+}
+
+// Trigger metadata is filtered by privilege. Require a direct grant that
+// covers the whole database, including installations where the table is absent.
+async fn require_trigger_visibility(tx: &mut Transaction<'_>) -> Result<()> {
+    let count = tx
+        .query(
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM (
+            SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE='TRIGGER'
+            UNION ALL
+            SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES
+            WHERE PRIVILEGE_TYPE='TRIGGER' AND TABLE_SCHEMA=DATABASE()
+        ) AS grants_for_triggers
+        WHERE GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', 1)), '@',
+                             QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)))",
+        )
+        .scalar::<i64>()
+        .await?;
+    if count.unwrap_or_default() == 0 {
+        return Err(InstallError::TriggerVisibility.into());
+    }
+    Ok(())
+}
+
+async fn upgrade(tx: &mut Transaction<'_>, verifier: &AuthorityVerifier) -> Result<()> {
+    verifier.require_central()?;
+    let mut layout = inspect(tx).await?;
+    for step in [
+        Migration::CreateAttributes,
+        Migration::AddCredentialReference,
+    ] {
+        if layout == step.before() {
+            verifier.require_central()?;
+            step.execute(verifier, tx.schema())
+                .await
+                .map_err(|_| InstallError::Change)?;
+            layout = inspect(tx).await?;
+            if layout != step.after() {
+                return Err(InstallError::Layout.into());
+            }
+        }
+    }
+    verifier.require_central()?;
+    Ok(())
+}

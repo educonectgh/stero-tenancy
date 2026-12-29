@@ -451,6 +451,54 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
         Ok(result)
     };
     let policy = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "postgres")]
+    {
+        use laravel::{
+            config::database::{PostgresOptions, SslMode},
+            str::Uuid,
+        };
+        use rust_tenancy_lab::database::{PostgresProvisioner, ServerAllocation};
+
+        let postgres = Arc::new(PostgresProvisioner::new(
+            f.registry.clone(),
+            PostgresOptions::new()
+                .host("127.0.0.1")
+                .username("postgres")
+                .password("fixture-only")
+                .database("fixture_control")
+                .ssl_mode(SslMode::Disable),
+            "fixture_",
+            "",
+            [ServerAllocation {
+                tenant: a.tenant_id().clone(),
+                database_component: "a".into(),
+                runtime_role: "runtime_a".into(),
+                allocation_id: Uuid::from_u128(1),
+            }],
+        )?);
+        let console = || FleetConsole::new(f.authority(), Arc::new(Admin(policy.clone())));
+        assert!(
+            console()
+                .with_migrations(f.pool.clone(), vec![], vec![])
+                .with_postgres_lifecycle(postgres.clone(), vec![], vec![])
+                .is_err()
+        );
+        let conflict = console()
+            .with_postgres_lifecycle(postgres, vec![], vec![])?
+            .with_migrations(f.pool.clone(), vec![], vec![]);
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_services(move |services| {
+                services.instance(conflict);
+            })
+            .with_commands(|commands, _| {
+                commands.add::<FleetCommand>();
+            })
+            .create();
+        app.command("tenancy:fleet migrate --tenant a -- --preview")
+            .await
+            .assert_failed();
+    }
     let service = FleetConsole::new(f.authority(), Arc::new(Admin(policy.clone()))).with_lifecycle(
         f.pool.clone(),
         vec![Migration {

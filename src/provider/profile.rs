@@ -226,7 +226,9 @@ impl TenancyProfile {
         metadata: &TenantMetadata,
         max_attempts: u8,
     ) -> laravel::Result<RegistryRecord> {
-        let selection = self.selection().map_err(|_| RegistryError::InvalidGenerator)?;
+        let selection = self
+            .selection()
+            .map_err(|_| RegistryError::InvalidGenerator)?;
         registry
             .create_generated(
                 &CheckedGenerator(selection),
@@ -344,14 +346,30 @@ mod tests {
             (RandomHex { bytes: 16 }, TenantKeyKind::Text),
         ] {
             let profile = profile(kind.clone(), IdGeneration::Builtin(generator));
-            let id = CheckedGenerator(profile.selection().unwrap()).generate().unwrap();
+            let id = CheckedGenerator(profile.selection().unwrap())
+                .generate()
+                .unwrap();
             assert_eq!(id.key_kind(), &kind);
             assert_eq!(profile.parse_id(id.as_str()), Ok(id));
         }
-        assert!(profile(TenantKeyKind::Text, IdGeneration::Builtin(Uuid)).selection().is_err());
-        assert!(profile(TenantKeyKind::Text, IdGeneration::Builtin(RandomString { length: 0 })).selection().is_err());
+        assert!(
+            profile(TenantKeyKind::Text, IdGeneration::Builtin(Uuid))
+                .selection()
+                .is_err()
+        );
+        assert!(
+            profile(
+                TenantKeyKind::Text,
+                IdGeneration::Builtin(RandomString { length: 0 })
+            )
+            .selection()
+            .is_err()
+        );
         let manual = profile(TenantKeyKind::SignedInteger, IdGeneration::ModelAssigned);
-        assert_eq!(CheckedGenerator(manual.selection().unwrap()).generate(), Err(RegistryError::InvalidGenerator));
+        assert_eq!(
+            CheckedGenerator(manual.selection().unwrap()).generate(),
+            Err(RegistryError::InvalidGenerator)
+        );
 
         struct Fixed;
         impl TenantIdGenerator for Fixed {
@@ -361,27 +379,62 @@ mod tests {
         }
         let custom = IdGeneration::Custom(Arc::new(Fixed));
         let valid = profile(TenantKeyKind::SignedInteger, custom.clone());
-        assert_eq!(CheckedGenerator(valid.selection().unwrap()).generate(), valid.parse_id("42").map_err(|_| RegistryError::InvalidIdentity));
+        assert_eq!(
+            CheckedGenerator(valid.selection().unwrap()).generate(),
+            valid
+                .parse_id("42")
+                .map_err(|_| RegistryError::InvalidIdentity)
+        );
         let invalid = profile(TenantKeyKind::Text, custom);
-        assert_eq!(CheckedGenerator(invalid.selection().unwrap()).generate(), Err(RegistryError::InvalidIdentity));
+        assert_eq!(
+            CheckedGenerator(invalid.selection().unwrap()).generate(),
+            Err(RegistryError::InvalidIdentity)
+        );
     }
 
     #[test]
     fn selects_only_compiled_typed_engines() {
         use laravel::config::database::SqliteOptions;
         let sqlite = ConnectionConfig::sqlite(SqliteOptions::new());
-        for adapter in [DatabaseAdapter::Sqlite, DatabaseAdapter::Postgres, DatabaseAdapter::MySql, DatabaseAdapter::MariaDb] {
-            let configured = TenancyProfile::new::<School, Domain>(adapter, TenantKeyKind::SignedInteger, IdGeneration::ModelAssigned);
-            assert_eq!(configured.database_adapter().is_ok(), adapter.is_available());
-            assert_eq!(adapter.validate_connection(&sqlite).is_ok(), adapter == DatabaseAdapter::Sqlite);
-            assert!(adapter.validate_connection(&ConnectionConfig::new("postgres://unused/fixture")).is_err());
+        for adapter in [
+            DatabaseAdapter::Sqlite,
+            DatabaseAdapter::Postgres,
+            DatabaseAdapter::MySql,
+            DatabaseAdapter::MariaDb,
+        ] {
+            let configured = TenancyProfile::new::<School, Domain>(
+                adapter,
+                TenantKeyKind::SignedInteger,
+                IdGeneration::ModelAssigned,
+            );
+            assert_eq!(
+                configured.database_adapter().is_ok(),
+                adapter.is_available()
+            );
+            assert_eq!(
+                adapter.validate_connection(&sqlite).is_ok(),
+                adapter == DatabaseAdapter::Sqlite
+            );
+            assert!(
+                adapter
+                    .validate_connection(&ConnectionConfig::new("postgres://unused/fixture"))
+                    .is_err()
+            );
         }
         #[cfg(feature = "postgres")]
         {
             use laravel::config::database::PostgresOptions;
             let connection = ConnectionConfig::postgres(PostgresOptions::new());
-            assert!(DatabaseAdapter::Postgres.validate_connection(&connection).is_ok());
-            assert!(DatabaseAdapter::Sqlite.validate_connection(&connection).is_err());
+            assert!(
+                DatabaseAdapter::Postgres
+                    .validate_connection(&connection)
+                    .is_ok()
+            );
+            assert!(
+                DatabaseAdapter::Sqlite
+                    .validate_connection(&connection)
+                    .is_err()
+            );
         }
         #[cfg(feature = "mysql")]
         {
@@ -391,7 +444,11 @@ mod tests {
             assert!(DatabaseAdapter::MySql.validate_connection(&mysql).is_ok());
             assert!(DatabaseAdapter::MariaDb.validate_connection(&maria).is_ok());
             assert!(DatabaseAdapter::MySql.validate_connection(&maria).is_err());
-            assert!(DatabaseAdapter::MariaDb.validate_connection(&mysql).is_err());
+            assert!(
+                DatabaseAdapter::MariaDb
+                    .validate_connection(&mysql)
+                    .is_err()
+            );
         }
     }
 }

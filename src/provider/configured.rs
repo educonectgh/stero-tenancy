@@ -2,14 +2,16 @@
 //! A selected facility must have a matching registered implementation. The
 //! package never treats a configuration setting as an authorization grant.
 
-use super::{CentralSchema, DatabaseAdapter, ServerTenancy, Tenancy, TenancyConsoleProvider, TenancyProfile};
+use super::{
+    CentralSchema, DatabaseAdapter, ServerTenancy, Tenancy, TenancyConsoleProvider, TenancyProfile,
+};
 use crate::{
     Authority, AuthorityVerifier, ScopeError,
     identification::{self, Directory, Gateway, Ingress, Policy},
     lifecycle::Pipeline,
 };
 use laravel::{
-    config::database::Database,
+    config::database::{ConnectionConfig, Database, Source},
     container::{Container, Registrar},
     foundation::{Providers, ServiceProvider},
 };
@@ -91,7 +93,10 @@ pub struct Selection {
 
 impl Selection {
     pub fn new(facility: Facility, implementation: impl Into<String>) -> Self {
-        Self { facility, implementation: implementation.into() }
+        Self {
+            facility,
+            implementation: implementation.into(),
+        }
     }
 }
 
@@ -114,14 +119,19 @@ impl TenancyConfig {
             identity,
             database: DatabaseSettings::default(),
             identification: None,
-            reports: Tenancy { tenants: vec![], permissions: vec![] },
+            reports: Tenancy {
+                tenants: vec![],
+                permissions: vec![],
+            },
             servers: ServerTenancy::default(),
             extensions: vec![],
         }
     }
 
     pub fn enabled(&self, facility: Facility) -> bool {
-        self.extensions.iter().any(|entry| entry.facility == facility)
+        self.extensions
+            .iter()
+            .any(|entry| entry.facility == facility)
     }
 
     pub fn validate(&self) -> laravel::Result<()> {
@@ -130,46 +140,84 @@ impl TenancyConfig {
         let mut single = HashSet::new();
         for entry in &self.extensions {
             if !label(&entry.implementation) || !selected.insert(entry) {
-                return Err(invalid("invalid or duplicate tenancy implementation selection"));
+                return Err(invalid(
+                    "invalid or duplicate tenancy implementation selection",
+                ));
             }
             if !matches!(entry.facility, Facility::Bootstrapper | Facility::Feature)
                 && !single.insert(entry.facility)
             {
-                return Err(invalid("select only one implementation for each tenancy facility"));
+                return Err(invalid(
+                    "select only one implementation for each tenancy facility",
+                ));
             }
         }
         if self.database.strategy != DatabaseStrategy::Dedicated
             && (adapter != DatabaseAdapter::Postgres || !self.enabled(Facility::Database))
         {
-            return Err(invalid("shared PostgreSQL strategy requires a configured PostgreSQL database implementation"));
+            return Err(invalid(
+                "shared PostgreSQL strategy requires a configured PostgreSQL database implementation",
+            ));
         }
         if self.database.strategy != DatabaseStrategy::Dedicated
             && (!self.reports.tenants.is_empty() || !self.servers.tenants.is_empty())
         {
-            return Err(invalid("static report bindings require dedicated databases"));
+            return Err(invalid(
+                "static report bindings require dedicated databases",
+            ));
         }
-        if self.database.central_connection.as_deref().is_some_and(str::is_empty)
-            || self.database.tenant_template.as_deref().is_some_and(str::is_empty)
+        if self
+            .database
+            .central_connection
+            .as_deref()
+            .is_some_and(str::is_empty)
+            || self
+                .database
+                .tenant_template
+                .as_deref()
+                .is_some_and(str::is_empty)
             || self.database.central_connection.is_some()
                 && self.database.central_connection == self.database.tenant_template
-            || !self.database.prefix.bytes().chain(self.database.suffix.bytes())
+            || !self
+                .database
+                .prefix
+                .bytes()
+                .chain(self.database.suffix.bytes())
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
-            return Err(invalid("invalid or overlapping central and tenant connection settings"));
+            return Err(invalid(
+                "invalid or overlapping central and tenant connection settings",
+            ));
         }
         if self.database.central_connection.is_some() != self.database.central_adapter.is_some() {
-            return Err(invalid("select both central_connection and central_adapter, or leave both unset"));
+            return Err(invalid(
+                "select both central_connection and central_adapter, or leave both unset",
+            ));
         }
-        if self.database.central_adapter.is_some_and(|driver| !driver.is_available()) {
-            return Err(invalid("central database adapter is unavailable; enable its Cargo driver feature"));
+        if self
+            .database
+            .central_adapter
+            .is_some_and(|driver| !driver.is_available())
+        {
+            return Err(invalid(
+                "central database adapter is unavailable; enable its Cargo driver feature",
+            ));
         }
         if self.database.tenant_template.is_some() && !self.enabled(Facility::Database) {
-            return Err(invalid("tenant template requires a registered database implementation"));
+            return Err(invalid(
+                "tenant template requires a registered database implementation",
+            ));
         }
         match (&self.identification, self.enabled(Facility::Identification)) {
-            (Some(config), true) => config.validate().map_err(|_| invalid("invalid tenancy identification settings"))?,
-            (None, false) => {},
-            _ => return Err(invalid("identification settings and implementation must be enabled together")),
+            (Some(config), true) => config
+                .validate()
+                .map_err(|_| invalid("invalid tenancy identification settings"))?,
+            (None, false) => {}
+            _ => {
+                return Err(invalid(
+                    "identification settings and implementation must be enabled together",
+                ));
+            }
         }
         if self.enabled(Facility::Routes) && self.identification.is_none() {
             return Err(invalid("tenant routes require authorized identification"));
@@ -178,7 +226,9 @@ impl TenancyConfig {
             return Err(invalid("enable the redis Cargo feature for Redis tenancy"));
         }
         if adapter != DatabaseAdapter::Sqlite && !self.reports.tenants.is_empty() {
-            return Err(invalid("SQLite report paths conflict with the selected adapter"));
+            return Err(invalid(
+                "SQLite report paths conflict with the selected adapter",
+            ));
         }
         for (_, connection) in &self.servers.tenants {
             if adapter == DatabaseAdapter::Sqlite {
@@ -194,19 +244,99 @@ impl TenancyConfig {
     /// database identity and isolation (distinct names do not prove that).
     pub fn validate_database_connections(&self, database: &Database) -> laravel::Result<()> {
         self.validate()?;
-        if let (Some(name), Some(adapter)) = (&self.database.central_connection, self.database.central_adapter) {
-            let connection = database.connections.get(name)
-                .ok_or_else(|| invalid("central_connection is not defined in Laravel's database configuration"))?;
+        if let (Some(name), Some(adapter)) = (
+            &self.database.central_connection,
+            self.database.central_adapter,
+        ) {
+            let connection = database.connections.get(name).ok_or_else(|| {
+                invalid("central_connection is not defined in Laravel's database configuration")
+            })?;
             adapter.validate_connection(connection)
                 .map_err(|_| invalid("central connection does not match central_adapter; use a typed connection and enable its driver feature"))?;
+            validate_named_source(connection)?;
+            let template = self
+                .database
+                .tenant_template
+                .as_ref()
+                .and_then(|name| database.connections.get(name));
+            if template
+                .into_iter()
+                .chain(self.servers.tenants.iter().map(|(_, config)| config))
+                .any(|tenant| overlaps(&connection.source, &tenant.source))
+                || matches!(&connection.source, Source::Sqlite(central) if self.reports.tenants.iter()
+                    .any(|(_, path)| sqlite_overlap(&central.filename, path)))
+            {
+                return Err(invalid(
+                    "central and tenant connections may identify the same database",
+                ));
+            }
         }
         if let Some(name) = &self.database.tenant_template {
-            let connection = database.connections.get(name)
-                .ok_or_else(|| invalid("tenant_template is not defined in Laravel's database configuration"))?;
+            let connection = database.connections.get(name).ok_or_else(|| {
+                invalid("tenant_template is not defined in Laravel's database configuration")
+            })?;
             self.identity.database_adapter()?.validate_connection(connection)
                 .map_err(|_| invalid("tenant template does not match the configured tenant adapter; use a typed connection and enable its driver feature"))?;
+            validate_named_source(connection)?;
         }
         Ok(())
+    }
+
+    pub(super) fn validate_host_database(
+        &self,
+        database: Option<&Database>,
+    ) -> laravel::Result<()> {
+        if self.database.central_connection.is_some() || self.database.tenant_template.is_some() {
+            let database = database.ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
+            self.validate_database_connections(database)
+        } else {
+            self.validate()
+        }
+    }
+}
+
+fn validate_named_source(connection: &ConnectionConfig) -> laravel::Result<()> {
+    if connection.read.is_some() || connection.write.is_some() || !connection.init_sql.is_empty() {
+        return Err(invalid(
+            "named tenancy connections require a direct source without endpoint overrides or initialization SQL",
+        ));
+    }
+    if matches!(&connection.source, Source::Sqlite(options) if !options.filename.is_absolute() || options.in_memory || options.vfs.is_some())
+    {
+        return Err(invalid(
+            "named SQLite tenancy connections require an absolute file path and the default VFS",
+        ));
+    }
+    Ok(())
+}
+
+fn sqlite_overlap(central: &std::path::Path, tenant: &std::path::Path) -> bool {
+    central == tenant || same_file::is_same_file(central, tenant).unwrap_or(false)
+}
+
+fn overlaps(central: &Source, tenant: &Source) -> bool {
+    match (central, tenant) {
+        (Source::Sqlite(central), Source::Sqlite(tenant)) => {
+            sqlite_overlap(&central.filename, &tenant.filename)
+        }
+        // Host names, ports and users can alias the same server. Reject equal
+        // database names within each compatible engine family conservatively.
+        #[cfg(feature = "postgres")]
+        (Source::Postgres(central), Source::Postgres(tenant)) => {
+            central.database.is_none()
+                || tenant.database.is_none()
+                || central.database == tenant.database
+        }
+        #[cfg(feature = "mysql")]
+        (
+            Source::MySql(central) | Source::MariaDb(central),
+            Source::MySql(tenant) | Source::MariaDb(tenant),
+        ) => central
+            .database
+            .as_deref()
+            .zip(tenant.database.as_deref())
+            .is_none_or(|(central, tenant)| central.eq_ignore_ascii_case(tenant)),
+        _ => false,
     }
 }
 
@@ -228,6 +358,9 @@ pub struct ConfiguredTenancyProvider {
 
 struct RegistrationResult(Option<String>);
 
+#[derive(Default)]
+struct ConfiguredProviderRegistered(bool);
+
 impl ConfiguredTenancyProvider {
     /// Supply the existing explicitly authorized schema adapter without
     /// registering a second console provider. This does not issue a grant.
@@ -244,7 +377,11 @@ impl ConfiguredTenancyProvider {
         name: impl Into<String>,
         register: impl Fn(&mut Registrar, &TenancyConfig) -> laravel::Result<()> + Send + Sync + 'static,
     ) -> Self {
-        self.extensions.push(Extension { selection: Selection::new(facility, name), register: Box::new(register), ingress: false });
+        self.extensions.push(Extension {
+            selection: Selection::new(facility, name),
+            register: Box::new(register),
+            ingress: false,
+        });
         self
     }
 
@@ -254,7 +391,10 @@ impl ConfiguredTenancyProvider {
     pub fn ingress<D: Directory, P: Policy>(
         mut self,
         name: impl Into<String>,
-        factory: impl Fn(&TenancyConfig) -> laravel::Result<(Authority, D, P, Pipeline)> + Send + Sync + 'static,
+        factory: impl Fn(&TenancyConfig) -> laravel::Result<(Authority, D, P, Pipeline)>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         let register = move |app: &mut Registrar, settings: &TenancyConfig| {
             let config = settings.identification.clone().ok_or(ScopeError::Missing)?;
@@ -276,9 +416,13 @@ impl ConfiguredTenancyProvider {
         config.validate()?;
         let mut known = HashSet::new();
         for extension in &self.extensions {
-            if !label(&extension.selection.implementation) || !known.insert(&extension.selection)
-                || (extension.selection.facility == Facility::Identification && !extension.ingress) {
-                return Err(invalid("invalid or duplicate tenancy implementation registration"));
+            if !label(&extension.selection.implementation)
+                || !known.insert(&extension.selection)
+                || (extension.selection.facility == Facility::Identification && !extension.ingress)
+            {
+                return Err(invalid(
+                    "invalid or duplicate tenancy implementation registration",
+                ));
             }
         }
         config.extensions.iter().map(|wanted| {
@@ -296,6 +440,12 @@ impl ServiceProvider for ConfiguredTenancyProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
+        if std::mem::replace(&mut app.builder::<ConfiguredProviderRegistered>().0, true) {
+            app.instance(RegistrationResult(Some(
+                "register ConfiguredTenancyProvider only once".into(),
+            )));
+            return;
+        }
         let config = app.config().get::<TenancyConfig>().cloned();
         let result = match config {
             None if self.extensions.is_empty() => Ok(()), // legacy generated host
@@ -305,15 +455,12 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     || app.config().get::<ServerTenancy>().is_some()
                     || app.config().get::<TenancyProfile>().is_some()
                 {
-                    Err(invalid("remove legacy report/profile sections when using TenancyConfig"))
+                    Err(invalid(
+                        "remove legacy report/profile sections when using TenancyConfig",
+                    ))
                 } else {
                     self.selected(&config).and_then(|selected| {
-                        if config.database.central_connection.is_some() || config.database.tenant_template.is_some() {
-                            let native_config = app.config();
-                            let database = native_config.get::<Database>()
-                                .ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
-                            config.validate_database_connections(database)?;
-                        }
+                        config.validate_host_database(app.config().get::<Database>())?;
                         for extension in selected {
                             // Do not expose arbitrary factory errors, which
                             // may contain credentials or private endpoints.
@@ -326,7 +473,9 @@ impl ServiceProvider for ConfiguredTenancyProvider {
         };
         // Registrar's native register hook is infallible. Refuse boot before
         // handling requests or commands if registration could not complete.
-        app.instance(RegistrationResult(result.err().map(|error| error.to_string())));
+        app.instance(RegistrationResult(
+            result.err().map(|error| error.to_string()),
+        ));
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -342,6 +491,9 @@ fn invalid(message: &'static str) -> laravel::Error {
 }
 
 fn label(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 64
-        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

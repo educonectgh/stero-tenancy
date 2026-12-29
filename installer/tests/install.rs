@@ -69,6 +69,160 @@ fn cargo(root: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+#[ignore = "requires psql and a fresh disposable PostgreSQL fixture"]
+fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
+    let dir = fixture();
+    let root = dir.path();
+    let port: u16 = std::env::var("TENANCY_POSTGRES_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let uid: u32 = success(Command::new("id").arg("-u").output().unwrap())
+        .trim()
+        .parse()
+        .unwrap();
+    let sql = |database: &str, statement: &str| {
+        success(
+            Command::new("psql")
+                .args([
+                    "-X",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-h",
+                    "127.0.0.1",
+                    "-p",
+                    &port.to_string(),
+                    "-U",
+                    "postgres",
+                    "-d",
+                    database,
+                    "-Atc",
+                    statement,
+                ])
+                .env("PGPASSWORD", "fixture-admin")
+                .output()
+                .unwrap(),
+        )
+    };
+    for command in [
+        "CREATE DATABASE scaffold56_central",
+        "CREATE DATABASE scaffold56_tenant",
+    ] {
+        sql("postgres", command);
+    }
+    sql(
+        "scaffold56_tenant",
+        "CREATE TABLE sentinel (marker text); INSERT INTO sentinel VALUES ('tenant')",
+    );
+    let manifest = root.join("Cargo.toml");
+    let source = fs::read_to_string(&manifest).unwrap().replace(
+        "rust-tenancy-lab = { path =",
+        "rust-tenancy-lab = { features = [\"postgres\"], path =",
+    );
+    fs::write(&manifest, source).unwrap();
+    cargo(root, &["generate-lockfile"]);
+    success(install(root));
+    let path = root.join("src/config/tenancy.rs");
+    let source = fs::read_to_string(&path).unwrap();
+    assert!(source.contains("config.set(CentralTenancy::default());"));
+    let configured = source
+        .replace("DatabaseAdapter::Sqlite,", "DatabaseAdapter::Postgres,")
+        .replace("config.set(tenancy);", "")
+        .replace(
+            "config.set(CentralTenancy::default());",
+            &format!(
+                r#"
+    use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
+    // Synthetic fixture switches only; real deployments use protected config.
+    let mode = std::env::var("INSTALL_FIXTURE_MODE").unwrap_or_default();
+    let options = PostgresOptions::new()
+        .host("127.0.0.1").port({port}).username("postgres")
+        .password("fixture-admin").ssl_mode(SslMode::Disable);
+    let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant"));
+    tenancy.servers.tenants.push(("school".into(), tenant.clone()));
+    config.set(tenancy);
+    let connection = match mode.as_str() {{
+        "missing" => None,
+        "collision" => Some(tenant),
+        "invalid" => Some(ConnectionConfig::postgres(options.clone())),
+        _ => Some(ConnectionConfig::postgres(options.database("scaffold56_central"))),
+    }};
+    config.set(CentralTenancy {{
+        connection,
+        install_uids: if mode == "denied" {{ vec![] }} else {{ vec![{uid}] }},
+    }});
+"#
+            ),
+        );
+    fs::write(&path, &configured).unwrap();
+    success(install(root));
+    assert_eq!(fs::read_to_string(&path).unwrap(), configured);
+
+    let run = |mode: &str, command: &str| {
+        Command::new(env!("CARGO"))
+            .args(["run", "--locked", "--", command])
+            .current_dir(root)
+            .env(
+                "CARGO_TARGET_DIR",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
+            )
+            .env("INSTALL_FIXTURE_MODE", mode)
+            .output()
+            .unwrap()
+    };
+    let exists = |database: &str| {
+        sql(
+            database,
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='tenancy_fields'",
+        )
+    };
+    assert!(success(run("valid", "list")).contains("tenancy:install"));
+    for (mode, error) in [
+        ("missing", "explicit CentralTenancy connection"),
+        ("denied", "install_uids"),
+        ("collision", "invalid central connection"),
+        ("invalid", "invalid central connection"),
+    ] {
+        let output = run(mode, "tenancy:install");
+        assert!(!output.status.success());
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(message.contains(error), "{message}");
+        assert!(!message.contains("fixture-admin"));
+    }
+    assert_eq!(exists("scaffold56_central").trim(), "0");
+    assert_eq!(exists("scaffold56_tenant").trim(), "0");
+    for _ in 0..2 {
+        success(run("valid", "tenancy:install"));
+    }
+    assert_eq!(exists("scaffold56_central").trim(), "1");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='tenancy_fields' AND column_name='credential_ref'").trim(), "1");
+    sql(
+        "scaffold56_central",
+        "DROP TABLE tenancy_fields; CREATE TABLE tenancy_fields (tenant_id bytea PRIMARY KEY, attributes text); INSERT INTO tenancy_fields VALUES (decode('01', 'hex'), 'opaque-fixture')",
+    );
+    for _ in 0..2 {
+        success(run("valid", "tenancy:install"));
+    }
+    assert_eq!(
+        sql(
+            "scaffold56_central",
+            "SELECT attributes FROM tenancy_fields WHERE credential_ref IS NULL"
+        )
+        .trim(),
+        "opaque-fixture"
+    );
+    assert_eq!(exists("scaffold56_tenant").trim(), "0");
+    assert_eq!(
+        sql("scaffold56_tenant", "SELECT marker FROM sentinel").trim(),
+        "tenant"
+    );
+}
+
+#[test]
 fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
     let dir = fixture();
     let root = dir.path();
@@ -80,6 +234,12 @@ fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
     fs::write(
         root.join("src/lib.rs"),
         r#"mod app; pub mod config; pub use app::configure;
+#[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0001_create_tenants.rs"]
+pub mod staged_tenants;
+#[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0002_create_domains.rs"]
+pub mod staged_domains;
 #[cfg(test)]
 mod tests {
     use laravel::testing::MakesHttpRequests;
@@ -129,11 +289,15 @@ pub fn configure() -> ApplicationBuilder {
             .contains("TenancyConfig::new(TenancyProfile::new::<Tenant, Domain>")
     );
     let published = [
-        "src/models/tenant.rs", "src/models/domain.rs", "src/routes/tenant.rs",
+        "src/models/tenant.rs",
+        "src/models/domain.rs",
+        "src/routes/tenant.rs",
         "database/tenancy_migrations/central/0001_create_tenants.rs",
         "database/tenancy_migrations/central/0002_create_domains.rs",
     ];
-    for path in published { assert!(root.join(path).is_file()); }
+    for path in published {
+        assert!(root.join(path).is_file());
+    }
     assert!(root.join("database/tenant_migrations").is_dir());
 
     for pass in 0..2 {
@@ -150,12 +314,17 @@ pub fn configure() -> ApplicationBuilder {
             fs::write(&provider, &edited_provider).unwrap();
             let edited_files = published.map(|path| {
                 let path = root.join(path);
-                let edited = format!("{}\n// application customization\n", fs::read_to_string(&path).unwrap());
+                let edited = format!(
+                    "{}\n// application customization\n",
+                    fs::read_to_string(&path).unwrap()
+                );
                 fs::write(&path, &edited).unwrap();
                 (path, edited)
             });
             success(install(root));
-            for (path, expected) in edited_files { assert_eq!(fs::read_to_string(path).unwrap(), expected); }
+            for (path, expected) in edited_files {
+                assert_eq!(fs::read_to_string(path).unwrap(), expected);
+            }
             assert_eq!(fs::read_to_string(&config).unwrap(), edited);
             assert_eq!(fs::read_to_string(&provider).unwrap(), edited_provider);
             assert_eq!(fs::read_to_string(&app).unwrap(), registered);

@@ -192,7 +192,7 @@ pub(super) fn bind(app: &mut Registrar) {
             {
                 return Err(ScopeError::Conflict.into());
             }
-            config.validate()?;
+            config.validate_host_database(app.config().get::<laravel::config::database::Database>())?;
             return Runtime::build(&config.reports, Some(&config.servers), Some(&config.identity))
                 .map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
         }

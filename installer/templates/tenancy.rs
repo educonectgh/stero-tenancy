@@ -2,7 +2,7 @@ use laravel::config::{Config, Env};
 use rust_tenancy_lab::{
     TenantKeyKind,
     persistent_registry::BuiltinIdGenerator,
-    provider::{DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
+    provider::{CentralTenancy, DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
 };
 use super::{tenancy_tenant_model::Tenant, tenancy_domain_model::Domain};
 
@@ -33,4 +33,7 @@ pub fn configure(config: &mut Config, _env: &Env) {
     tenancy.reports.permissions = vec![];
     tenancy.servers.tenants = vec![];
     config.set(tenancy);
+    // Explicitly designate an existing central database and trusted Unix
+    // operator UIDs before running the application's tenancy:install.
+    config.set(CentralTenancy::default());
 }
