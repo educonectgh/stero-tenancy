@@ -32,7 +32,7 @@ struct MaintenanceRequest {
     args: Vec<String>,
     pending: bool,
 }
-type PoolMaintenance = Box<
+type TenantMaintenance = Box<
     dyn Fn(
             Vec<TenantId>,
             bool,
@@ -72,8 +72,9 @@ pub struct FleetConsole {
     #[cfg(feature = "postgres")]
     rls: Option<(laravel::db::Connection, Vec<String>)>,
     purge: Option<ExpiryService>,
-    migrations: Option<PoolMaintenance>,
+    migrations: Option<TenantMaintenance>,
     central_steps: Option<Vec<Migration>>,
+    lifecycle_conflict: bool,
     refill: Option<Box<dyn Fn() -> Task<u32> + Send + Sync>>,
     link: Option<Box<dyn Fn(TenantId) -> Task<()> + Send + Sync>>,
     issuer: DurableAuthority,
@@ -89,6 +90,7 @@ impl FleetConsole {
             purge: None,
             migrations: None,
             central_steps: None,
+            lifecycle_conflict: false,
             issuer,
             operator,
             pending: None,
@@ -128,6 +130,7 @@ impl FleetConsole {
         self.with_lifecycle(pool, tenant, vec![], central)
     }
     /// Register the pool's trusted offline maintenance manifests.
+    /// Mixing SQLite and server adapters disables lifecycle commands.
     pub fn with_lifecycle<T: SqliteTemplate>(
         mut self,
         pool: Arc<Pool<SqliteFiles<T>>>,
@@ -135,6 +138,10 @@ impl FleetConsole {
         seeders: Vec<Seeder>,
         central: Vec<Migration>,
     ) -> Self {
+        if self.migrations.is_some() && self.central_steps.is_none() {
+            self.lifecycle_conflict = true;
+            return self;
+        }
         self.central_steps = Some(central);
         let steps = Arc::new(tenant);
         let seeders = Arc::new(seeders);
@@ -181,6 +188,98 @@ impl FleetConsole {
         }));
         self
     }
+
+    /// Register dedicated PostgreSQL allocations for offline fleet maintenance.
+    /// Use one maintenance backend per console and the same central registry
+    /// as the provisioner. This does not enable pending or central migrations.
+    #[cfg(feature = "postgres")]
+    pub fn with_postgres_lifecycle(
+        self,
+        provisioner: Arc<crate::database::PostgresProvisioner>,
+        tenant: Vec<Migration>,
+        seeders: Vec<Seeder>,
+    ) -> Result<Self> {
+        self.with_server_lifecycle(provisioner, tenant, seeders)
+    }
+
+    /// Register dedicated MySQL or MariaDB allocations. Retains the selected
+    /// provisioner's account locks, ownership marker and recovery contract.
+    #[cfg(feature = "mysql")]
+    pub fn with_mysql_lifecycle(
+        self,
+        provisioner: Arc<crate::database::MySqlProvisioner>,
+        tenant: Vec<Migration>,
+        seeders: Vec<Seeder>,
+    ) -> Result<Self> {
+        self.with_server_lifecycle(provisioner, tenant, seeders)
+    }
+
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    fn with_server_lifecycle<P: crate::database::maintenance::ServerLifecycle>(
+        mut self,
+        provisioner: Arc<P>,
+        tenant: Vec<Migration>,
+        seeders: Vec<Seeder>,
+    ) -> Result<Self> {
+        if self.migrations.is_some() || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry())
+        {
+            return Err(ScopeError::Conflict.into());
+        }
+        let steps = Arc::new(tenant);
+        let seeders = Arc::new(seeders);
+        self.migrations = Some(Box::new(move |ids, all, request, operator| {
+            let steps = steps.clone();
+            let seeders = seeders.clone();
+            let provisioner = provisioner.clone();
+            Box::pin(async move {
+                if request.pending || (request.operation == Operation::Seed && seeders.is_empty()) {
+                    return Err(ScopeError::Conflict.into());
+                }
+                let wanted: HashSet<_> = ids.iter().collect();
+                let mut targets: Vec<_> = provisioner
+                    .registry()
+                    .list()
+                    .await?
+                    .into_iter()
+                    .filter(|row| {
+                        row.is_active()
+                            && provisioner.has_allocation(row.tenant_id())
+                            && (all || wanted.contains(row.tenant_id()))
+                    })
+                    .map(|row| row.revision().clone())
+                    .collect();
+                if targets.is_empty()
+                    || (!all && (wanted.len() != ids.len() || targets.len() != ids.len()))
+                    || targets.iter().any(|revision| {
+                        !operator.permit(
+                            &request.command,
+                            &request.args,
+                            Some(revision.tenant_id()),
+                        )
+                    })
+                {
+                    return Err(ScopeError::Conflict.into());
+                }
+                targets.sort_by_cached_key(|revision| revision.tenant_id().canonical_bytes());
+                let mut results = Vec::new();
+                for revision in targets {
+                    let report = provisioner
+                        .maintain_fleet_target(
+                            &revision,
+                            &steps,
+                            &seeders,
+                            request.operation,
+                            request.mode,
+                        )
+                        .await;
+                    results.push((revision.tenant_id().clone(), report));
+                }
+                Ok(results)
+            })
+        }));
+        Ok(self)
+    }
+
     pub fn with_pool<P: Provisioner>(mut self, pool: Arc<Pool<P>>) -> Self {
         let refill = pool.clone();
         self.refill = Some(Box::new(move || {
@@ -398,6 +497,9 @@ impl FleetCommand {
             self.command.as_str(),
             "migrate" | "rollback" | "fresh" | "seed"
         ) {
+            if service.lifecycle_conflict {
+                return Err(ScopeError::Conflict.into());
+            }
             let operation = match self.command.as_str() {
                 "migrate" => Operation::Migrate,
                 "rollback" => Operation::RollbackLast,

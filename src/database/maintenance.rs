@@ -121,6 +121,22 @@ pub struct Report {
     pub changes: Vec<Change>,
 }
 
+/// Internal adapter used by the fleet console; the trusted provisioner owns
+/// allocation identity and driver-specific transaction semantics.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(crate) trait ServerLifecycle: Send + Sync + 'static {
+    fn registry(&self) -> &Arc<SqliteRegistry>;
+    fn has_allocation(&self, id: &TenantId) -> bool;
+    fn maintain_fleet_target(
+        &self,
+        expected: &RegistryRevision,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> impl Future<Output = laravel::Result<Report>> + Send;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Migrate(&'static str),
@@ -239,6 +255,48 @@ pub(crate) async fn record_transaction_result<T>(
         Err(_) => Some(DatabaseOutcome::Unconfirmed),
     };
     settle_offline_receipt(tx, receipt, outcome).await
+}
+
+/// Settle each server allocation independently, using the same receipts as
+/// parallel server maintenance. Preview never reserves a write receipt.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(super) async fn maintain_server_fleet_target(
+    registry: &SqliteRegistry,
+    expected: &RegistryRevision,
+    migrations: &[Migration],
+    seeders: &[Seeder],
+    operation: Operation,
+    mode: Mode,
+    run: impl AsyncFnOnce(&Plan<'_>) -> laravel::Result<laravel::Result<Report>>,
+) -> laravel::Result<Report> {
+    let attempt = registry.verifier().attempt(
+        crate::audit::Action::DatabaseMaintenance,
+        Some(expected.tenant_id()),
+        None,
+    );
+    let result = async {
+        registry.verifier().require_central()?;
+        let plan = Plan::new(migrations, seeders, operation, mode)?;
+        let _exclusive = registry.lock_stopped_workers()?;
+        if mode == Mode::Preview {
+            return registry
+                .while_drained(expected, true, None, async { run(&plan).await? })
+                .await;
+        }
+        recorded_fleet(
+            registry,
+            &[expected],
+            operation.into(),
+            async |tx, receipts| {
+                let result = run(&plan).await;
+                record_transaction_result(tx, receipts[0], &result).await?;
+                Ok(result.flatten())
+            },
+        )
+        .await?
+    }
+    .await;
+    attempt.finish(result)
 }
 
 impl TenantDatabases {

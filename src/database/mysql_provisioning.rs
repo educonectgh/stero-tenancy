@@ -52,6 +52,38 @@ impl fmt::Display for MySqlProvisioningError {
     }
 }
 
+impl super::maintenance::ServerLifecycle for MySqlProvisioner {
+    fn registry(&self) -> &Arc<SqliteRegistry> {
+        &self.registry
+    }
+
+    fn has_allocation(&self, id: &TenantId) -> bool {
+        self.targets.contains_key(id)
+    }
+
+    async fn maintain_fleet_target(
+        &self,
+        expected: &RegistryRevision,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<Report> {
+        super::maintenance::maintain_server_fleet_target(
+            &self.registry,
+            expected,
+            migrations,
+            seeders,
+            operation,
+            mode,
+            // DDL may commit implicitly. Never classify a server failure as
+            // a proven rollback or remove the existing pending marker.
+            async |plan| self.maintain_admitted(expected, plan).await.map(Ok),
+        )
+        .await
+    }
+}
+
 impl MySqlProvisioner {
     /// The control principal needs to manage databases, see all sessions and
     /// lock provisioned accounts. Supply TLS outside a loopback lab.

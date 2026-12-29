@@ -1,5 +1,17 @@
 # Project status
 
+Issue #55 adds server fleet console adapters for dedicated PostgreSQL,
+MySQL and MariaDB allocations, with unchanged SQLite pool support. The
+adapters use the existing provisioners, full-selection authorization, exact
+registry revisions and durable maintenance receipts, with native
+driver-specific failure settlement. The shared console-provider acceptance
+fixture covers preview, denied and duplicate selections, destructive
+confirmation, rollback, fresh, seed-once, failure recovery and isolation from
+the other tenant and central database. The PostgreSQL 18.7 fixture passed
+locally on Rust 1.100.1, including the application CLI subprocess. Mixed
+SQLite and server registrations reject lifecycle operations regardless of
+registration order. No new phase sign-off or parity claim is made.
+
 Issue #47 adds a [standalone installer](../installer/README.md) for Laravel
 for Rust 0.7.0. It wires the console provider and default configuration in
 the host source before the application boots. Central schema installation

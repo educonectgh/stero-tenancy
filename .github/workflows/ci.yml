@@ -134,6 +134,8 @@ jobs:
           TENANCY_POSTGRES_STANDBY_PORT: ${{ job.services.postgres.ports[5433] }}
         run: |
           export TENANCY_POSTGRES_CA="$RUNNER_TEMP/tenancy-postgres-ca.crt"
+          cargo +1.100.1 build --locked --features postgres --example postgres_fleet_fixture
+          export TENANCY_POSTGRES_FLEET_CLI="$PWD/target/debug/examples/postgres_fleet_fixture"
           cargo +1.100.1 test --locked --features postgres --test postgres_isolation --test postgres_shared --test postgres_shared_schema --test postgres_replica --test postgres_tls
       - name: Lint PostgreSQL configuration
         run: cargo +1.100.1 clippy --locked --features postgres --all-targets -- -D warnings
