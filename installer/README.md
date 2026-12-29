@@ -2,7 +2,7 @@
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
+`src/models/domain.rs`, `src/routes/tenant.rs`, five native central schema
 templates in `database/migrations/`, and an empty
 `database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. With the
@@ -13,7 +13,7 @@ boot executes database changes or initializes the registry.
 Existing customized config/provider/model/route files are retained;
 existing migration files are preserved, but conflicting executable migration
 content is reported before any source publication.
-an older generated provider can continue operating in legacy mode. Upgrade
+An older generated provider can continue operating in legacy mode. Upgrade
 its config and provider together using the new templates; never silently replace
 explicit authorization or register an additional provider.
 
@@ -69,7 +69,7 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants` and `domains` only. They do not create `tenancy_fields`, mint a store
+`tenants`, `domains`, and the staged lease, fleet and receipt tables. They do not create `tenancy_fields`, mint a store
 ID, or change the selected durable authority.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is

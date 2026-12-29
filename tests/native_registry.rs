@@ -14,6 +14,8 @@ use rust_tenancy_lab::{
 
 #[path = "../installer/templates/create_domains.rs"]
 mod domains;
+#[path = "support/registry_contract.rs"]
+mod registry_contract;
 #[path = "../installer/templates/create_tenants.rs"]
 mod tenants;
 
@@ -136,7 +138,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     })
     .await?;
 
-    run_central(issuer.grant_central()?, async {
+    let b1 = run_central(issuer.grant_central()?, async {
         let metadata = TenantMetadata::parse(r#"{"label":"東京","nested":{"count":2}}"#)?;
         let a0 = registry.create(&a, &metadata).await?;
         assert_eq!(second.get(&a).await?.unwrap().metadata(), &metadata);
@@ -175,6 +177,28 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         second.verify_current(a0.revision()).await?;
         let b0 = second.create(&b, &metadata).await?;
         assert_eq!(registry.list().await?.len(), 2);
+        let corrupt = registry.create(&"bad-order".parse()?, &metadata).await?;
+        let owned = registry
+            .replace_domains(
+                corrupt.revision(),
+                &["primary.order.test", "b.order.test", "c.order.test"],
+            )
+            .await?;
+        connection
+            .query("UPDATE domains SET domain = 'a.order.test' WHERE domain = 'c.order.test'")
+            .update()
+            .await?;
+        let revision = owned.revision();
+        assert!(registry.domains(revision).await.is_err());
+        assert!(registry.resolve_domain("primary.order.test").await.is_err());
+        assert!(registry.replace_domains(revision, &[]).await.is_err());
+        assert!(registry.retire(revision).await.is_err());
+        second.verify_current(revision).await?;
+        connection
+            .query("UPDATE domains SET domain = 'c.order.test' WHERE domain = 'a.order.test'")
+            .update()
+            .await?;
+        registry.retire(revision).await?;
         let concurrent: TenantId = "concurrent".parse()?;
         let (left, right) = tokio::join!(
             registry.create(&concurrent, &metadata),
@@ -277,6 +301,17 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         );
         assert!(second.create(&a, &metadata).await.is_err());
 
+        Ok::<_, laravel::Error>(b1)
+    })
+    .await??;
+    registry_contract::exercise(&issuer, &registry, &second).await?;
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let registry = registry.with_observer(move |stage, event| {
+        sink.lock().unwrap().push((stage, event.clone()));
+    });
+    registry_contract::exercise_lifecycle(&issuer, &registry, &second, &events).await?;
+    run_central(issuer.grant_central()?, async {
         // Explicit out-of-band SQL is prohibited in the application. These
         // disposable fixtures simulate tampering on every supported driver.
         // Both handles observe the committed serial before the rollback.
@@ -499,7 +534,11 @@ async fn sqlite_legacy_or_colliding_schema_refuses_ddl_and_marker() -> laravel::
         };
         db.query(insert).statement().await?;
         let error = tenants::migrate(&db).await.unwrap_err();
-        assert!(error.to_string().contains("central registry schema conflict"));
+        assert!(
+            error
+                .to_string()
+                .contains("central registry schema conflict")
+        );
         assert!(!db.schema().has_table("tenancy_meta").await?);
         assert!(db.schema().has_table(existing).await?);
         let issuer = Authority::new();
@@ -531,11 +570,9 @@ async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
     run_central(issuer.grant_central()?, async {
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
-        db.query(
-            "CREATE TRIGGER unexpected AFTER INSERT ON tenancy_meta BEGIN SELECT 1; END",
-        )
-        .statement()
-        .await?;
+        db.query("CREATE TRIGGER unexpected AFTER INSERT ON tenancy_meta BEGIN SELECT 1; END")
+            .statement()
+            .await?;
         assert!(
             NativeRegistry::initialize(&issuer.verifier(), &config, &[])
                 .await
@@ -555,8 +592,59 @@ async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle()
-    -> laravel::Result<()>
-{
+-> laravel::Result<()> {
+    for trigger in [
+        "CREATE TRIGGER unexpected AFTER INSERT ON tenants BEGIN UPDATE tenancy_meta SET serial = serial + 1; END",
+        "CREATE TRIGGER unexpected AFTER UPDATE OF serial ON tenancy_meta WHEN NEW.serial = OLD.serial + 1 BEGIN UPDATE tenancy_meta SET serial = serial + 2; END",
+    ] {
+        let root = tempfile::tempdir()?;
+        let config = private_sqlite(root.path().join("central.sqlite"))?;
+        let db = connect(config.clone())?;
+        let issuer = Authority::new();
+        let verifier = issuer.verifier();
+        run_central(issuer.grant_central()?, async {
+            tenants::migrate(&db).await?;
+            domains::migrate(&db).await?;
+            let registry = NativeRegistry::initialize(&verifier, &config, &[]).await?;
+            // Simulate an unauthorized schema change after a successful open.
+            db.query(trigger).statement().await?;
+            let id: TenantId = "unexpected-write".parse()?;
+            assert!(
+                registry
+                    .create(&id, &TenantMetadata::default())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                db.query("SELECT COUNT(*) FROM tenants")
+                    .scalar::<i64>()
+                    .await?,
+                Some(0)
+            );
+            assert_eq!(
+                db.query("SELECT serial FROM tenancy_meta")
+                    .scalar::<i64>()
+                    .await?,
+                Some(0)
+            );
+            // Removing the test-created trigger cannot reset the live quarantine.
+            db.query("DROP TRIGGER unexpected").statement().await?;
+            assert!(registry.get(&id).await.is_err());
+            assert!(
+                registry
+                    .create(&id, &TenantMetadata::default())
+                    .await
+                    .is_err()
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_sqlite_marker_quarantines_after_restoration() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
     let config = private_sqlite(root.path().join("central.sqlite"))?;
     let db = connect(config.clone())?;
@@ -566,20 +654,41 @@ async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle(
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
         let registry = NativeRegistry::initialize(&verifier, &config, &[]).await?;
-        // Simulate an unauthorized schema change after a successful open.
-        db.query("CREATE TRIGGER unexpected AFTER INSERT ON tenants BEGIN UPDATE tenancy_meta SET serial = serial + 1; END")
+        let id: TenantId = "invalid-marker".parse()?;
+        db.query("UPDATE tenancy_meta SET serial = 'bad'")
             .statement()
             .await?;
-        let id: TenantId = "unexpected-write".parse()?;
-        assert!(registry.create(&id, &TenantMetadata::default()).await.is_err());
-        assert_eq!(db.query("SELECT COUNT(*) FROM tenants").scalar::<i64>().await?, Some(0));
-        assert_eq!(db.query("SELECT serial FROM tenancy_meta").scalar::<i64>().await?, Some(0));
-        // Removing the test-created trigger cannot reset the live quarantine.
-        db.query("DROP TRIGGER unexpected").statement().await?;
         assert!(registry.get(&id).await.is_err());
-        assert!(registry.create(&id, &TenantMetadata::default()).await.is_err());
+        db.query("UPDATE tenancy_meta SET serial = 0")
+            .statement()
+            .await?;
+        assert!(registry.get(&id).await.is_err());
         Ok::<_, laravel::Error>(())
-    }).await??;
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn domains_rejects_unrelated_empty_predecessors() -> laravel::Result<()> {
+    for (rename, create) in [
+        (
+            "ALTER TABLE tenancy_meta RENAME TO original",
+            "CREATE TABLE tenancy_meta (other INTEGER)",
+        ),
+        (
+            "ALTER TABLE tenants RENAME TO original",
+            "CREATE TABLE tenants (identity_hash VARCHAR(64) PRIMARY KEY)",
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let db = connect(private_sqlite(root.path().join("central.sqlite"))?)?;
+        tenants::migrate(&db).await?;
+        db.query(rename).statement().await?;
+        db.query(create).statement().await?;
+        assert!(domains::migrate(&db).await.is_err());
+        assert!(!db.schema().has_table("domains").await?);
+    }
     Ok(())
 }
 

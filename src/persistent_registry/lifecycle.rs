@@ -1,6 +1,6 @@
 //! Per-handle, synchronous registry notifications. The application owns its
 //! observer and must install it on each writer before sharing the handle.
-use super::{SqliteRegistry, TenantId, Transaction};
+use super::{SqliteRegistry, TenantId, Transaction, native::NativeRegistry};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,23 +57,43 @@ impl SqliteRegistry {
         tx: &mut Transaction<'_>,
         events: Vec<Mutation>,
     ) -> laravel::Result<()> {
-        let Some(observer) = self.observer.clone() else {
-            return Ok(());
-        };
-        if events.is_empty() {
-            return Ok(());
-        }
-        for event in &events {
-            observer(Stage::Before, event);
-        }
-        tx.after_commit(move || async move {
-            for event in &events {
-                observer(Stage::Committed, event);
-            }
-            Ok(())
-        })
-        .await
+        notify(self.observer.as_ref(), tx, events).await
     }
+}
+
+impl NativeRegistry {
+    /// Register a trusted, nonblocking, non-panicking per-handle listener.
+    /// Like the legacy SQLite observer, this is not a durable event stream.
+    pub fn with_observer(
+        mut self,
+        observer: impl Fn(Stage, &Mutation) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+}
+
+pub(super) async fn notify(
+    observer: Option<&Observer>,
+    tx: &mut Transaction<'_>,
+    events: Vec<Mutation>,
+) -> laravel::Result<()> {
+    let Some(observer) = observer.cloned() else {
+        return Ok(());
+    };
+    if events.is_empty() {
+        return Ok(());
+    }
+    for event in &events {
+        observer(Stage::Before, event);
+    }
+    tx.after_commit(move || async move {
+        for event in &events {
+            observer(Stage::Committed, event);
+        }
+        Ok(())
+    })
+    .await
 }
 
 // Compare both sides of a transfer together so ownership changes produce

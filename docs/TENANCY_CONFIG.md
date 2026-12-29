@@ -29,6 +29,26 @@ whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it c
 overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
+
+### Explicit central registry mode
+
+`database.central_registry` defaults to `CentralRegistryMode::HostOwned`,
+preserving the application's existing authority. `NativeStaging` permits
+only a separate isolated, already initialized native V4 registry without
+tenant routes, report permissions, extensions or active schema installer.
+The central and tenant engines remain independent. In a trusted central
+operation, `TenancyConfig::open_native_staging(verifier, database,
+tenant_inventory)` opens only that selected native store; supply the
+complete trusted physical tenant inventory, including any non-template
+targets. It validates typed connections and delegates to native target and
+marker checks. It never initializes, migrates, binds an admission service
+or selects a fallback. `NativeDurable` is a deliberate boot error until
+the physical resource and recovery gates pass, not an alias for staging.
+No provider boot is authorized to switch the current authority.
+
+For package-managed identity creation, `profile.create_generated_in`
+uses the shared central registry contract and the existing checked model
+key/ID policy. It does not select or authorize a tenant runtime.
 Use `identification::Config` for exact central/entry hosts, suffixes, origins,
 headers, query inputs, allowed columns, relations, timeout and route modes.
 `ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
@@ -103,10 +123,10 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 contracts and are deliberately not unrestricted ORM writers. The installer
 publishes native Laravel migration templates directly under
 `database/migrations/` and creates `database/migrations/tenant/` for tenant
-migrations. Laravel's ordinary registered migration set discovers the two
+migrations. Laravel's ordinary registered migration set discovers the five
 central files and excludes subdirectories. Run only against the explicitly
-reviewed central connection. The tables (`tenants`, `domains`, `tenancy_meta`)
-remain an experimental schema: migrating does not initialize or select a
+reviewed central connection. The identity, domain, metadata,
+lease, fleet and receipt tables remain experimental. Migrating does not initialize or select a
 second authoritative registry or switch existing tenants to it.
 The visible `tenancy_meta` table is required and package-owned. Never
 configure it as an application model, edit its migration, seed, directly

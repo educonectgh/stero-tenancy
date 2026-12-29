@@ -143,7 +143,7 @@ impl<A: DatabaseProvisioning> RegisteredProvisioning<A> {
             let schema = catalog.search_paths.contains_key(name);
             #[cfg(not(feature = "postgres"))]
             let schema = false;
-            if !Arc::ptr_eq(&fence.registry, &self.registry)
+            if !Arc::ptr_eq(fence.registry.legacy()?, &self.registry)
                 || &fence.revision != record.revision()
                 || catalog.manager.connection(name)?.driver() != self.capabilities.driver
                 || schema != (self.capabilities.isolation == Isolation::PostgresSchema)

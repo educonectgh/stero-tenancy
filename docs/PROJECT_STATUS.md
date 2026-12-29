@@ -3,28 +3,125 @@
 Issue #67 aligns native registry publication with Laravel 0.7.0's standard
 central and tenant migration paths and names the native tables
 `tenants`, `domains`, and `tenancy_meta`. Migration identity names are
-unchanged. Legacy/conflicting source or schema layouts are refused rather
-than rewritten, adopted, or duplicated; applied layouts need a separately
-reviewed forward migration. Existing SQLite durable authority and the
-authorized `tenancy_fields` installation path are unchanged. Added focused
-installer, Laravel migration-discovery, PostgreSQL published-schema and
-native registry conflict regressions; runtime and real-engine checks remain
-pending. No production-readiness or phase sign-off is claimed.
-The follow-up documents `tenancy_meta` as visible, mandatory, and exclusively
-package-owned. Native registry transactions check marker integrity before
-and after operations, retain an in-process committed serial lower bound,
-and quarantine a handle on definitive metadata integrity violations.
-Synthetic tampering/rollback tests cover the four driver fixtures, plus a
-SQLite trigger during a write. No independent cross-process trust anchor,
-provider startup integration, or actual-driver execution is claimed.
+unchanged across all five published migrations. Previously applied layouts
+require a separately reviewed forward migration. The domains migration
+checks both predecessor schemas before creating its foreign key.
+
+On 2026-12-29 the reconciled PR #69 passed local registry, legacy upgrade,
+lease, fleet, receipt, shadow import, admission and configured installation
+tests on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. The installer
+suite passed, including SQLite discovery and the PostgreSQL scaffold.
+SQLite regressions cover malformed marker storage, trigger changes during
+the serial increment and tenant insert, and unrelated predecessor tables.
+Writers lock and validate the package-owned marker before incrementing it
+and verify the exact increment before tenant work. Quarantine and the
+committed serial lower bound remain local to each handle. This provides
+no cross-process rollback anchor or production sign-off.
 
 PR #59 proposes a unified typed configuration, ordered provider extension
+
+## Native admission follow-up after #68
+
+On 2026-12-29 the [V5 tests](../src/persistent_registry/native/admission_tests.rs)
+passed locally with SQLite, PostgreSQL, MySQL and MariaDB central stores
+and dedicated SQLite tenant files. They cover typed identity isolation,
+exact handle binding, stale grants and connections, receipt quarantine,
+concurrent rotation, cancellation and a separate worker exiting inside a
+transaction. The replacement revision stays fenced after rollback.
+This is partial evidence for CTX-02/03, DB-07 and SEC-05/12. The release
+hold in [readiness](DURABLE_AUTHORITY_READINESS.md) remains in force.
+The entries below describe each increment at review time.
+
+Durable roadmap step 7 (#68, based on merged #66) adds a guarded,
+identity-only legacy SQLite shadow-import preflight and exact snapshot
+copy into a separate empty native V4 staging store on all four drivers.
+It refuses additional history/state, existing target data, changed
+snapshots and same-store copies. Revisions and tombstones are copied but
+the target retains a distinct store ID; no old grants or authority
+selection move. Complex existing fleet/receipt/reconciliation migration,
+native runtime and verified cutover remain blocked. The four local driver
+fixtures passed, including rejection of schema extensions after preview
+and verification of source preservation. **Not production ready.**
+
+Durable roadmap step 6 (#66, based on merged #65) adds explicit
+host-owned/native-staging configuration selection, fail-closed rejection of
+native durable authority, and config-driven explicit staged registry
+opening across independent central/tenant adapters. The installer publishes
+the three additional staged migrations without overwriting existing files;
+configured ID generation delegates to either central registry contract.
+Native physical resource/provider admission wiring remains disabled
+pending earlier gates. Local review verified configured staging on all
+four drivers, fresh installer publication and preservation of host edits.
+Console boot checks all registered schema adapters, including adapters
+supplied separately from the configured provider.
+
+Durable roadmap step 5 (#65, based on merged #64) adds native V4 receipt
+reservation and exact replay, atomic exclusion of admission and lifecycle
+changes while an effect is unresolved, and durable inspection after
+cancellation and restart. The experimental trusted effect boundary records
+acknowledgement, not independently verified physical effects. Native
+receipt/lease release after a crash remains intentionally unavailable:
+the legacy local filesystem guard cannot establish remote worker
+quiescence. No automatic retry or timeout recovery. Local tests passed
+on all four engines on 2026-12-29 for cancellation and reopen, conflicting
+receipt history, replay and admission exclusion. Cancellation and reopen
+do not prove recovery from a whole-machine failure.
+
+Durable roadmap step 4 (#64, based on merged #63) adds native V3 central
+pending identity reservation, exact-request replay, cancellation tombstones,
+and revision-fenced maintenance state. Pending IDs cannot be created via
+the active registry, even after cancellation. Physical provisioning,
+activation from a verified placement, pool replenishment, cleanup and
+one-use maintenance exceptions still need the existing resource safety
+contracts adapted to native receipts and worker recovery. Native execution
+remains disabled. On 2026-12-29 the local fleet fixtures passed on SQLite,
+PostgreSQL, MySQL and MariaDB. They reject damaged tombstones and zero
+placement bindings on read as well as conflicting reservation requests.
+
+Durable roadmap step 3 (#63, based on merged #62) adds an explicitly initialized
+native V2 lease schema and private transactional admission/settlement
+primitives for all native drivers. V1 does not upgrade automatically.
+The existing SQLite runtime and exact authority binding remain active;
+native lease primitives are not exposed through protected execution.
+Synthetic actual-engine fixtures cover independent issuers, concurrent
+rotation, stale work, retained leases on cancellation and reopen, and
+wrong-version refusal. Local SQLite, PostgreSQL, MySQL and MariaDB lease
+fixtures passed on 2026-12-29, including denial of cross-issuer replay
+for reads, child acquisition and settlement on the same store. Fleet,
+receipts, offline reconciliation, provider selection and existing data
+migration remain outstanding.
+
+Durable roadmap step 2 (#62, based on merged #61) aligns the native central registry
+with legacy SQLite lifecycle observers and issuer-local redacted
+administrative denial evidence. Native revision CAS now verifies metadata
+and predicted status after writes, guards revision exhaustion before
+domain mutations and checks canonical alias order. Shared lifecycle and
+rollback tests are present in the four native fixtures and the legacy
+SQLite fixture. Local review on 2026-12-29 passed fresh and legacy upgrade
+fixtures on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. The fresh
+fixture also verifies that malformed alias order prevents resolution,
+replacement and retirement without an observer and leaves the revision
+unchanged. Native admission, pending provisioning and durable event
+receipts remain separate steps.
+
+PRs #59 and #60 are merged into main. The driver-independent durable
+authority roadmap now begins with a proposed shared persistence contract,
+implemented by the legacy SQLite and native Laravel registry adapters, and
+a separate private admission capability implemented only by the legacy
+SQLite adapter. Neither the provider nor any authoritative store is
+switched by this change. The common synthetic fixture is included in the
+legacy SQLite and all four native engine fixtures. Actual compilation,
+driver execution and regression checks remain review gates for this
+proposal; no new production readiness or parity sign-off is claimed.
+See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
+
+PR #59 adds a unified typed configuration, ordered provider extension
 selection and installer publishing of application model/route/central schema
 templates. The existing configured report runtime consumes the unified
 settings. Privileged lifecycle/resource implementations require explicit
 trusted factories; the generated host does not automatically provision or
-authorize tenants. The native central schema templates are staged pending the
-separate central registry work. The initial proposal supplied regressions
+authorize tenants. The native central schema templates were staged pending
+the separate central registry work, now merged in PR #60. The initial proposal supplied regressions
 without executing them. No new parity gate is claimed.
 The independent review follow-up adds separate central/tenant engine policy,
 typed named-connection validation, explicit schema adapter delegation, safer

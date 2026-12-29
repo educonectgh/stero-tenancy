@@ -1,4 +1,4 @@
-//! Durable admission for the optional central SQLite registry.
+//! Durable admission for legacy SQLite and explicitly selected native V5 stores.
 //!
 //! Trusted policy authorizes an observation before creating a single-use
 //! grant. Admission occurs on consumption; protected resource operations
@@ -11,13 +11,112 @@ pub mod execution;
 
 use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
-    persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},
+    persistent_registry::{
+        AdmissionStore, Lease, RegistryError, RegistryRecord, RegistryRevision, SqliteRegistry,
+        native::NativeRegistry,
+    },
     run_tenant,
     scope::{current_durable, with_durable_scope, within_tenant},
 };
 
+#[derive(Clone)]
+pub(crate) enum RegistryHandle {
+    Legacy(Arc<SqliteRegistry>),
+    Native(Arc<NativeRegistry>),
+}
+
+impl RegistryHandle {
+    pub(crate) fn legacy(&self) -> Result<&Arc<SqliteRegistry>, ScopeError> {
+        match self {
+            Self::Legacy(store) => Ok(store),
+            Self::Native(_) => Err(ScopeError::Conflict),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Legacy(a), Self::Legacy(b)) => Arc::ptr_eq(a, b),
+            (Self::Native(a), Self::Native(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    pub(crate) async fn active(&self, id: &TenantId) -> laravel::Result<RegistryRecord> {
+        match self {
+            Self::Legacy(store) => store.get(id).await?,
+            Self::Native(store) => store.get(id).await?,
+        }
+        .filter(RegistryRecord::is_active)
+        .ok_or_else(|| RegistryError::StaleRevision.into())
+    }
+
+    async fn finish(&self, owner: &TenantSnapshot, lease: &Lease) -> laravel::Result<()> {
+        match self {
+            Self::Legacy(store) => AdmissionStore::finish_lease(store.as_ref(), owner, lease).await,
+            Self::Native(store) => AdmissionStore::finish_lease(store.as_ref(), owner, lease).await,
+        }
+    }
+}
+
+/// Explicit V5 admission for isolated experiments with dedicated SQLite
+/// tenant files. Never bind a staging copy of an authoritative registry.
+/// The host must enforce exclusive ownership and authorize each candidate.
+/// Uncertain leases remain quarantined. No remote release is available.
+pub struct NativeAdmission {
+    authority: Authority,
+    registry: Arc<NativeRegistry>,
+}
+
+impl NativeAdmission {
+    pub fn new(authority: Authority, registry: Arc<NativeRegistry>) -> laravel::Result<Self> {
+        let verifier = registry.admission_verifier()?;
+        verifier.require_central()?;
+        if !authority.verifier().same(verifier) {
+            return Err(ScopeError::Conflict.into());
+        }
+        Ok(Self {
+            authority,
+            registry,
+        })
+    }
+
+    /// Capture both revisions before the host makes its policy decision.
+    pub async fn observe(&self, id: &TenantId) -> laravel::Result<DurableCandidate> {
+        DurableCandidate::observe(
+            &self.authority,
+            RegistryHandle::Native(self.registry.clone()),
+            id,
+        )
+        .await
+    }
+
+    /// Trusted central policy must authorize the exact observed revision.
+    pub fn authorize(&self, candidate: DurableCandidate) -> Result<DurableTenantGrant, ScopeError> {
+        candidate.authorize(
+            &self.authority,
+            &RegistryHandle::Native(self.registry.clone()),
+            false,
+        )
+    }
+
+    pub(crate) fn registry(&self) -> &Arc<NativeRegistry> {
+        &self.registry
+    }
+}
+
 /// Privileged issuer for a durable registry and its matching local authority.
 /// Keep this in trusted policy/control-plane code, not ordinary handlers.
+///
+/// The legacy constructor cannot silently opt into native admission.
+///
+/// ```compile_fail
+/// use std::sync::Arc;
+/// use rust_tenancy_lab::{Authority, durable::DurableAuthority,
+///     persistent_registry::native::NativeRegistry};
+/// fn invalid(issuer: Authority, registry: Arc<NativeRegistry>) {
+///     let _ = DurableAuthority::new(issuer, registry);
+/// }
+/// ```
 pub struct DurableAuthority {
     authority: Authority,
     registry: Arc<SqliteRegistry>,
@@ -30,7 +129,7 @@ impl DurableAuthority {
 
     pub(crate) async fn dispatch_revision(&self) -> laravel::Result<RegistryRevision> {
         let execution = current_durable()?.ok_or(ScopeError::Missing)?;
-        if !Arc::ptr_eq(&execution.registry, &self.registry) {
+        if !Arc::ptr_eq(execution.registry.legacy()?, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }
         execution.verify_current().await?;
@@ -39,13 +138,16 @@ impl DurableAuthority {
 
     pub(crate) async fn require_settled_execution(&self) -> laravel::Result<()> {
         let execution = current_durable()?.ok_or(ScopeError::Missing)?;
-        if !Arc::ptr_eq(&execution.registry, &self.registry) {
+        if !Arc::ptr_eq(execution.registry.legacy()?, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }
-        execution
-            .registry
-            .read_for_execution(&execution.owner, &execution.lease, true)
-            .await?;
+        AdmissionStore::read_for_execution(
+            self.registry.as_ref(),
+            &execution.owner,
+            &execution.lease,
+            true,
+        )
+        .await?;
         Ok(())
     }
 
@@ -62,24 +164,12 @@ impl DurableAuthority {
     /// Observe both revisions before making an authorization decision.
     /// The observation is neither a credential nor an admitted lease.
     pub async fn observe(&self, id: &TenantId) -> laravel::Result<DurableCandidate> {
-        self.registry.verifier().require_central()?;
-        let owner = self.authority.verifier().snapshot_tenant(id)?;
-        let record = self
-            .registry
-            .get(id)
-            .await?
-            .ok_or(RegistryError::StaleRevision)?;
-        if !record.is_active() {
-            return Err(RegistryError::StaleRevision.into());
-        }
-        if record.revision().number() == i64::MAX {
-            return Err(RegistryError::RevisionExhausted.into());
-        }
-        Ok(DurableCandidate {
-            registry: self.registry.clone(),
-            owner,
-            revision: record.revision().clone(),
-        })
+        DurableCandidate::observe(
+            &self.authority,
+            RegistryHandle::Legacy(self.registry.clone()),
+            id,
+        )
+        .await
     }
 
     /// Revalidate the precise store and revision from an earlier lookup.
@@ -137,17 +227,11 @@ impl DurableAuthority {
         candidate: DurableCandidate,
         registry_read: bool,
     ) -> Result<DurableTenantGrant, ScopeError> {
-        self.registry.verifier().require_central()?;
-        if !Arc::ptr_eq(&self.registry, &candidate.registry) {
-            return Err(ScopeError::Conflict);
-        }
-        let grant = self.authority.grant_tenant(candidate.owner.clone())?;
-        Ok(DurableTenantGrant {
-            candidate,
-            grant,
+        candidate.authorize(
+            &self.authority,
+            &RegistryHandle::Legacy(self.registry.clone()),
             registry_read,
-            bypass: None,
-        })
+        )
     }
 
     pub(crate) fn grant_central(&self) -> Result<CentralGrant, ScopeError> {
@@ -157,12 +241,50 @@ impl DurableAuthority {
 
 /// An opaque observation captured before trusted application policy.
 pub struct DurableCandidate {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     owner: TenantSnapshot,
     revision: RegistryRevision,
 }
 
 impl DurableCandidate {
+    async fn observe(
+        authority: &Authority,
+        registry: RegistryHandle,
+        id: &TenantId,
+    ) -> laravel::Result<Self> {
+        let verifier = authority.verifier();
+        verifier.require_central()?;
+        let owner = verifier.snapshot_tenant(id)?;
+        let record = registry.active(id).await?;
+        if record.revision().number() == i64::MAX {
+            return Err(RegistryError::RevisionExhausted.into());
+        }
+        Ok(Self {
+            registry,
+            owner,
+            revision: record.revision().clone(),
+        })
+    }
+
+    fn authorize(
+        self,
+        authority: &Authority,
+        registry: &RegistryHandle,
+        registry_read: bool,
+    ) -> Result<DurableTenantGrant, ScopeError> {
+        authority.verifier().require_central()?;
+        if !registry.same(&self.registry) {
+            return Err(ScopeError::Conflict);
+        }
+        let grant = authority.grant_tenant(self.owner.clone())?;
+        Ok(DurableTenantGrant {
+            candidate: self,
+            grant,
+            registry_read,
+            bypass: None,
+        })
+    }
+
     pub fn revision(&self) -> &RegistryRevision {
         &self.revision
     }
@@ -219,9 +341,14 @@ where
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
-        let lease = registry
-            .acquire_execution(&owner, &revision, bypass)
-            .await?;
+        let lease = match &registry {
+            RegistryHandle::Legacy(store) => {
+                AdmissionStore::acquire_execution(store.as_ref(), &owner, &revision, bypass).await?
+            }
+            RegistryHandle::Native(store) => {
+                AdmissionStore::acquire_execution(store.as_ref(), &owner, &revision, bypass).await?
+            }
+        };
         let context = Arc::new(DurableExecution {
             registry: registry.clone(),
             lease,
@@ -231,7 +358,7 @@ where
         let output = with_durable_scope(context.clone(), operation).await?;
         // Scope is closed before releasing the execution lease. Descendants
         // retaining an Arc cannot resurrect the closed scope.
-        registry.finish_lease(&owner, &context.lease).await?;
+        registry.finish(&owner, &context.lease).await?;
         output
     }))
     .await?
@@ -240,7 +367,7 @@ where
 /// Internal authorization context; ordinary business code cannot construct it
 /// or extract its lease token, even if it has a registry handle.
 pub(crate) struct DurableExecution {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     lease: Lease,
     owner: TenantSnapshot,
     registry_read: bool,
@@ -252,7 +379,7 @@ impl DurableExecution {
         registry: &Arc<SqliteRegistry>,
         work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<laravel::Result<T>>,
     ) -> laravel::Result<T> {
-        if !Arc::ptr_eq(registry, &self.registry) {
+        if !Arc::ptr_eq(registry, self.registry.legacy()?) {
             return Err(ScopeError::Conflict.into());
         }
         within_tenant(&self.owner, async {
@@ -265,35 +392,33 @@ impl DurableExecution {
         .await?
     }
 
-    pub(crate) fn matches(
-        &self,
-        registry: &Arc<SqliteRegistry>,
-        revision: &RegistryRevision,
-    ) -> bool {
-        Arc::ptr_eq(&self.registry, registry) && self.lease.revision() == revision
+    pub(crate) fn matches(&self, registry: &RegistryHandle, revision: &RegistryRevision) -> bool {
+        self.registry.same(registry) && self.lease.revision() == revision
     }
 
     pub(crate) async fn read_registry(
         &self,
         registry: &SqliteRegistry,
     ) -> laravel::Result<crate::persistent_registry::RegistryRecord> {
-        if !self.registry_read || !std::ptr::eq(self.registry.as_ref(), registry) {
+        if !self.registry_read || !std::ptr::eq(self.registry.legacy()?.as_ref(), registry) {
             return Err(ScopeError::Conflict.into());
         }
-        registry
-            .read_for_execution(&self.owner, &self.lease, false)
-            .await
+        AdmissionStore::read_for_execution(registry, &self.owner, &self.lease, false).await
     }
 
     pub(crate) async fn verify_current(&self) -> laravel::Result<()> {
-        self.registry
-            .read_for_execution(&self.owner, &self.lease, false)
-            .await?;
+        AdmissionStore::read_for_execution(
+            self.registry.legacy()?.as_ref(),
+            &self.owner,
+            &self.lease,
+            false,
+        )
+        .await?;
         Ok(())
     }
 
     pub(crate) async fn domains(&self, registry: &SqliteRegistry) -> laravel::Result<Vec<String>> {
-        if !std::ptr::eq(self.registry.as_ref(), registry) {
+        if !std::ptr::eq(self.registry.legacy()?.as_ref(), registry) {
             return Err(ScopeError::Conflict.into());
         }
         registry
@@ -304,7 +429,14 @@ impl DurableExecution {
     }
 
     pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {
-        self.registry.acquire_operation(owner, &self.lease).await
+        match &self.registry {
+            RegistryHandle::Legacy(store) => {
+                AdmissionStore::acquire_operation(store.as_ref(), owner, &self.lease).await
+            }
+            RegistryHandle::Native(store) => {
+                AdmissionStore::acquire_operation(store.as_ref(), owner, &self.lease).await
+            }
+        }
     }
 
     pub(crate) async fn finish_operation(
@@ -312,7 +444,7 @@ impl DurableExecution {
         owner: &TenantSnapshot,
         lease: Lease,
     ) -> laravel::Result<()> {
-        self.registry.finish_lease(owner, &lease).await
+        self.registry.finish(owner, &lease).await
     }
 }
 

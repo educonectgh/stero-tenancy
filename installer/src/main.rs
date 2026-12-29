@@ -43,6 +43,24 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         "migrate",
         false,
     ),
+    (
+        "database/migrations/0003_create_native_leases.rs",
+        include_str!("../templates/create_native_leases.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/migrations/0004_create_native_fleet.rs",
+        include_str!("../templates/create_native_fleet.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/migrations/0005_create_native_receipts.rs",
+        include_str!("../templates/create_native_receipts.rs"),
+        "migrate",
+        false,
+    ),
 ];
 
 fn main() -> ExitCode {
@@ -248,15 +266,15 @@ fn install(root: &Path) -> io::Result<()> {
                 // accept altered executable migration content as a new schema.
                 let existing_tokens = existing.parse::<proc_macro2::TokenStream>();
                 let template_tokens = contents.parse::<proc_macro2::TokenStream>();
-                if !matches!((existing_tokens, template_tokens), (Ok(a), Ok(b)) if a.to_string() == b.to_string()) {
+                if !matches!((existing_tokens, template_tokens), (Ok(a), Ok(b)) if a.to_string() == b.to_string())
+                {
                     return Err(at(
                         &path,
                         "existing migration differs from the current template; preserve it and review migration history and schema (see installer README)",
                     ));
                 }
             } else {
-                source::check_published(&existing, symbol, *model)
-                    .map_err(|e| at(&path, e))?;
+                source::check_published(&existing, symbol, *model).map_err(|e| at(&path, e))?;
             }
         }
         plan.push((path, *contents, present));

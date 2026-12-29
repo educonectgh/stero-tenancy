@@ -215,7 +215,10 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     assert_eq!(exists("scaffold56_central").trim(), "0");
     assert_eq!(exists("scaffold56_tenant").trim(), "0");
     let registry_tables = |database: &str| {
-        sql(database, "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenants','domains','tenancy_meta')")
+        sql(
+            database,
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenants','domains','tenancy_meta')",
+        )
     };
     assert_eq!(registry_tables("scaffold56_central").trim(), "0");
     success(run("valid", "migrate --database central --force"));
@@ -223,7 +226,10 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
     assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains')").trim(), "2");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(), "0");
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
+        "0"
+    );
     // Exercise the actual published schema through NativeRegistry, not merely
     // a second copy of the same templates.
     let main = root.join("src/main.rs");
@@ -258,10 +264,19 @@ async fn opens_published_registry() -> laravel::Result<()> {{
 "#
     ));
     fs::write(&main, main_source).unwrap();
-    cargo(root, &["test", "--locked", "--bin", "tenancy-install-fixture"]);
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(), "1");
+    cargo(
+        root,
+        &["test", "--locked", "--bin", "tenancy-install-fixture"],
+    );
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
+        "1"
+    );
     success(run("valid", "migrate --database central --force"));
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(), "1");
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
+        "1"
+    );
     for _ in 0..2 {
         success(run("valid", "tenancy:install"));
     }
@@ -330,7 +345,7 @@ mod tests {
         for table in ["tenants", "domains", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
-        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(2));
+        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(5));
         assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
         assert!(!db.schema().has_table("tenancy_fields").await?);
         Ok(())
@@ -390,6 +405,9 @@ pub fn configure() -> ApplicationBuilder {
         "src/routes/tenant.rs",
         "database/migrations/0001_create_tenants.rs",
         "database/migrations/0002_create_domains.rs",
+        "database/migrations/0003_create_native_leases.rs",
+        "database/migrations/0004_create_native_fleet.rs",
+        "database/migrations/0005_create_native_receipts.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
