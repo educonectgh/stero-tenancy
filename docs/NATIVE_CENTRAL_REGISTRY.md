@@ -1,5 +1,8 @@
 # Native central registry (experimental)
 
+See [durable authority review and readiness gates](DURABLE_AUTHORITY_READINESS.md)
+for the separate staged migration experiment and the outstanding release hold.
+
 This foundation stores canonical tenant identities, metadata, revisions, tombstones and domain ownership through a dedicated Laravel database connection. The supported native driver selections are SQLite, PostgreSQL, MySQL and MariaDB (with their corresponding crate features enabled). All drivers use the published schema. Parameter binding, target checks and schema inspection use driver-specific SQL. The marker-row write serializes compliant writers inside a transaction. Canonical IDs are stored in full and checked against an indexed digest, not inferred from database collation.
 
 Both the native and legacy SQLite registries implement the sealed
