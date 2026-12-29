@@ -1,6 +1,6 @@
 # Project status
 
-Issue #44 adds [console-only registration](../src/README.md#console-only-hosts)
+Issue #43 adds [console-only registration](../src/README.md#console-only-hosts)
 for installation and feature-enabled fleet commands. The HTTP provider retains
 its existing ingress and installation behavior. The host still owns authorization
 and storage configuration.
