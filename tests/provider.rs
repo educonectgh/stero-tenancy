@@ -112,7 +112,7 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
         .collect();
     names.sort_unstable();
     #[cfg(feature = "sqlite")]
-    assert_eq!(names, ["tenancy:fleet", "tenancy:install"]);
+    assert_eq!(names, ["tenancy:fleet", "tenancy:install", "tenancy:run"]);
     #[cfg(not(feature = "sqlite"))]
     assert_eq!(names, ["tenancy:install"]);
 
@@ -120,6 +120,10 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
     app.command("tenancy:install").await.assert_failed();
     #[cfg(feature = "sqlite")]
     app.command("tenancy:fleet list --all")
+        .await
+        .assert_failed();
+    #[cfg(feature = "sqlite")]
+    app.command("tenancy:run --tenant a -- report")
         .await
         .assert_failed();
 }

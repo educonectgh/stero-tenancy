@@ -483,6 +483,19 @@ pub struct TenantConnection {
 }
 
 impl TenantConnection {
+    /// Force a guarded schema read before dispatching a configured command.
+    pub(crate) async fn verify_sqlite(&self) -> laravel::Result<()> {
+        self.protected(async {
+            self.connection
+                .query("SELECT count(*) FROM sqlite_schema")
+                .scalar::<i64>()
+                .await?
+                .ok_or(ScopeError::Unavailable)?;
+            Ok(())
+        })
+        .await
+    }
+
     fn table(&self, table: &str) -> laravel::Result<laravel::db::Builder> {
         self.checked_table(table, &self.connection)
     }

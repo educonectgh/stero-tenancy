@@ -1,5 +1,10 @@
 # Project status
 
+Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
+on existing read-only SQLite files. The console provider supplies the authority,
+catalog and guarded connection. This path uses static configuration and has
+no dependency on the central installer or durable fleet registry.
+
 Issue #43 adds [console-only registration](../src/README.md#console-only-hosts)
 for installation and feature-enabled fleet commands. The HTTP provider retains
 its existing ingress and installation behavior. The host still owns authorization
