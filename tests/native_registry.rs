@@ -281,7 +281,13 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(())
     })
     .await??;
-    registry_contract::exercise(&issuer, &registry, &second).await
+    registry_contract::exercise(&issuer, &registry, &second).await?;
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let registry = registry.with_observer(move |stage, event| {
+        sink.lock().unwrap().push((stage, event.clone()));
+    });
+    registry_contract::exercise_lifecycle(&issuer, &registry, &second, &events).await
 }
 
 // Simulate the older published 0002 migration and a reviewed, empty-only

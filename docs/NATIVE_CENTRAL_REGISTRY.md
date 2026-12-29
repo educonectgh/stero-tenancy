@@ -8,6 +8,18 @@ does not confer execution authority or select a storage backend.
 The separate private admission capability remains implemented only for
 the legacy SQLite registry. See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
 
+The next lifecycle increment uses the same `with_observer` callback
+contract as the legacy registry: `Before` describes proposed mutations
+and `Committed` is emitted through native transaction after-commit
+callbacks. Install a trusted observer per writer handle before sharing it;
+it must not block, panic, reenter the registry or perform external effects.
+Rollback does not publish committed notifications. These callbacks are
+not durable delivery, invalidation authority or a replacement for atomic
+revision checks. Denied and uncertain administrative attempts are recorded
+in the existing bounded issuer-local redacted audit, not in a durable log.
+Existing active/tombstone status remains unchanged; provisioning and admission
+remain separate future increments.
+
 ## Setup and boundaries
 
 - Publish the central migration templates from the configured installer and review them before applying them with Laravel on the dedicated central connection. Do not apply them to tenant databases or adopt existing tables.

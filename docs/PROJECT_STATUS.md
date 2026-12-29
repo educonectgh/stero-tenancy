@@ -1,5 +1,14 @@
 # Project status
 
+Durable roadmap step 2 (stacked proposal) aligns the native central registry
+with legacy SQLite lifecycle observers and issuer-local redacted
+administrative denial evidence. Native revision CAS now verifies metadata
+and predicted status after writes, guards revision exhaustion before
+domain mutations and checks canonical alias order. Shared lifecycle and
+rollback tests are present in the four native fixtures and the legacy
+SQLite fixture. Native admission, pending provisioning and durable event
+receipts remain separate steps; runtime checks are pending.
+
 PRs #59 and #60 are merged into main. The driver-independent durable
 authority roadmap now begins with a proposed shared persistence contract,
 implemented by the legacy SQLite and native Laravel registry adapters, and

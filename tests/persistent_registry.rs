@@ -1,6 +1,9 @@
 use std::{
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
@@ -60,6 +63,12 @@ async fn shared_central_registry_contract_preserves_legacy_sqlite() -> laravel::
     let first = create(&issuer, &path).await;
     let second = reopen(&issuer, &path).await;
     registry_contract::exercise(&issuer, &first, &second).await?;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let first = first.with_observer(move |stage, event| {
+        sink.lock().unwrap().push((stage, event.clone()));
+    });
+    registry_contract::exercise_lifecycle(&issuer, &first, &second, &events).await?;
     // The contract is not a new store or an alternate admission path.
     let reopened = reopen(&issuer, &path).await;
     run_central(issuer.grant_central()?, async {

@@ -4,10 +4,13 @@
 //! ported before replacing SqliteRegistry in any protected execution path.
 
 use super::{
-    MAX_GENERATION_ATTEMPTS, RegistryError, RegistryRecord, RegistryRevision, TenantIdGenerator,
-    TenantMetadata, domains, generation,
+    MAX_GENERATION_ATTEMPTS, Mutation, RegistryError, RegistryRecord, RegistryRevision,
+    TenantIdGenerator, TenantMetadata, TenantMutation, domains, generation, lifecycle,
 };
-use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
+use crate::{
+    AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, audit::Action,
+    scope::within_central,
+};
 use laravel::{
     config::database::{ConnectionConfig, Database},
     db::{Connection, DatabaseManager, Driver, FromRow, Transaction},
@@ -111,6 +114,7 @@ pub struct NativeRegistry {
     connection: Connection,
     file: Option<std::fs::File>,
     store: String,
+    pub(super) observer: Option<lifecycle::Observer>,
 }
 
 fn connect(
@@ -282,6 +286,15 @@ impl NativeRegistry {
         central: &ConnectionConfig,
         tenants: &[ConnectionConfig],
     ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Initialize, None, None);
+        attempt.finish(Self::try_initialize(authority, central, tenants).await)
+    }
+
+    async fn try_initialize(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
         authority.require_central()?;
         let (connection, file) = connect(central, tenants)?;
         let store = generation::new_registry_id()?;
@@ -313,12 +326,22 @@ impl NativeRegistry {
             connection,
             file,
             store,
+            observer: None,
         })
     }
 
     /// Reopen without DDL, adoption or implicit initialization. Never select
     /// this experimental store automatically in the durable runtime.
     pub async fn open(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Open, None, None);
+        attempt.finish(Self::try_open(authority, central, tenants).await)
+    }
+
+    async fn try_open(
         authority: &AuthorityVerifier,
         central: &ConnectionConfig,
         tenants: &[ConnectionConfig],
@@ -346,6 +369,7 @@ impl NativeRegistry {
             connection,
             file,
             store,
+            observer: None,
         })
     }
 
@@ -428,18 +452,48 @@ impl NativeRegistry {
         id: &TenantId,
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
+        let attempt = self.authority.attempt(Action::Create, Some(id), None);
+        attempt.finish(self.try_create(id, metadata).await)
+    }
+
+    async fn try_create(
+        &self,
+        id: &TenantId,
+        metadata: &TenantMetadata,
+    ) -> laravel::Result<RegistryRecord> {
         self.transact(true, async |tx| {
             if self.read(tx, id).await?.is_some() { return Err(RegistryError::DuplicateIdentity.into()); }
+            lifecycle::notify(self.observer.as_ref(), tx, vec![Mutation::Tenant {
+                tenant: id.clone(), revision: 1, kind: TenantMutation::Created,
+            }]).await?;
             tx.query(match tx.driver() {
                 Driver::Postgres => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES ($1, $2, 1, 1, $3)",
                 _ => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES (?, ?, 1, 1, ?)",
             })
                 .bind(key(id)).bind(hex(&id.canonical_bytes())).bind(metadata.encode()?).statement().await?;
-            self.read(tx, id).await?.ok_or_else(|| RegistryError::CorruptRecord.into())
+            let record = self.read(tx, id).await?.ok_or(RegistryError::CorruptRecord)?;
+            if !record.is_active() || record.revision().number() != 1 || record.metadata() != metadata {
+                return Err(RegistryError::CorruptRecord.into());
+            }
+            Ok(record)
         }).await
     }
 
     pub async fn create_generated<G: TenantIdGenerator>(
+        &self,
+        generator: &G,
+        namespace: Option<&TenantNamespace>,
+        metadata: &TenantMetadata,
+        attempts: u8,
+    ) -> laravel::Result<RegistryRecord> {
+        let attempt = self.authority.attempt(Action::Generate, None, None);
+        attempt.finish(
+            self.try_create_generated(generator, namespace, metadata, attempts)
+                .await,
+        )
+    }
+
+    async fn try_create_generated<G: TenantIdGenerator>(
         &self,
         generator: &G,
         namespace: Option<&TenantNamespace>,
@@ -527,10 +581,37 @@ impl NativeRegistry {
             .read(tx, expected.tenant_id())
             .await?
             .ok_or(RegistryError::CorruptRecord)?;
-        if updated.revision().number() != expected.number() + 1 || updated.is_active() == retire {
+        if updated.revision().number() != expected.number() + 1
+            || updated.is_active() == retire
+            || updated.metadata() != metadata.unwrap_or(record.metadata())
+        {
             return Err(RegistryError::CorruptRecord.into());
         }
         Ok(updated)
+    }
+
+    async fn mutate(
+        &self,
+        expected: &RegistryRevision,
+        kind: TenantMutation,
+        metadata: Option<&TenantMetadata>,
+    ) -> laravel::Result<RegistryRecord> {
+        self.check_revision(expected)?;
+        self.transact(true, async |tx| {
+            self.current(tx, expected).await?;
+            let revision = expected.number().checked_add(1).ok_or(RegistryError::RevisionExhausted)?;
+            let retire = kind == TenantMutation::Retired;
+            if self.observer.is_some() {
+                let tenant = expected.tenant_id();
+                let mut events = vec![Mutation::Tenant { tenant: tenant.clone(), revision, kind }];
+                if retire {
+                    let previous = self.names(tx, tenant).await?;
+                    events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
+                }
+                lifecycle::notify(self.observer.as_ref(), tx, events).await?;
+            }
+            self.change(tx, expected, metadata, retire).await
+        }).await
     }
 
     pub async fn replace_metadata(
@@ -538,25 +619,27 @@ impl NativeRegistry {
         expected: &RegistryRevision,
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
-        self.check_revision(expected)?;
-        self.transact(true, async |tx| {
-            self.change(tx, expected, Some(metadata), false).await
-        })
-        .await
+        let attempt = self
+            .authority
+            .attempt(Action::Metadata, Some(expected.tenant_id()), None);
+        attempt.finish(
+            self.mutate(expected, TenantMutation::MetadataChanged, Some(metadata))
+                .await,
+        )
     }
 
     pub async fn rotate(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
-        self.check_revision(expected)?;
-        self.transact(true, async |tx| {
-            self.change(tx, expected, None, false).await
-        })
-        .await
+        let attempt = self
+            .authority
+            .attempt(Action::Rotate, Some(expected.tenant_id()), None);
+        attempt.finish(self.mutate(expected, TenantMutation::Rotated, None).await)
     }
 
     pub async fn retire(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
-        self.check_revision(expected)?;
-        self.transact(true, async |tx| self.change(tx, expected, None, true).await)
-            .await
+        let attempt = self
+            .authority
+            .attempt(Action::Retire, Some(expected.tenant_id()), None);
+        attempt.finish(self.mutate(expected, TenantMutation::Retired, None).await)
     }
 
     async fn clear_domains(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
@@ -587,6 +670,12 @@ impl NativeRegistry {
                 return Err(RegistryError::CorruptRecord.into());
             }
             domains.push(row.domain);
+        }
+        if domains
+            .get(1..)
+            .is_some_and(|aliases| aliases.windows(2).any(|pair| pair[0] >= pair[1]))
+        {
+            return Err(RegistryError::CorruptRecord.into());
         }
         Ok(domains)
     }
@@ -638,6 +727,17 @@ impl NativeRegistry {
         expected: &RegistryRevision,
         hosts: &[&str],
     ) -> laravel::Result<RegistryRecord> {
+        let attempt = self
+            .authority
+            .attempt(Action::Domains, Some(expected.tenant_id()), None);
+        attempt.finish(self.try_replace_domains(expected, hosts).await)
+    }
+
+    async fn try_replace_domains(
+        &self,
+        expected: &RegistryRevision,
+        hosts: &[&str],
+    ) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
         let mut names = hosts
             .iter()
@@ -651,6 +751,14 @@ impl NativeRegistry {
         }
         self.transact(true, async |tx| {
             self.current(tx, expected).await?;
+            if expected.number() == i64::MAX {
+                return Err(RegistryError::RevisionExhausted.into());
+            }
+            if self.observer.is_some() {
+                let tenant = expected.tenant_id();
+                let old = self.names(tx, tenant).await?;
+                lifecycle::notify(self.observer.as_ref(), tx, lifecycle::diff(&[(tenant, &old, &names)])).await?;
+            }
             self.clear_domains(tx, expected.tenant_id()).await?;
             self.write_names(tx, expected.tenant_id(), &names).await?;
             self.change(tx, expected, None, false).await
@@ -683,6 +791,20 @@ impl NativeRegistry {
         source: &RegistryRevision,
         target: &RegistryRevision,
     ) -> laravel::Result<(RegistryRecord, RegistryRecord)> {
+        let attempt = self.authority.attempt(
+            Action::Transfer,
+            Some(source.tenant_id()),
+            Some(target.tenant_id()),
+        );
+        attempt.finish(self.try_transfer_domain(host, source, target).await)
+    }
+
+    async fn try_transfer_domain(
+        &self,
+        host: &str,
+        source: &RegistryRevision,
+        target: &RegistryRevision,
+    ) -> laravel::Result<(RegistryRecord, RegistryRecord)> {
         self.check_revision(source)?;
         self.check_revision(target)?;
         let name = domains::normalize(host)?;
@@ -692,8 +814,12 @@ impl NativeRegistry {
         self.transact(true, async |tx| {
             self.current(tx, source).await?;
             self.current(tx, target).await?;
+            if source.number() == i64::MAX || target.number() == i64::MAX {
+                return Err(RegistryError::RevisionExhausted.into());
+            }
             let mut from = self.names(tx, source.tenant_id()).await?;
             let mut to = self.names(tx, target.tenant_id()).await?;
+            let previous = self.observer.is_some().then(|| (from.clone(), to.clone()));
             let position = from
                 .iter()
                 .position(|value| *value == name)
@@ -705,6 +831,12 @@ impl NativeRegistry {
             to.push(name);
             if to.len() > 1 {
                 to[1..].sort();
+            }
+            if let Some((previous_from, previous_to)) = previous {
+                lifecycle::notify(self.observer.as_ref(), tx, lifecycle::diff(&[
+                    (source.tenant_id(), &previous_from, &from),
+                    (target.tenant_id(), &previous_to, &to),
+                ])).await?;
             }
             self.clear_domains(tx, source.tenant_id()).await?;
             self.clear_domains(tx, target.tenant_id()).await?;
