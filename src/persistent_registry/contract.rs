@@ -24,9 +24,10 @@ mod sealed {
 ///
 /// All operations require the selected store's matching central authority.
 /// A record or successful freshness check is an observation, not permission
-/// to admit tenant work. In particular, `NativeRegistry` does not implement
-/// durable admission yet. This contract neither selects nor opens a store,
-/// migrates data, nor supplies a fallback. Bootstrap chooses one store.
+/// to admit tenant work. Native V2 admission primitives are experimental
+/// and not wired into protected runtime execution. This contract neither
+/// selects nor opens a store, migrates data, nor supplies a fallback.
+/// Bootstrap chooses one store.
 ///
 /// Applications can continue to implement the separate [`TenantRegistry`]
 /// lookup contract; this sealed extension denotes package-managed persistence.

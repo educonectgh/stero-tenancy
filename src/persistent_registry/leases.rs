@@ -30,9 +30,11 @@ impl DrainStatus {
 /// A private, single-release token. No Drop release: native finalization can
 /// outlive a cancelled future. An uncertain lease remains for reconciliation.
 pub(crate) struct Lease {
-    id: String,
-    revision: RegistryRevision,
-    parent: String,
+    // Store and revision can match across issuers and local incarnations.
+    pub(super) owner: TenantSnapshot,
+    pub(super) id: String,
+    pub(super) revision: RegistryRevision,
+    pub(super) parent: String,
 }
 
 impl Lease {
@@ -40,7 +42,7 @@ impl Lease {
         &self.revision
     }
 
-    fn kind(&self) -> i64 {
+    pub(super) fn kind(&self) -> i64 {
         if self.parent.is_empty() { 0 } else { 1 }
     }
 }
@@ -104,8 +106,21 @@ impl SqliteRegistry {
         settled: bool,
     ) -> laravel::Result<RegistryRecord> {
         let expected = lease.revision();
+        lease.owner.require_current()?;
         self.check_owner(owner, expected)?;
         self.tenant_transaction(owner, async |tx| {
+            if lease.kind() != 0
+                || tx
+                    .query("SELECT COUNT(*) FROM tenancy_registry_leases
+                        WHERE lease_id = ? AND identity = ? AND revision = ? AND kind = 0 AND parent = ''")
+                    .bind(lease.id.as_str())
+                    .bind(expected.tenant_id().canonical_bytes())
+                    .bind(expected.number())
+                    .scalar::<i64>()
+                    .await? != Some(1)
+            {
+                return Err(RegistryError::InvalidLease.into());
+            }
             let record = self
                 .read_record(tx, expected.tenant_id())
                 .await?
@@ -183,6 +198,7 @@ impl SqliteRegistry {
         if execution.kind() != 0 {
             return Err(RegistryError::InvalidLease.into());
         }
+        execution.owner.require_current()?;
         self.acquire(owner, execution.revision(), Some(execution), None)
             .await
     }
@@ -235,6 +251,7 @@ impl SqliteRegistry {
             }
             if parent.is_none(){super::fleet::admit(tx,expected,bypass).await?;}
             let lease = Lease {
+                owner: owner.clone(),
                 id: generation::new_registry_id()?,
                 revision: expected.clone(),
                 parent: parent.map_or_else(String::new, |lease| lease.id.clone()),
@@ -263,6 +280,7 @@ impl SqliteRegistry {
         lease: &Lease,
     ) -> laravel::Result<()> {
         self.check_owner(owner, lease.revision())?;
+        lease.owner.require_current()?;
         self.tenant_transaction(owner, async |tx| {
             let removed = tx
                 .query(

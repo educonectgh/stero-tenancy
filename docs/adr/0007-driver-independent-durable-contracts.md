@@ -95,6 +95,16 @@ Domain integrity checks run even when no observer is registered.
 The native fixture covers malformed alias ordering on all four engines.
 No schema or authority switch is required for this increment.
 
+## Step 3 review (2026-12-29)
+
+Explicit V2 stores implement private lease operations. V1 remains
+separate. Both SQLite and native lease tokens retain the issuing tenant
+snapshot in memory. Reading, acquiring a child or settling requires
+that original scope to be current, even when another issuer observes
+the same store, tenant and revision. Losing this scope leaves the
+lease for reconciliation. No token can be reconstructed from a drain
+report. The public runtime still binds to the legacy SQLite registry.
+
 ## Roadmap increments (in dependency order)
 
 2. Tenant lifecycle, revision CAS and authority.
