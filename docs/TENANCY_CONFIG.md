@@ -29,6 +29,26 @@ whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it c
 overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
+
+### Explicit central registry mode
+
+`database.central_registry` defaults to `CentralRegistryMode::HostOwned`,
+preserving the application's existing authority. `NativeStaging` permits
+only a separate isolated, already initialized native V4 registry without
+tenant routes, report permissions, extensions or active schema installer.
+The central and tenant engines remain independent. In a trusted central
+operation, `TenancyConfig::open_native_staging(verifier, database,
+tenant_inventory)` opens only that selected native store; supply the
+complete trusted physical tenant inventory, including any non-template
+targets. It validates typed connections and delegates to native target and
+marker checks. It never initializes, migrates, binds an admission service
+or selects a fallback. `NativeDurable` is a deliberate boot error until
+the physical resource and recovery gates pass, not an alias for staging.
+No provider boot is authorized to switch the current authority.
+
+For package-managed identity creation, `profile.create_generated_in`
+uses the shared central registry contract and the existing checked model
+key/ID policy. It does not select or authorize a tenant runtime.
 Use `identification::Config` for exact central/entry hosts, suffixes, origins,
 headers, query inputs, allowed columns, relations, timeout and route modes.
 `ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
@@ -104,8 +124,9 @@ contracts and are deliberately not unrestricted ORM writers. The installer
 publishes native Laravel migration templates under
 `database/tenancy_migrations/central/`, separately from Laravel's usual
 application migrations, and an empty `database/tenant_migrations/` directory.
-The native registry tables are staged for the independently reviewed
-driver-independent registry implementation. Do **not** register/run them as
+The native registry templates now include the staged lease, fleet and receipt
+tables as well as the identity/domain tables. They are for fresh staging
+and independent review, not migration of an existing store. Do **not** register/run them as
 a second authoritative central registry or switch existing tenants to them.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
