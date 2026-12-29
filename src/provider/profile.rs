@@ -4,8 +4,8 @@ use crate::{
     InvalidTenantId, ModelRegistry, ModelRegistryError, TenantDomain, TenantId, TenantKeyKind,
     TenantModel, TenantModelSource, TenantNamespace, TenantRegistry,
     persistent_registry::{
-        BuiltinIdGenerator, RegistryError, RegistryRecord, SqliteRegistry, TenantIdGenerator,
-        TenantMetadata,
+        BuiltinIdGenerator, CentralRegistry, RegistryError, RegistryRecord, SqliteRegistry,
+        TenantIdGenerator, TenantMetadata,
     },
     tenant_domain_id, tenant_model_id,
 };
@@ -223,6 +223,17 @@ impl TenancyProfile {
     pub async fn create_generated(
         &self,
         registry: &SqliteRegistry,
+        metadata: &TenantMetadata,
+        max_attempts: u8,
+    ) -> laravel::Result<RegistryRecord> {
+        self.create_generated_in(registry, metadata, max_attempts).await
+    }
+
+    /// Apply the configured model key policy to either package-managed
+    /// central storage contract. Identity creation is not tenant admission.
+    pub async fn create_generated_in<R: CentralRegistry>(
+        &self,
+        registry: &R,
         metadata: &TenantMetadata,
         max_attempts: u8,
     ) -> laravel::Result<RegistryRecord> {

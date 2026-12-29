@@ -11,8 +11,8 @@ pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, Tenanc
 mod configured;
 #[cfg(feature = "sqlite")]
 pub use configured::{
-    ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection,
-    TenancyConfig,
+    CentralRegistryMode, ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility,
+    Selection, TenancyConfig,
 };
 #[cfg(feature = "sqlite")]
 pub(crate) mod central;

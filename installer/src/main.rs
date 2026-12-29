@@ -43,6 +43,24 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         "migrate",
         false,
     ),
+    (
+        "database/tenancy_migrations/central/0003_create_native_leases.rs",
+        include_str!("../templates/create_native_leases.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/tenancy_migrations/central/0004_create_native_fleet.rs",
+        include_str!("../templates/create_native_fleet.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/tenancy_migrations/central/0005_create_native_receipts.rs",
+        include_str!("../templates/create_native_receipts.rs"),
+        "migrate",
+        false,
+    ),
 ];
 
 fn main() -> ExitCode {

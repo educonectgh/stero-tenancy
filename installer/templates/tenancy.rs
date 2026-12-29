@@ -19,6 +19,10 @@ pub fn configure(config: &mut Config, _env: &Env) {
     // The central engine is independent of the tenant engine chosen above.
     // tenancy.database.central_connection = Some("central".into());
     // tenancy.database.central_adapter = Some(DatabaseAdapter::Postgres);
+    // HostOwned (default) preserves the existing central authority.
+    // tenancy.database.central_registry = rust_tenancy_lab::provider::CentralRegistryMode::NativeStaging;
+    // NativeStaging is isolated inspection only; NativeDurable deliberately
+    // refuses boot until all real resource and recovery gates pass.
     // tenancy.database.tenant_template = Some("tenant_template".into());
     // Choose named implementations registered in TenantServiceProvider.
     // No HTTP ingress, provisioning, resource or operator authority by default.

@@ -241,6 +241,15 @@ pub mod staged_tenants;
 #[path = "../database/tenancy_migrations/central/0002_create_domains.rs"]
 pub mod staged_domains;
 #[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0003_create_native_leases.rs"]
+pub mod staged_leases;
+#[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0004_create_native_fleet.rs"]
+pub mod staged_fleet;
+#[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0005_create_native_receipts.rs"]
+pub mod staged_receipts;
+#[cfg(test)]
 mod tests {
     use laravel::testing::MakesHttpRequests;
     #[tokio::test]
@@ -294,6 +303,9 @@ pub fn configure() -> ApplicationBuilder {
         "src/routes/tenant.rs",
         "database/tenancy_migrations/central/0001_create_tenants.rs",
         "database/tenancy_migrations/central/0002_create_domains.rs",
+        "database/tenancy_migrations/central/0003_create_native_leases.rs",
+        "database/tenancy_migrations/central/0004_create_native_fleet.rs",
+        "database/tenancy_migrations/central/0005_create_native_receipts.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
