@@ -24,7 +24,11 @@ From the host directory, run `rust-tenancy tenancy:install`.
 The installer reads Cargo metadata and edits the returned
 `Application::configure()` chain in the [Laravel skeleton's src/app.rs](https://github.com/laravel/rust/blob/0.x/src/app.rs).
 For a single-file host without `src/app.rs`, it looks in `src/main.rs`.
-It adds `TenancyConsoleProvider::default()` through `with_providers`,
+It generates an application-owned `src/providers/tenant_service_provider.rs`
+and registers its `TenantServiceProvider` through `with_providers`. The
+local provider delegates to the package console provider with Laravel's
+native nested-provider hook. Developers can add application-specific
+config, registration, and boot hooks to the local provider. The installer
 declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
@@ -39,13 +43,17 @@ which requires an authorized schema adapter.
 ## Retries and limitations
 
 Run against a trusted checkout with no concurrent edits. The installer recognizes
-its own registration after formatting. It keeps existing config files and
+its own registration after formatting. It keeps existing provider and config files and
 expects a visible `pub fn configure(config: &mut Config, env: &Env)` entry point.
 Use Laravel's `Config` and `Env` types directly or import them by name from
 `laravel::config` so the installer can check the signature before editing.
 It stages each update in the destination directory. If writing the builder
 fails after the config was created, fix the reported path and retry.
-The installer leaves the host manifest and lockfile alone.
+The installer leaves the host manifest and lockfile alone. On previously
+installed hosts it replaces only the recognized installer-generated
+direct provider expression. Custom or ambiguous direct registrations
+(including a custom schema binding) require manual migration; it reports
+a conflict before changing files.
 
 Source layouts that construct the builder in a variable, a macro or a custom
 factory are unsupported. Use direct provider and config registrations in the

@@ -1,14 +1,20 @@
 //! Inspect real Rust expressions and splice only the new builder calls.
 //! Reprinting a syntax tree would discard comments and reformat user code.
 use syn::{
-    Expr, FnArg, Item, Lit, Meta, ReturnType, Stmt, Type, UseTree,
+    Expr, FnArg, Item, Lit, Meta, Pat, ReturnType, Stmt, Type, UseTree,
+    spanned::Spanned,
     visit::{self, Visit},
 };
 
 const PROVIDER: &str = "
         .with_providers(|providers| {
-            providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default());
+            providers.add(tenancy_provider::TenantServiceProvider);
         })";
+const LOCAL_PROVIDER: &str = "tenancy_provider::TenantServiceProvider";
+const PROVIDER_MODULE: &str = "
+#[path = \"providers/tenant_service_provider.rs\"]
+mod tenancy_provider;
+";
 const CONFIG: &str = "
         .with_config(tenancy_config::configure)";
 const MODULE: &str = "
@@ -118,7 +124,26 @@ fn imports_type(tree: &UseTree, path: &[&str], local: &syn::Ident) -> bool {
 #[derive(Default)]
 struct Registrations {
     providers: usize,
+    local: usize,
     configs: usize,
+}
+
+#[derive(Default)]
+struct ProviderImports(bool);
+impl<'ast> Visit<'ast> for ProviderImports {
+    fn visit_use_tree(&mut self, tree: &'ast UseTree) {
+        let name = match tree {
+            UseTree::Name(name) => Some(&name.ident),
+            UseTree::Rename(rename) => Some(&rename.ident),
+            _ => None,
+        };
+        if name.is_some_and(|name| {
+            *name == "TenancyConsoleProvider" || *name == "TenantServiceProvider"
+        }) {
+            self.0 = true;
+        }
+        visit::visit_use_tree(self, tree);
+    }
 }
 
 impl<'ast> Visit<'ast> for Registrations {
@@ -126,6 +151,19 @@ impl<'ast> Visit<'ast> for Registrations {
         if call.method == "add"
             && let Some(mut provider) = call.args.first()
         {
+            if let Expr::Path(name) = provider
+                && name
+                    .path
+                    .segments
+                    .iter()
+                    .any(|s| s.ident == "TenantServiceProvider")
+            {
+                self.providers += 1;
+                self.local += usize::from(path_is(
+                    &name.path,
+                    &["tenancy_provider", "TenantServiceProvider"],
+                ));
+            }
             // A host may have added .with_schema(...) after installation.
             while let Expr::MethodCall(builder) = provider {
                 provider = &builder.receiver;
@@ -145,8 +183,118 @@ impl<'ast> Visit<'ast> for Registrations {
     }
 }
 
+fn path_is(path: &syn::Path, names: &[&str]) -> bool {
+    path.leading_colon.is_none()
+        && path.segments.len() == names.len()
+        && path
+            .segments
+            .iter()
+            .zip(names)
+            .all(|(segment, name)| segment.ident == *name && segment.arguments.is_none())
+}
+
+/// Match only the old installer's exact (possibly rustfmt-formatted) callback.
+/// Do not replace hand-written providers with schema or custom extensions.
+fn legacy_argument(method: &syn::ExprMethodCall) -> Option<proc_macro2::Span> {
+    let [Expr::Closure(closure)] = method.args.iter().collect::<Vec<_>>().as_slice() else {
+        return None;
+    };
+    let [Pat::Ident(binding)] = closure.inputs.iter().collect::<Vec<_>>().as_slice() else {
+        return None;
+    };
+    if binding.ident != "providers"
+        || binding.mutability.is_some()
+        || binding.by_ref.is_some()
+        || binding.subpat.is_some()
+        || closure.capture.is_some()
+        || closure.asyncness.is_some()
+    {
+        return None;
+    }
+    let Expr::Block(block) = closure.body.as_ref() else {
+        return None;
+    };
+    let [Stmt::Expr(Expr::MethodCall(add), Some(_))] = block.block.stmts.as_slice() else {
+        return None;
+    };
+    if add.method != "add"
+        || !matches!(add.receiver.as_ref(), Expr::Path(path) if path_is(&path.path, &["providers"]))
+    {
+        return None;
+    }
+    let [Expr::Call(call)] = add.args.iter().collect::<Vec<_>>().as_slice() else {
+        return None;
+    };
+    if call.args.is_empty()
+        && matches!(call.func.as_ref(), Expr::Path(path)
+        if path_is(&path.path, &["rust_tenancy_lab", "provider", "TenancyConsoleProvider", "default"]))
+    {
+        Some(call.span())
+    } else {
+        None
+    }
+}
+
+pub fn check_provider(source: &str) -> Result<(), &'static str> {
+    let file =
+        syn::parse_file(source).map_err(|_| "cannot parse existing provider, left unchanged")?;
+    let structs = file.items.iter().filter(|item| matches!(item,
+        Item::Struct(s) if s.ident == "TenantServiceProvider"
+            && matches!(s.vis, syn::Visibility::Public(_))
+            && matches!(s.fields, syn::Fields::Unit)
+            && s.generics.params.is_empty()
+            && !s.attrs.iter().any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+    )).count();
+    let implementations = file.items.iter().filter(|item| matches!(item,
+        Item::Impl(i) if i.trait_.as_ref().is_some_and(|(_, p, _)| p.segments.last().is_some_and(|s| s.ident == "ServiceProvider"))
+            && matches!(i.self_ty.as_ref(), Type::Path(p) if path_is(&p.path, &["TenantServiceProvider"]))
+    )).count();
+    if structs == 1 && implementations == 1 {
+        Ok(())
+    } else {
+        Err(
+            "expected a public unit TenantServiceProvider implementing ServiceProvider, left unchanged",
+        )
+    }
+}
+
+fn provider_module(items: &[Item]) -> Result<bool, &'static str> {
+    let mut modules = items.iter().filter_map(|item| match item {
+        Item::Mod(m) if m.ident == "tenancy_provider" => Some(m),
+        _ => None,
+    });
+    let Some(m) = modules.next() else {
+        return Ok(false);
+    };
+    let invalid = "cannot identify the existing tenancy_provider module, left unchanged";
+    if modules.next().is_some()
+        || m.content.is_some()
+        || m.attrs
+            .iter()
+            .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+    {
+        return Err(invalid);
+    }
+    let mut paths = m.attrs.iter().filter(|a| a.path().is_ident("path"));
+    if let Some(attr) = paths.next()
+        && paths.next().is_none()
+        && let Meta::NameValue(value) = &attr.meta
+        && let Expr::Lit(value) = &value.value
+        && let Lit::Str(value) = &value.lit
+        && value.value() == "providers/tenant_service_provider.rs"
+    {
+        return Ok(true);
+    }
+    Err(invalid)
+}
+
 pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
     let file = syn::parse_file(source).map_err(|_| "cannot parse Rust source")?;
+    let mut imports = ProviderImports::default();
+    imports.visit_file(&file);
+    if imports.0 {
+        return Err("provider imported outside the managed registration, left unchanged");
+    }
     let mut functions = file.items.iter().filter_map(|item| match item {
         Item::Fn(f) if f.sig.ident == function => Some(f),
         _ => None,
@@ -162,8 +310,12 @@ pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
     };
     let mut expr = tail;
     let mut found = Registrations::default();
+    let mut legacy = None;
     while let Expr::MethodCall(method) = expr {
         if method.method == "with_providers" {
+            if let Some(span) = legacy_argument(method) {
+                legacy = Some(span);
+            }
             for arg in &method.args {
                 found.visit_expr(arg);
             }
@@ -188,6 +340,13 @@ pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
     if found.providers > 1 || found.configs > 1 {
         return Err("duplicate tenancy registrations, left unchanged");
     }
+    let module = provider_module(&file.items)?;
+    if module != (found.local == 1) {
+        return Err("tenancy_provider module and registration disagree, left unchanged");
+    }
+    if found.providers == 1 && found.local == 0 && legacy.is_none() {
+        return Err("cannot identify ownership of existing provider registration, left unchanged");
+    }
     let mut updated = source.to_owned();
     let mut calls = String::new();
     let newline = if source.contains("\r\n") {
@@ -197,6 +356,12 @@ pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
     };
     if found.providers == 0 {
         calls.push_str(PROVIDER);
+    }
+    if !module {
+        if !updated.ends_with('\n') {
+            updated.push_str(newline);
+        }
+        updated.push_str(&PROVIDER_MODULE.replace('\n', newline));
     }
     if found.configs == 0 {
         if file
@@ -221,6 +386,14 @@ pub fn register(source: &str, function: &str) -> Result<String, &'static str> {
         .is_some_and(|prefix| prefix.ends_with(')'))
     {
         return Err("could not locate application builder");
+    }
+    if let Some(span) = legacy {
+        let range = span.byte_range();
+        let range = (offset + range.start)..(offset + range.end);
+        if source.get(range.clone()).is_none() || range.start < end {
+            return Err("could not locate legacy provider registration");
+        }
+        updated.replace_range(range, LOCAL_PROVIDER);
     }
     updated.insert_str(end, &calls.replace('\n', newline));
     syn::parse_file(&updated).map_err(|_| "could not insert provider safely")?;

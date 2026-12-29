@@ -11,6 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const CONFIG: &str = include_str!("../templates/tenancy.rs");
+const PROVIDER: &str = include_str!("../templates/tenant_service_provider.rs");
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -146,6 +147,27 @@ fn install(root: &Path) -> io::Result<()> {
     if present {
         let existing = fs::read_to_string(&config).map_err(|e| at(&config, e))?;
         source::check_config(&existing).map_err(|e| at(&config, e))?;
+    }
+
+    let providers = src.join("providers");
+    let provider = providers.join("tenant_service_provider.rs");
+    let provider_present = exists(&providers, true)? && exists(&provider, false)?;
+    if provider_present {
+        let existing = fs::read_to_string(&provider).map_err(|e| at(&provider, e))?;
+        source::check_provider(&existing).map_err(|e| at(&provider, e))?;
+    }
+
+    // Publish application-owned files before the entry-point change. A retry
+    // preserves either file if the later source replacement fails.
+    if !provider_present {
+        fs::create_dir_all(&providers).map_err(|e| at(&providers, e))?;
+        stage(&provider, PROVIDER)
+            .map_err(|e| at(&provider, e))?
+            .persist_noclobber(&provider)
+            .map_err(|e| at(&provider, e))?;
+        println!("Created {}", provider.display());
+    } else {
+        println!("Preserved {}", provider.display());
     }
 
     // Publish the config first. If updating the builder fails, it is safe to

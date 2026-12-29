@@ -27,6 +27,9 @@ edition = "2024"
 [dependencies]
 laravel-rust = {{ version = "=0.7.0", default-features = false }}
 rust-tenancy-lab = {{ path = {package:?} }}
+
+[dev-dependencies]
+tokio = {{ version = "=1.54.1", features = ["macros", "rt-multi-thread"] }}
 "#
         ),
     )
@@ -71,11 +74,20 @@ fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
     let root = dir.path();
     let app = root.join("src/app.rs");
     let config = root.join("src/config/tenancy.rs");
+    let provider = root.join("src/providers/tenant_service_provider.rs");
     fs::create_dir(root.join("src/config")).unwrap();
     fs::write(root.join("src/config/mod.rs"), "// other config\n").unwrap();
     fs::write(
         root.join("src/lib.rs"),
-        "mod app; pub mod config; pub use app::configure;",
+        r#"mod app; pub mod config; pub use app::configure;
+#[cfg(test)]
+mod tests {
+    use laravel::testing::MakesHttpRequests;
+    #[tokio::test]
+    async fn existing_health_route_still_works() {
+        super::configure().create().get("/up").await.assert_ok();
+    }
+}"#,
     )
     .unwrap();
     fs::write(
@@ -98,7 +110,13 @@ pub fn configure() -> ApplicationBuilder {
     let lock = fs::read(root.join("Cargo.lock")).unwrap();
     success(install(root));
     let registered = fs::read_to_string(&app).unwrap();
-    assert_eq!(registered.matches("TenancyConsoleProvider").count(), 1);
+    assert_eq!(
+        registered
+            .matches("tenancy_provider::TenantServiceProvider")
+            .count(),
+        1
+    );
+    assert!(!registered.contains("TenancyConsoleProvider"));
     assert!(registered.contains("routing.health"));
     assert!(
         fs::read_to_string(&config)
@@ -113,11 +131,18 @@ pub fn configure() -> ApplicationBuilder {
                 "println!(\"edited config loaded\");\n    config.set(Tenancy",
             );
             fs::write(&config, &edited).unwrap();
+            let edited_provider = fs::read_to_string(&provider).unwrap().replace(
+                "providers.add(TenancyConsoleProvider::default());",
+                "providers.add(TenancyConsoleProvider::default());\n        // Custom application provider hook",
+            );
+            fs::write(&provider, &edited_provider).unwrap();
             success(install(root));
             assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+            assert_eq!(fs::read_to_string(&provider).unwrap(), edited_provider);
             assert_eq!(fs::read_to_string(&app).unwrap(), registered);
         }
         let list = cargo(root, &["run", "--locked", "--", "list"]);
+        cargo(root, &["test", "--locked", "--lib"]);
         assert_eq!(list.matches("edited config loaded").count(), pass);
         let mut commands: Vec<_> = list
             .lines()
@@ -142,16 +167,72 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
     let custom = "pub fn configure(_: &mut laravel::config::Config, _: &laravel::config::Env) {}";
     fs::write(&config, custom).unwrap();
     let source = MAIN.replace("Application::configure().create()", "Application::configure()
-        .with_providers(|p| { p.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); })
+        .with_providers(|providers| { providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); })
+        .with_config(tenancy_config::configure)
         .create()");
+    let source = format!("{source}\n#[path = \"config/tenancy.rs\"]\nmod tenancy_config;\n");
     fs::write(root.join("src/main.rs"), source).unwrap();
+    let list_before = cargo(root, &["run", "--", "list"]);
     success(install(root));
     success(install(root));
     assert_eq!(fs::read_to_string(&config).unwrap(), custom);
     let source = fs::read_to_string(root.join("src/main.rs")).unwrap();
     assert!(source.contains("// Application::configure() in a comment must stay intact."));
-    assert_eq!(source.matches("TenancyConsoleProvider").count(), 1);
+    assert_eq!(source.matches("TenancyConsoleProvider").count(), 0);
+    assert_eq!(
+        source
+            .matches("tenancy_provider::TenantServiceProvider")
+            .count(),
+        1
+    );
     assert_eq!(source.matches(".with_config(").count(), 1);
+    let list = cargo(root, &["run", "--", "list"]);
+    assert_eq!(list, list_before);
+    assert_eq!(
+        list.lines()
+            .filter(|line| line.trim_start().starts_with("tenancy:run"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn refuses_modified_or_ambiguous_legacy_registration_before_writing() {
+    let dir = fixture();
+    let root = dir.path();
+    let main = root.join("src/main.rs");
+    for callback in [
+        "|p| { p.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); }",
+        "|providers| { providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default().with_schema(issuer, store)); }",
+    ] {
+        let source = MAIN.replace(
+            "Application::configure().create()",
+            &format!("Application::configure().with_providers({callback}).create()"),
+        );
+        fs::write(&main, &source).unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("ownership"));
+        assert_eq!(fs::read_to_string(&main).unwrap(), source);
+        assert!(!root.join("src/config").exists());
+        assert!(!root.join("src/providers").exists());
+    }
+}
+
+#[test]
+fn incompatible_existing_provider_is_never_overwritten() {
+    let dir = fixture();
+    let root = dir.path();
+    let main = root.join("src/main.rs");
+    let path = root.join("src/providers/tenant_service_provider.rs");
+    fs::create_dir(root.join("src/providers")).unwrap();
+    fs::write(&path, "// unrelated user code").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("tenant_service_provider.rs"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "// unrelated user code");
+    assert_eq!(fs::read_to_string(&main).unwrap(), MAIN);
+    assert!(!root.join("src/config").exists());
 }
 
 #[test]
