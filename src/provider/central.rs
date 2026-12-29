@@ -147,7 +147,11 @@ impl ConfiguredInstaller {
         .await?
     }
 
-    fn validate(&self, requested: &ConnectionConfig) -> Result<(ConnectionConfig, Option<File>)> {
+    fn validate(
+        &self,
+        requested: &ConnectionConfig,
+        exclusive: bool,
+    ) -> Result<(ConnectionConfig, Option<File>)> {
         if requested.read.is_some()
             || requested.write.is_some()
             || requested.password_provider.is_some()
@@ -188,7 +192,9 @@ impl ConfiguredInstaller {
                 }) {
                     return Err(InstallError::Invalid.into());
                 }
-                file.try_lock().map_err(|_| InstallError::Busy)?;
+                if exclusive {
+                    file.try_lock().map_err(|_| InstallError::Busy)?;
+                }
                 if !same_file::Handle::from_path(&options.filename)
                     .is_ok_and(|current| current == identity)
                 {
@@ -281,7 +287,7 @@ impl ConfiguredInstaller {
         requested: &ConnectionConfig,
         verifier: &AuthorityVerifier,
     ) -> Result<()> {
-        let (config, file_lock) = self.validate(requested)?;
+        let (config, file_lock) = self.validate(requested, true)?;
         let manager = DatabaseManager::new(&Database::default(), ".");
         let connection = manager
             .connect(config.clone())
@@ -342,7 +348,63 @@ impl ConfiguredInstaller {
     }
 }
 
-async fn verify_target(
+pub(crate) fn registry_target(
+    requested: &ConnectionConfig,
+    tenants: &[ConnectionConfig],
+) -> Result<(ConnectionConfig, Option<File>)> {
+    let mut files = Vec::new();
+    for tenant in tenants {
+        if tenant.read.is_some()
+            || tenant.write.is_some()
+            || matches!(tenant.source, Source::Url(_))
+        {
+            return Err(InstallError::Invalid.into());
+        }
+        if let Source::Sqlite(options) = &tenant.source {
+            if !options.filename.is_absolute() {
+                return Err(InstallError::Invalid.into());
+            }
+            files.push(options.filename.clone());
+        }
+        match (&requested.source, &tenant.source) {
+            #[cfg(feature = "postgres")]
+            (Source::Postgres(a), Source::Postgres(b)) if a.username == b.username => {
+                return Err(InstallError::Invalid.into());
+            }
+            #[cfg(feature = "mysql")]
+            (Source::MySql(a) | Source::MariaDb(a), Source::MySql(b) | Source::MariaDb(b))
+                if a.username.eq_ignore_ascii_case(&b.username) =>
+            {
+                return Err(InstallError::Invalid.into());
+            }
+            _ => {}
+        }
+    }
+    let installer = ConfiguredInstaller {
+        config: CentralTenancy::default(),
+        tenant_files: files,
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        tenant_servers: tenants.to_vec(),
+    };
+    let (config, file) = installer.validate(requested, false)?;
+    if let (Source::Sqlite(options), Some(handle)) = (&config.source, &file) {
+        use std::os::unix::fs::MetadataExt;
+        let path = &options.filename;
+        let parent = path.parent().ok_or(InstallError::Invalid)?;
+        let metadata = handle.metadata()?;
+        if path.canonicalize()? != *path
+            || metadata.nlink() != 1
+            || [metadata, parent.metadata()?]
+                .iter()
+                .any(|m| m.mode() & 0o077 != 0 || m.uid() != rustix::process::geteuid().as_raw())
+        {
+            return Err(InstallError::Invalid.into());
+        }
+    }
+    Ok((config, file))
+}
+
+pub(crate) async fn verify_target(
     tx: &mut Transaction<'_>,
     config: &ConnectionConfig,
     file_lock: Option<&File>,
@@ -500,7 +562,7 @@ async fn inspect(tx: &mut Transaction<'_>) -> Result<Layout> {
 
 // Trigger metadata is filtered by privilege. Require a direct grant that
 // covers the whole database, including installations where the table is absent.
-async fn require_trigger_visibility(tx: &mut Transaction<'_>) -> Result<()> {
+pub(crate) async fn require_trigger_visibility(tx: &mut Transaction<'_>) -> Result<()> {
     let count = tx
         .query(
             "SELECT CAST(COUNT(*) AS SIGNED) FROM (

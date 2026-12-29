@@ -12,6 +12,7 @@ pub mod fleet;
 mod generation;
 pub mod impersonation;
 mod leases;
+pub mod native;
 pub mod sync;
 mod urls;
 pub use database_events::{
