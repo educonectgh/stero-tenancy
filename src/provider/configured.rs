@@ -259,16 +259,9 @@ impl TenancyConfig {
                 .tenant_template
                 .as_ref()
                 .and_then(|name| database.connections.get(name));
-            if template
-                .into_iter()
-                .chain(self.servers.tenants.iter().map(|(_, config)| config))
-                .any(|tenant| overlaps(&connection.source, &tenant.source))
-                || matches!(&connection.source, Source::Sqlite(central) if self.reports.tenants.iter()
-                    .any(|(_, path)| sqlite_overlap(&central.filename, path)))
-            {
-                return Err(invalid(
-                    "central and tenant connections may identify the same database",
-                ));
+            reject_report_overlap(connection, &self.reports, Some(&self.servers))?;
+            if template.is_some_and(|tenant| overlaps(&connection.source, &tenant.source)) {
+                return Err(overlapping_databases());
             }
         }
         if let Some(name) = &self.database.tenant_template {
@@ -311,7 +304,29 @@ fn validate_named_source(connection: &ConnectionConfig) -> laravel::Result<()> {
 }
 
 fn sqlite_overlap(central: &std::path::Path, tenant: &std::path::Path) -> bool {
-    central == tenant || same_file::is_same_file(central, tenant).unwrap_or(false)
+    // An inaccessible or missing file cannot establish separate ownership.
+    central == tenant || same_file::is_same_file(central, tenant).unwrap_or(true)
+}
+
+pub(super) fn reject_report_overlap(
+    central: &ConnectionConfig,
+    reports: &Tenancy,
+    servers: Option<&ServerTenancy>,
+) -> laravel::Result<()> {
+    if servers
+        .into_iter()
+        .flat_map(|servers| &servers.tenants)
+        .any(|(_, tenant)| overlaps(&central.source, &tenant.source))
+        || matches!(&central.source, Source::Sqlite(options) if reports.tenants.iter()
+            .any(|(_, path)| sqlite_overlap(&options.filename, path)))
+    {
+        return Err(overlapping_databases());
+    }
+    Ok(())
+}
+
+fn overlapping_databases() -> laravel::Error {
+    invalid("central and tenant connections may identify the same database")
 }
 
 fn overlaps(central: &Source, tenant: &Source) -> bool {
@@ -353,7 +368,7 @@ struct Extension {
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
     extensions: Vec<Extension>,
-    console: TenancyConsoleProvider,
+    installer: Option<super::Installer>,
 }
 
 struct RegistrationResult(Option<String>);
@@ -366,7 +381,7 @@ impl ConfiguredTenancyProvider {
     /// registering a second console provider. This does not issue a grant.
     #[must_use]
     pub fn with_schema(mut self, verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
-        self.console = self.console.with_schema(verifier, schema);
+        self.installer = Some(super::Installer::new(verifier, schema));
         self
     }
 
@@ -436,7 +451,7 @@ impl ServiceProvider for ConfiguredTenancyProvider {
     fn providers(&self, providers: &mut Providers) {
         // Register console commands only once; legacy explicit schema/fleet
         // bindings and the configured central installation path remain valid.
-        providers.add(self.console.clone());
+        providers.add(TenancyConsoleProvider::default());
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -445,6 +460,12 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                 "register ConfiguredTenancyProvider only once".into(),
             )));
             return;
+        }
+        // Laravel may skip the nested console when a host registers its own.
+        if let Some(installer) = &self.installer {
+            app.builder::<super::SchemaAdapters>()
+                .0
+                .push(installer.clone());
         }
         let config = app.config().get::<TenancyConfig>().cloned();
         let result = match config {

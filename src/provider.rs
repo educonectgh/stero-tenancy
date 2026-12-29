@@ -105,8 +105,8 @@ type InstallFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>>;
 #[derive(Clone)]
 struct Installer(Arc<dyn Fn() -> InstallFuture + Send + Sync>);
 
-#[derive(Clone)]
-struct ConsoleInstaller(Installer);
+#[derive(Default)]
+struct SchemaAdapters(Vec<Installer>);
 
 impl Installer {
     fn new(verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
@@ -140,7 +140,7 @@ impl TenancyConsoleProvider {
 impl ServiceProvider for TenancyConsoleProvider {
     fn register(&self, app: &mut Registrar) {
         if let Some(installer) = &self.installer {
-            app.instance(ConsoleInstaller(installer.clone()));
+            app.builder::<SchemaAdapters>().0.push(installer.clone());
         }
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
@@ -162,23 +162,24 @@ struct Install;
 #[laravel::console::command]
 impl Install {
     async fn handle(self) -> laravel::Result<()> {
-        let http = resolve::<Installer>().await;
-        let console = resolve::<ConsoleInstaller>().await;
+        let adapters = resolve::<SchemaAdapters>().await.ok();
+        let adapters = adapters
+            .as_deref()
+            .map_or(&[][..], |adapters| adapters.0.as_slice());
         #[cfg(feature = "sqlite")]
         let configured = resolve::<central::ConfiguredInstaller>().await.ok();
         #[cfg(feature = "sqlite")]
-        if (http.is_ok() || console.is_ok())
+        if !adapters.is_empty()
             && configured
                 .as_ref()
                 .is_some_and(|installer| installer.is_configured())
         {
             return Err(central::InstallError::Ambiguous.into());
         }
-        let installer = match (&http, &console) {
-            (Ok(http), Err(_)) => &**http,
-            (Err(_), Ok(console)) => &console.0,
-            (Ok(_), Ok(_)) => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
-            (Err(_), Err(_)) => {
+        let installer = match adapters {
+            [installer] => installer,
+            [_, _, ..] => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
+            [] => {
                 #[cfg(feature = "sqlite")]
                 {
                     return configured
@@ -237,7 +238,9 @@ impl<D: Directory, P: Policy> TenancyProvider<D, P> {
 impl<D: Directory, P: Policy> ServiceProvider for TenancyProvider<D, P> {
     fn register(&self, app: &mut Registrar) {
         app.middleware().prepend(Ingress(self.gateway.clone()));
-        app.instance(self.installer.clone());
+        app.builder::<SchemaAdapters>()
+            .0
+            .push(self.installer.clone());
         app.commands().add::<Install>();
     }
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

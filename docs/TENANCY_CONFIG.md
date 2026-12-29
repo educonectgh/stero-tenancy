@@ -24,8 +24,8 @@ any factory. Mixed central/tenant driver pairs are permitted. Missing features,
 missing names, ambiguous URL-only definitions and engine mismatches fail boot.
 Named connections require a direct source without read/write endpoint overrides
 or initialization SQL. Named SQLite paths must be absolute and use the default VFS.
-The provider rejects matching SQLite paths and existing files with the same
-identity. For PostgreSQL and the MySQL/MariaDB family it conservatively rejects
+When both sides use SQLite, the provider requires distinct existing files
+whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it conservatively rejects
 overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
@@ -95,7 +95,7 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
   `--features postgres`, `--features mysql` and `--all-features`,
   `cargo test --locked --no-default-features --test provider`,
   `cargo test --locked --manifest-path installer/Cargo.toml`, and formatting.
-  Tests have not been executed in the Cargo-less review environment.
+  Run the ignored database fixtures separately on disposable servers.
 
 ## Published schema/model boundary
 

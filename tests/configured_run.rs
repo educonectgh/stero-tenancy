@@ -191,6 +191,8 @@ async fn missing_extensions_fail_before_registration() {
 #[test]
 fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
+    std::fs::File::create(root.path().join("central.sqlite"))?;
+    std::fs::File::create(root.path().join("tenant.sqlite"))?;
     let connections = vec![
         (
             DatabaseAdapter::Sqlite,
@@ -361,10 +363,12 @@ async fn configured_installer_rejects_hard_link_to_unified_report_database() -> 
     std::fs::File::create(&central_path)?;
     std::fs::hard_link(&central_path, &tenant_alias)?;
     let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
-    settings
-        .reports
-        .tenants
-        .push(("tenant".into(), tenant_alias));
+    settings.reports.tenants.push(("a".into(), tenant_alias));
+    settings.reports.permissions.push(allow(
+        rustix::process::getuid().as_raw(),
+        "a",
+        "Morning report",
+    ));
     let connection = ConnectionConfig::sqlite(SqliteOptions::new().filename(&central_path));
     let mut named = settings.clone();
     named.database.central_connection = Some("central".into());
@@ -379,8 +383,12 @@ async fn configured_installer_rejects_hard_link_to_unified_report_database() -> 
         .with_providers(|providers| {
             providers.add(ConfiguredTenancyProvider::default());
         })
+        .with_commands(|commands, _| {
+            commands.add::<Report>();
+        })
         .with_config(move |config, _| {
             config.set(settings);
+            config.set(AtomicUsize::new(0));
             config.set(CentralTenancy {
                 connection: Some(connection),
                 install_uids: vec![rustix::process::getuid().as_raw()],
@@ -391,6 +399,14 @@ async fn configured_installer_rejects_hard_link_to_unified_report_database() -> 
     let result = app.command("tenancy:install").await;
     result.assert_failed();
     assert!(result.error_output().contains("conflicting tenant mapping"));
+    let report = app.command(RUN).await;
+    report.assert_failed();
+    assert!(
+        report
+            .error_output()
+            .contains("may identify the same database")
+    );
+    assert_eq!(calls(&app), 0);
     assert_eq!(std::fs::metadata(central_path)?.len(), 0);
     Ok(())
 }
