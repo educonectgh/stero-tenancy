@@ -5,7 +5,10 @@
 use super::{LEASE_VERSION, NativeRegistry, key};
 use crate::{
     ScopeError, TenantId, TenantSnapshot,
-    persistent_registry::{AdmissionStore, DrainStatus, Lease, RegistryError, RegistryRecord, RegistryRevision, generation},
+    persistent_registry::{
+        AdmissionStore, DrainStatus, Lease, RegistryError, RegistryRecord, RegistryRevision,
+        generation,
+    },
     scope::within_tenant,
 };
 use laravel::{
@@ -15,9 +18,10 @@ use laravel::{
 
 pub(super) async fn verify_schema(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let indexes = tx.schema().indexes("tenancy_native_leases").await?;
-    if !indexes.iter().any(|index| {
-        !index.unique && index.columns == ["identity_hash", "revision", "kind"]
-    }) {
+    if !indexes
+        .iter()
+        .any(|index| !index.unique && index.columns == ["identity_hash", "revision", "kind"])
+    {
         return Err(RegistryError::InvalidStore.into());
     }
     let valid = match tx.driver() {
@@ -61,7 +65,9 @@ struct LeaseRow {
 }
 
 fn canonical_uuid(value: &str) -> bool {
-    value.parse::<Uuid>().is_ok_and(|uuid| uuid.to_string() == value)
+    value
+        .parse::<Uuid>()
+        .is_ok_and(|uuid| uuid.to_string() == value)
 }
 
 impl LeaseRow {
@@ -98,7 +104,11 @@ impl NativeRegistry {
         Ok(())
     }
 
-    fn check_owner(&self, owner: &TenantSnapshot, expected: &RegistryRevision) -> laravel::Result<()> {
+    fn check_owner(
+        &self,
+        owner: &TenantSnapshot,
+        expected: &RegistryRevision,
+    ) -> laravel::Result<()> {
         self.require_lease_schema()?;
         owner.require_current()?;
         if !owner.issued_by(&self.authority) || owner.tenant_id() != expected.tenant_id() {
@@ -117,14 +127,18 @@ impl NativeRegistry {
         operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         self.check_owner(owner, expected)?;
-        within_tenant(owner, Box::pin(self.connection.transaction(async |tx| {
-            // Linearize against every lifecycle writer and every other lease
-            // operation using the same marker. No central grant is minted.
-            self.transaction_header(tx, true).await?;
-            let value = operation(tx).await?;
-            owner.require_current()?;
-            Ok(value)
-        }))).await?
+        within_tenant(
+            owner,
+            Box::pin(self.connection.transaction(async |tx| {
+                // Linearize against every lifecycle writer and every other lease
+                // operation using the same marker. No central grant is minted.
+                self.transaction_header(tx, true).await?;
+                let value = operation(tx).await?;
+                owner.require_current()?;
+                Ok(value)
+            })),
+        )
+        .await?
     }
 
     async fn lease_rows(
@@ -159,13 +173,25 @@ impl NativeRegistry {
     pub async fn drain_status(&self, id: &TenantId) -> laravel::Result<DrainStatus> {
         self.require_lease_schema()?;
         self.transact(true, async |tx| {
-            let current = self.read(tx, id).await?.ok_or(RegistryError::StaleRevision)?;
+            let current = self
+                .read(tx, id)
+                .await?
+                .ok_or(RegistryError::StaleRevision)?;
             let rows = self.lease_rows(tx, current.revision()).await?;
             let executions = i64::try_from(rows.iter().filter(|row| row.kind == 0).count())?;
             let operations = i64::try_from(rows.iter().filter(|row| row.kind == 1).count())?;
-            let stale = i64::try_from(rows.iter().filter(|row| row.revision != current.revision().number()).count())?;
-            Ok(DrainStatus { executions, operations, stale })
-        }).await
+            let stale = i64::try_from(
+                rows.iter()
+                    .filter(|row| row.revision != current.revision().number())
+                    .count(),
+            )?;
+            Ok(DrainStatus {
+                executions,
+                operations,
+                stale,
+            })
+        })
+        .await
     }
 
     async fn acquire(
@@ -188,6 +214,7 @@ impl NativeRegistry {
                 return Err(RegistryError::DrainPending.into());
             }
             let lease = Lease {
+                owner: owner.clone(),
                 id: generation::new_registry_id()?,
                 revision: expected.clone(),
                 parent: parent.map_or_else(String::new, |lease| lease.id.clone()),
@@ -230,7 +257,9 @@ impl AdmissionStore for NativeRegistry {
         owner: &TenantSnapshot,
         execution: &Lease,
     ) -> laravel::Result<Lease> {
-        self.acquire(owner, execution.revision(), Some(execution)).await
+        execution.owner.require_current()?;
+        self.acquire(owner, execution.revision(), Some(execution))
+            .await
     }
 
     async fn read_for_execution(
@@ -239,22 +268,29 @@ impl AdmissionStore for NativeRegistry {
         lease: &Lease,
         settled: bool,
     ) -> laravel::Result<RegistryRecord> {
+        lease.owner.require_current()?;
         self.lease_transaction(owner, lease.revision(), async |tx| {
             let current = self.active_for_lease(tx, lease.revision()).await?;
             let rows = self.lease_rows(tx, current.revision()).await?;
             if lease.kind() != 0 || !rows.iter().any(|row| row.matches(lease)) {
                 return Err(RegistryError::InvalidLease.into());
             }
-            if settled && rows.iter().any(|row| row.kind == 1 && row.parent == lease.id) {
+            if settled
+                && rows
+                    .iter()
+                    .any(|row| row.kind == 1 && row.parent == lease.id)
+            {
                 return Err(RegistryError::DrainPending.into());
             }
             Ok(current)
-        }).await
+        })
+        .await
     }
 
     async fn finish_lease(&self, owner: &TenantSnapshot, lease: &Lease) -> laravel::Result<()> {
         // Already admitted work can settle after durable rotate/retire. Do
         // not require active revision here, and never release on Drop.
+        lease.owner.require_current()?;
         self.lease_transaction(owner, lease.revision(), async |tx| {
             let current = self.read(tx, lease.revision().tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
             let rows = self.lease_rows(tx, current.revision()).await?;

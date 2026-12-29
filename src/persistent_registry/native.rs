@@ -449,15 +449,23 @@ impl NativeRegistry {
         operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         self.authority.require_central()?;
-        within_central(&self.authority, Box::pin(self.connection.transaction(async |tx| {
-            self.transaction_header(tx, write).await?;
-            let result = operation(tx).await?;
-            self.authority.require_central()?;
-            Ok(result)
-        }))).await?
+        within_central(
+            &self.authority,
+            Box::pin(self.connection.transaction(async |tx| {
+                self.transaction_header(tx, write).await?;
+                let result = operation(tx).await?;
+                self.authority.require_central()?;
+                Ok(result)
+            })),
+        )
+        .await?
     }
 
-    async fn transaction_header(&self, tx: &mut Transaction<'_>, write: bool) -> laravel::Result<()> {
+    async fn transaction_header(
+        &self,
+        tx: &mut Transaction<'_>,
+        write: bool,
+    ) -> laravel::Result<()> {
         crate::provider::central::verify_target(
             tx,
             self.connection.configuration(),

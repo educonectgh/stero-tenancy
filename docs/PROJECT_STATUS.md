@@ -1,13 +1,15 @@
 # Project status
 
-Durable roadmap step 3 (stacked proposal) adds an explicitly initialized
+Durable roadmap step 3 (#63, based on merged #62) adds an explicitly initialized
 native V2 lease schema and private transactional admission/settlement
 primitives for all native drivers. V1 does not upgrade automatically.
 The existing SQLite runtime and exact authority binding remain active;
 native lease primitives are not exposed through protected execution.
 Synthetic actual-engine fixtures cover independent issuers, concurrent
 rotation, stale work, retained leases on cancellation and reopen, and
-wrong-version refusal; runtime and engine checks are pending. Fleet,
+wrong-version refusal. Local SQLite, PostgreSQL, MySQL and MariaDB lease
+fixtures passed on 2026-12-29, including denial of cross-issuer replay
+for reads, child acquisition and settlement on the same store. Fleet,
 receipts, offline reconciliation, provider selection and existing data
 migration remain outstanding.
 
