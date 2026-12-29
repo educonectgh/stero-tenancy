@@ -3,6 +3,10 @@
 mod run;
 #[cfg(feature = "sqlite")]
 pub use run::{ConfiguredTenantConnection, RunPermission, ServerTenancy, Tenancy};
+#[cfg(feature = "sqlite")]
+mod central;
+#[cfg(feature = "sqlite")]
+pub use central::CentralTenancy;
 
 use crate::{
     AuthorityVerifier, CentralGrant, ScopeError, current_tenant,
@@ -105,8 +109,8 @@ impl Installer {
 }
 
 /// Registers the package CLI without HTTP ingress. Configure the Tenancy
-/// section for read-only application reports. Supply a central schema
-/// to enable installation and bind an authorized FleetConsole separately
+/// section for read-only application reports. Configure CentralTenancy
+/// or supply a custom central schema to enable installation. Bind an authorized FleetConsole separately
 /// for fleet operations on builds with SQLite support.
 /// When using the HTTP provider as well, leave the console schema unset.
 #[derive(Default)]
@@ -134,6 +138,7 @@ impl ServiceProvider for TenancyConsoleProvider {
                 .add::<crate::durable::console::FleetCommand>()
                 .add::<run::Run>();
             run::bind(app);
+            central::bind(app);
         }
     }
 }
@@ -148,11 +153,33 @@ impl Install {
     async fn handle(self) -> laravel::Result<()> {
         let http = resolve::<Installer>().await;
         let console = resolve::<ConsoleInstaller>().await;
+        #[cfg(feature = "sqlite")]
+        let configured = resolve::<central::ConfiguredInstaller>().await.ok();
+        #[cfg(feature = "sqlite")]
+        if (http.is_ok() || console.is_ok())
+            && configured
+                .as_ref()
+                .is_some_and(|installer| installer.is_configured())
+        {
+            return Err(central::InstallError::Ambiguous.into());
+        }
         let installer = match (&http, &console) {
             (Ok(http), Err(_)) => &**http,
             (Err(_), Ok(console)) => &console.0,
             (Ok(_), Ok(_)) => return Err(ScopeError::Conflict.into()),
-            (Err(_), Err(_)) => return Err(ScopeError::Unavailable.into()),
+            (Err(_), Err(_)) => {
+                #[cfg(feature = "sqlite")]
+                {
+                    return configured
+                        .ok_or(central::InstallError::Missing)?
+                        .run()
+                        .await;
+                }
+                #[cfg(not(feature = "sqlite"))]
+                return Err(std::io::Error::other(
+                    "tenancy:install requires an authorized schema adapter or an enabled database driver",
+                ).into());
+            }
         };
         (installer.0)()
             .await

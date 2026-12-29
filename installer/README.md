@@ -37,8 +37,77 @@ list. The [generated config](templates/tenancy.rs) starts with empty tenant
 and permission lists. Follow the [report guide](../src/README.md#running-a-tenant-report)
 to authorize specific commands. The standalone installer never boots the
 application or performs database operations. The host's own
-`cargo run --locked -- tenancy:install` remains the central schema command,
-which requires an authorized schema adapter.
+`cargo run --locked -- tenancy:install` is the separate, explicit central
+schema command.
+
+## Enable central schema installation
+
+The generated provider supports package-owned installation through
+`CentralTenancy`. The scaffold starts with `CentralTenancy::default()`
+(no database and no authorized operators). In an already scaffolded
+application, add the section manually; reinstall deliberately preserves
+your edited provider and config.
+
+For example, enable the package's `postgres` feature and put this inside
+`src/config/tenancy.rs`'s config callback (with `env: &Env`). Replace
+the database, login and UID with your own explicitly authorized values:
+
+```rust
+use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
+use rust_tenancy_lab::provider::CentralTenancy;
+
+config.set(CentralTenancy {
+    connection: env.get::<String>("CENTRAL_INSTALL_PASSWORD").ok().map(|password| {
+        ConnectionConfig::postgres(PostgresOptions::new()
+            .host("central.example.test")
+            .database("application_central")
+            .username("central_migrations")
+            .password(password)
+            .ssl_mode(SslMode::VerifyFull))
+    }),
+    install_uids: vec![1000],
+});
+```
+
+Use `id -u` as the trusted operator to determine the correct numeric UID,
+then explicitly add that UID in protected configuration. Do not automatically
+authorize the current caller. Use a restricted central migration login with
+permission to own and alter the protected table in PostgreSQL's public
+schema. Keep passwords in the protected environment and deploy with verified
+TLS. The same section accepts typed `ConnectionConfig::mysql(MySqlOptions)`
+or `ConnectionConfig::mariadb(MySqlOptions)` with the `mysql` feature, and
+`ConnectionConfig::sqlite(SqliteOptions::new().filename("/absolute/central.sqlite"))`
+with the default SQLite feature. The database/file must already exist.
+Never configure a tenant database as the central database, use a URL or
+add connection-routing overrides or startup SQL. Central and configured
+tenant database names must be distinct within a server-driver family, and
+SQLite central and tenant files must be physically distinct. Protect the
+configuration, file paths and environment from untrusted callers.
+
+Run from the application directory:
+
+```sh
+cargo run --locked -- tenancy:install
+```
+
+The command checks the real and effective Unix UID, rejects an existing
+scope or invalid connection, verifies the connected database/account,
+locks package schema installation and uses Laravel's native transaction
+and schema builder for the two protected-field migrations. It does not
+run the application's entire registered migration set, which may contain
+tenant migrations. Existing V1 data is retained, V2 installs are no-ops,
+and an unexpected layout is rejected. Run offline without independent
+schema writers. The MySQL or MariaDB installation account needs a direct
+database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
+PostgreSQL and SQLite use transactional DDL; MySQL and
+MariaDB can implicitly commit, so inspect the schema after interruption
+before retrying. Keep a separately authorized manual migration role for
+unrelated application schema. No default database, central registry
+creation or tenant provisioning is inferred.
+
+Applications with a custom `CentralSchema` adapter can still use
+`.with_schema(verifier, store)` instead. Leave the central config disabled
+when doing so; configuring both is rejected.
 
 ## Retries and limitations
 
@@ -68,3 +137,22 @@ Run `cargo test --locked --manifest-path installer/Cargo.toml` from the
 package root. The tests create a disposable Laravel 0.7.0 application, build
 it with a locked dependency graph, and run the real CLI before and after a
 config edit and reinstall.
+
+For central-install acceptance, run the default SQLite fixture and the
+server fixtures on freshly provisioned disposable servers only:
+
+```sh
+cargo test --locked --test configured_install
+TENANCY_POSTGRES_PORT=<fixture-port> cargo test --locked --features postgres \
+  --test configured_install configured_postgres_install -- --ignored
+TENANCY_POSTGRES_PORT=<fixture-port> cargo test --locked --manifest-path installer/Cargo.toml \
+  freshly_scaffolded_postgres_app_installs_central_schema_from_config -- --ignored
+TENANCY_MYSQL_PORT=<fixture-port> TENANCY_MYSQL_FLAVOR=mysql cargo test --locked \
+  --features mysql --test configured_install configured_mysql_install -- --ignored
+TENANCY_MYSQL_PORT=<fixture-port> TENANCY_MYSQL_FLAVOR=mariadb cargo test --locked \
+  --features mysql --test configured_install configured_mysql_install -- --ignored
+```
+
+Use a disposable loopback fixture with the existing synthetic admin password
+and a fresh server for each dialect. The PostgreSQL scaffold test requires
+`psql`. Never point these tests at real databases.
