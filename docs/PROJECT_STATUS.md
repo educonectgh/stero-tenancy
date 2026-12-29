@@ -1,5 +1,17 @@
 # Project status
 
+## Native admission follow-up after #68
+
+On 2026-12-29 the [V5 tests](../src/persistent_registry/native/admission_tests.rs)
+passed locally with SQLite, PostgreSQL, MySQL and MariaDB central stores
+and dedicated SQLite tenant files. They cover typed identity isolation,
+exact handle binding, stale grants and connections, receipt quarantine,
+concurrent rotation, cancellation and a separate worker exiting inside a
+transaction. The replacement revision stays fenced after rollback.
+This is partial evidence for CTX-02/03, DB-07 and SEC-05/12. The release
+hold in [readiness](DURABLE_AUTHORITY_READINESS.md) remains in force.
+The entries below describe each increment at review time.
+
 Durable roadmap step 7 (#68, based on merged #66) adds a guarded,
 identity-only legacy SQLite shadow-import preflight and exact snapshot
 copy into a separate empty native V4 staging store on all four drivers.

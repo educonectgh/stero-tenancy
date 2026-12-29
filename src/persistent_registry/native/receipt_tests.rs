@@ -38,6 +38,9 @@ mod receipts {
     ));
 }
 
+#[path = "admission_tests.rs"]
+mod admission;
+
 struct FixtureModel(String);
 impl TenantModel for FixtureModel {
     type Key = String;
@@ -81,6 +84,16 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         let registry =
             NativeRegistry::initialize_with_receipts(&a.verifier(), &config, &[]).await?;
         assert_eq!(registry.driver(), driver);
+        assert!(
+            NativeRegistry::open_for_admission(&a.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
+        assert!(
+            NativeRegistry::initialize_for_admission(&a.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
         let record = registry.create(&tenant, &TenantMetadata::default()).await?;
         let another = registry.create(&other, &TenantMetadata::default()).await?;
         let failed_row = registry.create(&failed, &TenantMetadata::default()).await?;

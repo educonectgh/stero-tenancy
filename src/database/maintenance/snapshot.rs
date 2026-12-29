@@ -130,7 +130,7 @@ impl TenantDatabases {
         work: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         let (fence, config) = self.sqlite_maintenance_target(id)?;
-        let registry = &fence.registry;
+        let registry = fence.registry.legacy()?;
         let _guard = registry.lock_stopped_workers()?;
         let db = self.manager.connect(config)?;
         let result = registry
@@ -180,7 +180,7 @@ impl TenantDatabases {
         let expected: Snapshot = serde_json::from_slice(dump)?;
         let plan = Plan::new(steps, &[], Operation::Migrate, Mode::Apply)?;
         let (fence, config) = self.sqlite_maintenance_target(id)?;
-        let registry = &fence.registry;
+        let registry = fence.registry.legacy()?;
         let _guard = registry.lock_stopped_workers()?;
         let db = self.manager.connect(config)?;
         recorded_fleet(
@@ -231,7 +231,7 @@ impl TenantDatabases {
             .iter()
             .map(|id| self.sqlite_maintenance_target(id))
             .collect::<laravel::Result<Vec<_>>>()?;
-        let registry = &targets[0].0.registry;
+        let registry = targets[0].0.registry.legacy()?;
         let _guard = registry.lock_stopped_workers()?;
         let plan = Plan::new(steps, &[], Operation::Migrate, Mode::Preview)?;
         registry
