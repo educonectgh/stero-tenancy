@@ -2,13 +2,14 @@
 //! A selected facility must have a matching registered implementation. The
 //! package never treats a configuration setting as an authorization grant.
 
-use super::{DatabaseAdapter, ServerTenancy, Tenancy, TenancyConsoleProvider, TenancyProfile};
+use super::{CentralSchema, DatabaseAdapter, ServerTenancy, Tenancy, TenancyConsoleProvider, TenancyProfile};
 use crate::{
-    Authority, ScopeError,
+    Authority, AuthorityVerifier, ScopeError,
     identification::{self, Directory, Gateway, Ingress, Policy},
     lifecycle::Pipeline,
 };
 use laravel::{
+    config::database::Database,
     container::{Container, Registrar},
     foundation::{Providers, ServiceProvider},
 };
@@ -28,6 +29,9 @@ pub enum DatabaseStrategy {
 #[derive(Clone)]
 pub struct DatabaseSettings {
     pub central_connection: Option<String>,
+    /// The central engine is independent of the tenant engine. None leaves
+    /// the application's existing authority/central binding unchanged.
+    pub central_adapter: Option<DatabaseAdapter>,
     pub tenant_template: Option<String>,
     pub strategy: DatabaseStrategy,
     pub prefix: String,
@@ -38,6 +42,7 @@ impl Default for DatabaseSettings {
     fn default() -> Self {
         Self {
             central_connection: None,
+            central_adapter: None,
             tenant_template: None,
             strategy: DatabaseStrategy::Dedicated,
             prefix: "tenant_".into(),
@@ -152,6 +157,12 @@ impl TenancyConfig {
         {
             return Err(invalid("invalid or overlapping central and tenant connection settings"));
         }
+        if self.database.central_connection.is_some() != self.database.central_adapter.is_some() {
+            return Err(invalid("select both central_connection and central_adapter, or leave both unset"));
+        }
+        if self.database.central_adapter.is_some_and(|driver| !driver.is_available()) {
+            return Err(invalid("central database adapter is unavailable; enable its Cargo driver feature"));
+        }
         if self.database.tenant_template.is_some() && !self.enabled(Facility::Database) {
             return Err(invalid("tenant template requires a registered database implementation"));
         }
@@ -177,6 +188,26 @@ impl TenancyConfig {
         }
         Ok(())
     }
+
+    /// Validate actual typed Laravel connection definitions, without opening
+    /// a connection or granting access. Factories must still verify physical
+    /// database identity and isolation (distinct names do not prove that).
+    pub fn validate_database_connections(&self, database: &Database) -> laravel::Result<()> {
+        self.validate()?;
+        if let (Some(name), Some(adapter)) = (&self.database.central_connection, self.database.central_adapter) {
+            let connection = database.connections.get(name)
+                .ok_or_else(|| invalid("central_connection is not defined in Laravel's database configuration"))?;
+            adapter.validate_connection(connection)
+                .map_err(|_| invalid("central connection does not match central_adapter; use a typed connection and enable its driver feature"))?;
+        }
+        if let Some(name) = &self.database.tenant_template {
+            let connection = database.connections.get(name)
+                .ok_or_else(|| invalid("tenant_template is not defined in Laravel's database configuration"))?;
+            self.identity.database_adapter()?.validate_connection(connection)
+                .map_err(|_| invalid("tenant template does not match the configured tenant adapter; use a typed connection and enable its driver feature"))?;
+        }
+        Ok(())
+    }
 }
 
 type Factory = dyn Fn(&mut Registrar, &TenancyConfig) -> laravel::Result<()> + Send + Sync;
@@ -192,11 +223,20 @@ struct Extension {
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
     extensions: Vec<Extension>,
+    console: TenancyConsoleProvider,
 }
 
-struct RegistrationResult(Option<&'static str>);
+struct RegistrationResult(Option<String>);
 
 impl ConfiguredTenancyProvider {
+    /// Supply the existing explicitly authorized schema adapter without
+    /// registering a second console provider. This does not issue a grant.
+    #[must_use]
+    pub fn with_schema(mut self, verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
+        self.console = self.console.with_schema(verifier, schema);
+        self
+    }
+
     #[must_use]
     pub fn extension(
         mut self,
@@ -252,7 +292,7 @@ impl ServiceProvider for ConfiguredTenancyProvider {
     fn providers(&self, providers: &mut Providers) {
         // Register console commands only once; legacy explicit schema/fleet
         // bindings and the configured central installation path remain valid.
-        providers.add(TenancyConsoleProvider::default());
+        providers.add(self.console.clone());
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -268,8 +308,16 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     Err(invalid("remove legacy report/profile sections when using TenancyConfig"))
                 } else {
                     self.selected(&config).and_then(|selected| {
+                        if config.database.central_connection.is_some() || config.database.tenant_template.is_some() {
+                            let native_config = app.config();
+                            let database = native_config.get::<Database>()
+                                .ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
+                            config.validate_database_connections(database)?;
+                        }
                         for extension in selected {
-                            (extension.register)(app, &config)?;
+                            // Do not expose arbitrary factory errors, which
+                            // may contain credentials or private endpoints.
+                            (extension.register)(app, &config).map_err(|_| invalid("tenancy extension registration failed; check the selected provider implementation and protected settings"))?;
                         }
                         Ok(())
                     })
@@ -278,12 +326,12 @@ impl ServiceProvider for ConfiguredTenancyProvider {
         };
         // Registrar's native register hook is infallible. Refuse boot before
         // handling requests or commands if registration could not complete.
-        app.instance(RegistrationResult(result.err().map(|_| "tenancy configuration or extension registration rejected; check selected facilities, feature flags and provider bindings")));
+        app.instance(RegistrationResult(result.err().map(|error| error.to_string())));
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        if let Some(message) = app.resolve::<RegistrationResult>().await?.0 {
-            return Err(invalid(message));
+        if let Some(message) = &app.resolve::<RegistrationResult>().await?.0 {
+            return Err(std::io::Error::other(message.clone()).into());
         }
         Ok(())
     }

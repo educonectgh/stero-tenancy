@@ -117,7 +117,7 @@ impl Installer {
 /// to enable installation and bind an authorized FleetConsole separately
 /// for fleet operations on builds with SQLite support.
 /// When using the HTTP provider as well, leave the console schema unset.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TenancyConsoleProvider {
     installer: Option<Installer>,
 }
@@ -159,12 +159,12 @@ impl Install {
         let installer = match (&http, &console) {
             (Ok(http), Err(_)) => &**http,
             (Err(_), Ok(console)) => &console.0,
-            (Ok(_), Ok(_)) => return Err(ScopeError::Conflict.into()),
-            (Err(_), Err(_)) => return Err(ScopeError::Unavailable.into()),
+            (Ok(_), Ok(_)) => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
+            (Err(_), Err(_)) => return Err(std::io::Error::other("tenancy:install has no authorized central schema adapter; source publishing does not grant central schema access; configure the application tenancy provider").into()),
         };
         (installer.0)()
             .await
-            .map_err(|_| ScopeError::Unavailable.into())
+            .map_err(|_| std::io::Error::other("tenancy:install central schema operation denied, failed or unconfirmed; verify operator authority, dedicated central connection, privileges and schema before retrying").into())
     }
 }
 
