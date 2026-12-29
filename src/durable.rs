@@ -11,13 +11,24 @@ pub mod execution;
 
 use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
-    persistent_registry::{Lease, RegistryError, RegistryRevision, SqliteRegistry},
+    persistent_registry::{AdmissionStore, Lease, RegistryError, RegistryRevision, SqliteRegistry},
     run_tenant,
     scope::{current_durable, with_durable_scope, within_tenant},
 };
 
 /// Privileged issuer for a durable registry and its matching local authority.
 /// Keep this in trusted policy/control-plane code, not ordinary handlers.
+///
+/// A native identity registry is not an admission backend:
+///
+/// ```compile_fail
+/// use std::sync::Arc;
+/// use rust_tenancy_lab::{Authority, durable::DurableAuthority,
+///     persistent_registry::native::NativeRegistry};
+/// fn invalid(issuer: Authority, registry: Arc<NativeRegistry>) {
+///     let _ = DurableAuthority::new(issuer, registry);
+/// }
+/// ```
 pub struct DurableAuthority {
     authority: Authority,
     registry: Arc<SqliteRegistry>,
@@ -42,10 +53,13 @@ impl DurableAuthority {
         if !Arc::ptr_eq(&execution.registry, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }
-        execution
-            .registry
-            .read_for_execution(&execution.owner, &execution.lease, true)
-            .await?;
+        AdmissionStore::read_for_execution(
+            execution.registry.as_ref(),
+            &execution.owner,
+            &execution.lease,
+            true,
+        )
+        .await?;
         Ok(())
     }
 
@@ -219,8 +233,7 @@ where
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
-        let lease = registry
-            .acquire_execution(&owner, &revision, bypass)
+        let lease = AdmissionStore::acquire_execution(registry.as_ref(), &owner, &revision, bypass)
             .await?;
         let context = Arc::new(DurableExecution {
             registry: registry.clone(),
@@ -231,7 +244,7 @@ where
         let output = with_durable_scope(context.clone(), operation).await?;
         // Scope is closed before releasing the execution lease. Descendants
         // retaining an Arc cannot resurrect the closed scope.
-        registry.finish_lease(&owner, &context.lease).await?;
+        AdmissionStore::finish_lease(registry.as_ref(), &owner, &context.lease).await?;
         output
     }))
     .await?
@@ -280,14 +293,11 @@ impl DurableExecution {
         if !self.registry_read || !std::ptr::eq(self.registry.as_ref(), registry) {
             return Err(ScopeError::Conflict.into());
         }
-        registry
-            .read_for_execution(&self.owner, &self.lease, false)
-            .await
+        AdmissionStore::read_for_execution(registry, &self.owner, &self.lease, false).await
     }
 
     pub(crate) async fn verify_current(&self) -> laravel::Result<()> {
-        self.registry
-            .read_for_execution(&self.owner, &self.lease, false)
+        AdmissionStore::read_for_execution(self.registry.as_ref(), &self.owner, &self.lease, false)
             .await?;
         Ok(())
     }
@@ -304,7 +314,7 @@ impl DurableExecution {
     }
 
     pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {
-        self.registry.acquire_operation(owner, &self.lease).await
+        AdmissionStore::acquire_operation(self.registry.as_ref(), owner, &self.lease).await
     }
 
     pub(crate) async fn finish_operation(
@@ -312,7 +322,7 @@ impl DurableExecution {
         owner: &TenantSnapshot,
         lease: Lease,
     ) -> laravel::Result<()> {
-        self.registry.finish_lease(owner, &lease).await
+        AdmissionStore::finish_lease(self.registry.as_ref(), owner, &lease).await
     }
 }
 

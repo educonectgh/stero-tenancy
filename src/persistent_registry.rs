@@ -3,6 +3,9 @@
 //! Revisions and durable leases fence explicitly admitted tenant work. Registry
 //! records and revisions alone remain observations, not authorization.
 
+mod contract;
+pub use contract::CentralRegistry;
+pub(crate) use contract::AdmissionStore;
 mod database_events;
 pub(crate) use database_events::{
     lock_offline_receipt, reserve_offline_receipt, settle_offline_receipt,

@@ -2,6 +2,12 @@
 
 This foundation stores canonical tenant identities, metadata, revisions, tombstones and domain ownership through a dedicated Laravel database connection. The supported native driver selections are SQLite, PostgreSQL, MySQL and MariaDB (with their corresponding crate features enabled). All drivers use the published schema. Parameter binding, target checks and schema inspection use driver-specific SQL. The marker-row write serializes compliant writers inside a transaction. Canonical IDs are stored in full and checked against an indexed digest, not inferred from database collation.
 
+Both the native and legacy SQLite registries implement the sealed
+`persistent_registry::CentralRegistry` persistence contract. This interface
+does not confer execution authority or select a storage backend.
+The separate private admission capability remains implemented only for
+the legacy SQLite registry. See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
+
 ## Setup and boundaries
 
 - Publish the central migration templates from the configured installer and review them before applying them with Laravel on the dedicated central connection. Do not apply them to tenant databases or adopt existing tables.
@@ -42,7 +48,7 @@ Run `cargo test --locked --all-features --test native_registry` for the local SQ
 - `cargo test --locked --all-features --test native_registry native_mysql_registry -- --ignored --exact`
 - `cargo test --locked --all-features --test native_registry native_mariadb_registry -- --ignored --exact`
 
-Fixtures exercise explicit initialization, reopen, authority denial, typed identity separation, collisions, domain conflicts and atomic transfer, stale revisions, concurrent updates and tombstone retention. The server fixtures are explicitly ignored by default to avoid touching external databases.
+Fixtures exercise explicit initialization, reopen, authority denial, typed identity separation, collisions, domain conflicts and atomic transfer, stale revisions, concurrent updates and tombstone retention. They also run the shared persistence contract fixture used by the legacy SQLite registry. The server fixtures are explicitly ignored by default to avoid touching external databases.
 
 The same fixtures now also check concurrent duplicate creation and domain
 ownership, and deny tenant-scoped or foreign-issuer access. The default tests

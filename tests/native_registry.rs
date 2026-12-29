@@ -16,6 +16,8 @@ use rust_tenancy_lab::{
 mod domains;
 #[path = "../installer/templates/create_tenants.rs"]
 mod tenants;
+#[path = "support/registry_contract.rs"]
+mod registry_contract;
 
 fn private_sqlite(path: std::path::PathBuf) -> laravel::Result<ConnectionConfig> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -279,7 +281,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(())
     })
     .await??;
-    Ok(())
+    registry_contract::exercise(&issuer, &registry, &second).await
 }
 
 // Simulate the older published 0002 migration and a reviewed, empty-only

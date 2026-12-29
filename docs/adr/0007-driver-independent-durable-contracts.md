@@ -1,0 +1,102 @@
+# ADR-007 — Driver-independent durable registry contracts
+
+**Status:** Proposed for owner review; step 1 of the approved roadmap.
+
+**Base:** [PR #59](https://github.com/educonectgh/rust-tenancy-lab/pull/59),
+[PR #60](https://github.com/educonectgh/rust-tenancy-lab/pull/60),
+[ADR-003](0003-durable-central-registry.md),
+[ADR-004](0004-durable-admission-and-drain.md),
+[ADR-005](0005-offline-reconciliation.md), [SPEC](../../SPEC.md).
+
+**Trace:** TEN-01/03/04/05/07, CTX-02/03, SEC-02/05/11/12; no new sign-off.
+
+## Decision
+
+The native central registry implements central identity and domain CRUD
+on the four engines available through Laravel Rust 0.7.0: SQLite,
+PostgreSQL, MySQL and MariaDB. The older SQLite registry also implements
+durable admission, provisioning and recovery. A successful identity
+lookup or revision check alone is not execution authority.
+
+Introduce a sealed, asynchronous `CentralRegistry` extension of
+`TenantRegistry` for centrally authorized record observation, allocation,
+generation, revision CAS, retirement and domain ownership. Its two
+package-managed implementations delegate to existing transactions and
+preserve error propagation, issuer binding, store-bound revisions, and
+tombstones. The native adapter covers all four native drivers without
+changing their existing schema. Application-defined lookup adapters
+remain supported through the original `TenantRegistry` interface.
+
+Keep admission in a separate crate-private `AdmissionStore` capability
+with no default implementations. Only the legacy SQLite adapter
+implements its atomic execution/operation lease, scoped verification and
+settlement primitives. All existing durable execution entry points
+continue to bind the exact SQLite registry and issuer; the explicit
+interface calls delegate to the same implementation. The opaque lease
+remains inaccessible to applications. Neither a native registry nor an
+application lookup adapter can be supplied as a substitute admission
+backend. Lifecycle hooks, audit, maintenance, provisioning and receipts
+are not yet common capabilities.
+
+Do not select a backend, change migrations, copy data, reconfigure the
+provider, or create a second authority in this step. An application must
+not use an independent native staging registry to authorize tenants
+managed by its existing durable registry. There is no silent fallback.
+
+## Alternatives and trade-offs
+
+One broad trait with default no-op leases could let identity storage be
+mistaken for protected admission, violating the existing drain/recovery
+contract. A dynamic store switch at bootstrap before native admission
+exists would introduce two competing authority sources. Keep capabilities
+separate, with compile-time boundaries and the existing SQLite behavior,
+until real native operations can replace them. This intentionally leaves
+the durable runtime concrete for now and does not claim driver-independent
+admission.
+
+## Review and evidence
+
+The [shared fixture](../../tests/support/registry_contract.rs) exercises
+two handles to one synthetic store: denial outside central scope, typed
+identities, collision retries, canonical listing, revision CAS, domain
+normalization/transfer, atomic conflict rollback, concurrent mutation
+and retained tombstones. The legacy SQLite test also reopens the store
+and checks drain counters. The native fixtures retain their existing
+schema initialization, target and cross-store tests. A compile-fail
+doctest rejects passing the native registry to the existing authority
+constructor.
+
+Run from the full repository checkout:
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --test persistent_registry
+cargo test --locked --test durable_admission
+cargo test --locked --test recovery
+cargo test --locked --all-features --test native_registry
+cargo test --locked --all-features --doc
+cargo test --locked --no-default-features --test provider
+```
+
+Execute the server-specific fresh and legacy migration fixtures against
+the actual isolated PostgreSQL, MySQL and MariaDB engines using the
+[native registry verification instructions](../NATIVE_CENTRAL_REGISTRY.md#verification).
+Use disposable test databases only. No test pass is implied by the source
+or fixture additions. The full driver and existing phase regression gates
+must pass before approval; do not weaken mandatory checks.
+
+## Remaining increments (in dependency order)
+
+2. Tenant lifecycle, revision CAS and authority.
+3. Durable leases, concurrent execution and stale-worker fencing.
+4. Provisioning, fleet and pending tenants.
+5. Durable receipts, crash recovery and reconciliation.
+6. Configuration-driven provider integration with independent central
+   and tenant adapter selection.
+7. Explicit safe migration of existing registry data and production
+   readiness verification on all actual supported engines.
+
+Each increment requires its own review. SQL Server is not supported by
+the pinned framework. No automatic activation, cutover or data migration
+is authorized here.
