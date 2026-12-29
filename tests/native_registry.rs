@@ -177,6 +177,19 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         second.verify_current(a0.revision()).await?;
         let b0 = second.create(&b, &metadata).await?;
         assert_eq!(registry.list().await?.len(), 2);
+        let corrupt = registry.create(&"bad-order".parse()?, &metadata).await?;
+        let owned = registry.replace_domains(corrupt.revision(), &[
+            "primary.order.test", "b.order.test", "c.order.test",
+        ]).await?;
+        connection.query("UPDATE tenancy_native_domains SET domain = 'a.order.test' WHERE domain = 'c.order.test'").update().await?;
+        let revision = owned.revision();
+        assert!(registry.domains(revision).await.is_err());
+        assert!(registry.resolve_domain("primary.order.test").await.is_err());
+        assert!(registry.replace_domains(revision, &[]).await.is_err());
+        assert!(registry.retire(revision).await.is_err());
+        second.verify_current(revision).await?;
+        connection.query("UPDATE tenancy_native_domains SET domain = 'c.order.test' WHERE domain = 'a.order.test'").update().await?;
+        registry.retire(revision).await?;
         let concurrent: TenantId = "concurrent".parse()?;
         let (left, right) = tokio::join!(
             registry.create(&concurrent, &metadata),
@@ -281,7 +294,13 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(())
     })
     .await??;
-    registry_contract::exercise(&issuer, &registry, &second).await
+    registry_contract::exercise(&issuer, &registry, &second).await?;
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let registry = registry.with_observer(move |stage, event| {
+        sink.lock().unwrap().push((stage, event.clone()));
+    });
+    registry_contract::exercise_lifecycle(&issuer, &registry, &second, &events).await
 }
 
 // Simulate the older published 0002 migration and a reviewed, empty-only

@@ -86,7 +86,16 @@ Use disposable test databases only. No test pass is implied by the source
 or fixture additions. The full driver and existing phase regression gates
 must pass before approval; do not weaken mandatory checks.
 
-## Remaining increments (in dependency order)
+## Step 2 review (2026-12-29)
+
+Both registry handles now support per-handle lifecycle observers. A
+proposed mutation may roll back. Only the transaction's after-commit
+callback reports committed changes. Neither stage grants authority.
+Domain integrity checks run even when no observer is registered.
+The native fixture covers malformed alias ordering on all four engines.
+No schema or authority switch is required for this increment.
+
+## Roadmap increments (in dependency order)
 
 2. Tenant lifecycle, revision CAS and authority.
 3. Durable leases, concurrent execution and stale-worker fencing.

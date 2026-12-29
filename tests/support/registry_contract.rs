@@ -1,9 +1,15 @@
 //! Shared synthetic contract fixture. Both handles must refer to the same
 //! empty or test-only central store and be bound to the supplied issuer.
 
+use std::sync::Mutex;
+
 use rust_tenancy_lab::{
     Authority, TenantId,
-    persistent_registry::{CentralRegistry, RegistryError, TenantIdGenerator, TenantMetadata},
+    audit::{Action, Actor, Outcome},
+    persistent_registry::{
+        CentralRegistry, DomainOwner, Mutation, RegistryError, Stage, TenantIdGenerator,
+        TenantMetadata, TenantMutation,
+    },
     run_central, run_tenant,
 };
 
@@ -165,6 +171,105 @@ pub async fn exercise<R: CentralRegistry>(
         );
         assert!(second.create(&a, &metadata).await.is_err());
         assert_eq!(registry.get(&b).await?, Some(b1));
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+/// Exercise shared lifecycle notifications and issuer-local denial evidence
+/// through the contract rather than via driver-specific entry points.
+pub async fn exercise_lifecycle<R: CentralRegistry>(
+    issuer: &Authority,
+    registry: &R,
+    second: &R,
+    events: &Mutex<Vec<(Stage, Mutation)>>,
+) -> laravel::Result<()> {
+    let a = TenantId::from_key("lifecycle-contract-a")?;
+    let b = TenantId::from_key("lifecycle-contract-b")?;
+    let meta = TenantMetadata::default();
+    let changed = TenantMetadata::parse(r#"{"label":"changed"}"#)?;
+    let host = "lifecycle-contract.example.test";
+    let (a0, b0) = run_central(issuer.grant_central()?, async {
+        let a0 = registry.create(&a, &meta).await?;
+        let b0 = registry.create(&b, &meta).await?;
+        Ok::<_, laravel::Error>((a0, b0))
+    })
+    .await??;
+    let created = Mutation::Tenant {
+        tenant: a.clone(),
+        revision: 1,
+        kind: TenantMutation::Created,
+    };
+    {
+        let entries = events.lock().unwrap();
+        assert!(entries.contains(&(Stage::Before, created.clone())));
+        assert!(entries.contains(&(Stage::Committed, created)));
+    }
+    assert!(registry.rotate(a0.revision()).await.is_err());
+    let entry = issuer.audit_entries()?.pop().unwrap();
+    assert_eq!(entry.action, Action::Rotate);
+    assert_eq!(entry.actor, Actor::Missing);
+    assert_eq!(entry.target, Some(issuer.audit_tag(&a)));
+    assert_eq!(entry.outcome, Outcome::Denied);
+
+    run_central(issuer.grant_central()?, async {
+        let a1 = registry.replace_metadata(a0.revision(), &changed).await?;
+        let a2 = registry.rotate(a1.revision()).await?;
+        let a3 = registry.replace_domains(a2.revision(), &[host]).await?;
+        assert!(second.rotate(a2.revision()).await.is_err());
+        let count = events.lock().unwrap().len();
+        assert!(
+            registry
+                .replace_domains(b0.revision(), &[host])
+                .await
+                .is_err()
+        );
+        {
+            let entries = events.lock().unwrap();
+            assert!(
+                entries[count..]
+                    .iter()
+                    .all(|(stage, _)| *stage == Stage::Before)
+            );
+        }
+        assert_eq!(second.get(&b).await?, Some(b0.clone()));
+        let (a4, b1) = registry
+            .transfer_domain(host, a3.revision(), b0.revision())
+            .await?;
+        let transfer = Mutation::Domain {
+            name: host.to_owned(),
+            before: Some(DomainOwner {
+                tenant: a.clone(),
+                primary: true,
+            }),
+            after: Some(DomainOwner {
+                tenant: b.clone(),
+                primary: true,
+            }),
+        };
+        let retired = registry.retire(b1.revision()).await?;
+        assert!(!retired.is_active());
+        assert!(second.resolve_domain(host).await?.is_none());
+        assert_eq!(second.get(&a).await?, Some(a4));
+        {
+            let entries = events.lock().unwrap();
+            assert!(entries.contains(&(Stage::Before, transfer.clone())));
+            assert!(entries.contains(&(Stage::Committed, transfer)));
+            for (id, revision, kind) in [
+                (&a, 2, TenantMutation::MetadataChanged),
+                (&a, 3, TenantMutation::Rotated),
+                (&b, 3, TenantMutation::Retired),
+            ] {
+                let event = Mutation::Tenant {
+                    tenant: id.clone(),
+                    revision,
+                    kind,
+                };
+                assert!(entries.contains(&(Stage::Before, event.clone())));
+                assert!(entries.contains(&(Stage::Committed, event)));
+            }
+        }
         Ok::<_, laravel::Error>(())
     })
     .await??;
