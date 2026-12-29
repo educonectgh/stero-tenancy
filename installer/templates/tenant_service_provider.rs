@@ -1,15 +1,23 @@
 use laravel::foundation::{Providers, ServiceProvider};
-use rust_tenancy_lab::provider::TenancyConsoleProvider;
+use rust_tenancy_lab::provider::ConfiguredTenancyProvider;
 
 /// Application-owned tenancy extensions belong here.
 pub struct TenantServiceProvider;
 
 impl ServiceProvider for TenantServiceProvider {
     fn providers(&self, providers: &mut Providers) {
-        // Keep the package's commands registered through its own provider.
-        providers.add(TenancyConsoleProvider::default());
+        // Register the package once. Named extensions are selected in the
+        // tenancy configuration and constructed through Laravel's Registrar.
+        // Configure .ingress(name, factory) with the application's actual
+        // issuer, authoritative directory, membership policy and pipeline.
+        // Configure .extension(facility, name, |app, tenancy| { ... }) for
+        // database managers, resources, fleet and lifecycle registrations.
+        // Configure .with_schema(verifier, authorized_schema) for an explicit
+        // central schema adapter; do not register another console provider.
+        providers.add(ConfiguredTenancyProvider::default());
     }
 
-    // Add application-specific config, service registrations or boot hooks
-    // here. Tenant HTTP routing and database changes are never implicit.
+    // Add custom job handlers, listeners and service registrations here.
+    // Mount tenant_routes::routes only through the admitted route plan.
+    // Run migrations separately; provider boot never changes a schema.
 }

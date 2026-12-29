@@ -1,4 +1,19 @@
-# Install the tenancy console provider
+# Publish the tenancy application integration
+
+New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
+and a configured provider. The installer also publishes `src/models/tenant.rs`,
+`src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
+templates in `database/tenancy_migrations/central/`, and an empty
+`database/tenant_migrations/` directory. Model and route modules are wired in
+the supported entry point; the route is not implicitly mounted. The central
+templates are staged outside the ordinary Laravel migration set until the
+driver-independent registry is reviewed and explicitly selected. Neither
+publishing nor provider boot executes database changes.
+
+Existing customized config/provider/model/route/migration files are retained;
+an older generated provider can continue operating in legacy mode. Upgrade
+its config and provider together using the new templates; never silently replace
+explicit authorization or register an additional provider.
 
 Run the standalone command from this checkout. The installer builds independently
 of the host, so it works before the host has any tenancy commands or config.
@@ -33,8 +48,9 @@ declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
 Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
-list. The [generated config](templates/tenancy.rs) starts with empty tenant
-and permission lists. Follow the [report guide](../src/README.md#running-a-tenant-report)
+list. The [generated config](templates/tenancy.rs) starts with UUIDv7 and
+dedicated SQLite, empty tenant/permission lists, and no selected extensions.
+Follow the [configuration guide](../docs/TENANCY_CONFIG.md)
 to authorize specific commands. The standalone installer never boots the
 application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
@@ -108,6 +124,16 @@ creation or tenant provisioning is inferred.
 Applications with a custom `CentralSchema` adapter can still use
 `.with_schema(verifier, store)` instead. Leave the central config disabled
 when doing so; configuring both is rejected.
+
+If the host command reports missing tenancy authority or a missing central
+schema adapter, publishing succeeded but **installation authority was not
+configured**. Register one authorized central schema implementation (the
+application provider's `ConfiguredTenancyProvider::with_schema` integration, or the separately
+reviewed configured central schema path). Verify operator authorization and
+central database privileges instead of granting blanket database access. If
+the operation failed or is unconfirmed, inspect the schema before retrying.
+The named central connection and its independent `central_adapter` are
+configuration policy only; neither grants permission to modify the database.
 
 ## Retries and limitations
 

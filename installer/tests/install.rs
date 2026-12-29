@@ -125,19 +125,22 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     let path = root.join("src/config/tenancy.rs");
     let source = fs::read_to_string(&path).unwrap();
     assert!(source.contains("config.set(CentralTenancy::default());"));
-    let configured = source.replace(
-        "config.set(CentralTenancy::default());",
-        &format!(
-            r#"
+    let configured = source
+        .replace("DatabaseAdapter::Sqlite,", "DatabaseAdapter::Postgres,")
+        .replace("config.set(tenancy);", "")
+        .replace(
+            "config.set(CentralTenancy::default());",
+            &format!(
+                r#"
     use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
-    use rust_tenancy_lab::provider::ServerTenancy;
     // Synthetic fixture switches only; real deployments use protected config.
     let mode = std::env::var("INSTALL_FIXTURE_MODE").unwrap_or_default();
     let options = PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("postgres")
         .password("fixture-admin").ssl_mode(SslMode::Disable);
     let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant"));
-    config.set(ServerTenancy {{ tenants: vec![("school".into(), tenant.clone())] }});
+    tenancy.servers.tenants.push(("school".into(), tenant.clone()));
+    config.set(tenancy);
     let connection = match mode.as_str() {{
         "missing" => None,
         "collision" => Some(tenant),
@@ -149,8 +152,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         install_uids: if mode == "denied" {{ vec![] }} else {{ vec![{uid}] }},
     }});
 "#
-        ),
-    );
+            ),
+        );
     fs::write(&path, &configured).unwrap();
     success(install(root));
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
@@ -232,6 +235,12 @@ fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
         root.join("src/lib.rs"),
         r#"mod app; pub mod config; pub use app::configure;
 #[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0001_create_tenants.rs"]
+pub mod staged_tenants;
+#[cfg(test)]
+#[path = "../database/tenancy_migrations/central/0002_create_domains.rs"]
+pub mod staged_domains;
+#[cfg(test)]
 mod tests {
     use laravel::testing::MakesHttpRequests;
     #[tokio::test]
@@ -272,22 +281,50 @@ pub fn configure() -> ApplicationBuilder {
     assert!(
         fs::read_to_string(&config)
             .unwrap()
-            .contains("permissions: vec![]")
+            .contains("tenancy.reports.permissions = vec![]")
     );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("TenancyConfig::new(TenancyProfile::new::<Tenant, Domain>")
+    );
+    let published = [
+        "src/models/tenant.rs",
+        "src/models/domain.rs",
+        "src/routes/tenant.rs",
+        "database/tenancy_migrations/central/0001_create_tenants.rs",
+        "database/tenancy_migrations/central/0002_create_domains.rs",
+    ];
+    for path in published {
+        assert!(root.join(path).is_file());
+    }
+    assert!(root.join("database/tenant_migrations").is_dir());
 
     for pass in 0..2 {
         if pass == 1 {
             let edited = fs::read_to_string(&config).unwrap().replace(
-                "config.set(Tenancy",
-                "println!(\"edited config loaded\");\n    config.set(Tenancy",
+                "config.set(tenancy)",
+                "println!(\"edited config loaded\");\n    config.set(tenancy)",
             );
             fs::write(&config, &edited).unwrap();
             let edited_provider = fs::read_to_string(&provider).unwrap().replace(
-                "providers.add(TenancyConsoleProvider::default());",
-                "providers.add(TenancyConsoleProvider::default());\n        // Custom application provider hook",
+                "providers.add(ConfiguredTenancyProvider::default());",
+                "providers.add(ConfiguredTenancyProvider::default());\n        // Custom application provider hook",
             );
             fs::write(&provider, &edited_provider).unwrap();
+            let edited_files = published.map(|path| {
+                let path = root.join(path);
+                let edited = format!(
+                    "{}\n// application customization\n",
+                    fs::read_to_string(&path).unwrap()
+                );
+                fs::write(&path, &edited).unwrap();
+                (path, edited)
+            });
             success(install(root));
+            for (path, expected) in edited_files {
+                assert_eq!(fs::read_to_string(path).unwrap(), expected);
+            }
             assert_eq!(fs::read_to_string(&config).unwrap(), edited);
             assert_eq!(fs::read_to_string(&provider).unwrap(), edited_provider);
             assert_eq!(fs::read_to_string(&app).unwrap(), registered);

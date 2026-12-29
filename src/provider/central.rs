@@ -47,7 +47,7 @@ pub(super) enum InstallError {
 impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Missing => "tenancy:install requires an explicit CentralTenancy connection",
+            Self::Missing => "tenancy:install has no authorized central schema adapter; configure an explicit CentralTenancy connection or supply an authorized application adapter",
             Self::Denied => "tenancy:install denied: configure install_uids for the trusted operator",
             Self::Invalid => "tenancy:install invalid central connection or conflicting tenant mapping",
             Self::Scope => "tenancy:install requires an unscoped operator command",
@@ -65,20 +65,35 @@ impl std::error::Error for InstallError {}
 pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
         let config = app.config();
+        let unified = config.get::<super::TenancyConfig>();
+        let template = unified
+            .and_then(|tenancy| tenancy.database.tenant_template.as_ref())
+            .and_then(|name| config.get::<Database>()?.connections.get(name));
         Ok(ConfiguredInstaller {
             config: config.get::<CentralTenancy>().cloned().unwrap_or_default(),
             tenant_files: config
                 .get::<Tenancy>()
                 .into_iter()
+                .chain(unified.map(|tenancy| &tenancy.reports))
                 .flat_map(|tenancy| &tenancy.tenants)
                 .map(|(_, path)| path.clone())
+                .chain(
+                    template
+                        .into_iter()
+                        .filter_map(|connection| match &connection.source {
+                            Source::Sqlite(options) => Some(options.filename.clone()),
+                            _ => None,
+                        }),
+                )
                 .collect(),
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             tenant_servers: config
                 .get::<ServerTenancy>()
                 .into_iter()
+                .chain(unified.map(|tenancy| &tenancy.servers))
                 .flat_map(|tenancy| &tenancy.tenants)
                 .map(|(_, connection)| connection.clone())
+                .chain(template.cloned())
                 .collect(),
         })
     });

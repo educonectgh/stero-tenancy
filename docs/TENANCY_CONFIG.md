@@ -1,0 +1,199 @@
+# Tenant configuration and provider
+
+New installations publish the configuration, application provider, logical
+tenant/domain models, tenant route module and staged central migration files.
+The generated `TenancyConfig` selects UUIDv7 and dedicated SQLite as a starter;
+it grants no access, creates no database and does not mount tenant routes.
+Change the adapter to PostgreSQL, MySQL or MariaDB with the corresponding
+Cargo feature. `ConfiguredTenancyProvider` registers the console provider once
+and validates the entire named extension selection before invoking factories.
+
+## One application-owned settings file
+
+Use `TenancyConfig::new(profile)` and edit `database`, `identification`,
+`reports`, `servers` and `extensions`. The `database` section selects named
+central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
+name prefix/suffix. Only the existing dedicated reports are automatically
+wired. A shared strategy requires an explicit PostgreSQL implementation.
+
+Specify `database.central_connection` and `database.central_adapter` together
+(or leave both unset for the existing host-owned authority). The tenant adapter
+remains the one selected in `TenancyProfile`. The provider checks named typed
+Laravel database definitions against each engine independently before invoking
+any factory. Mixed central/tenant driver pairs are permitted. Missing features,
+missing names, ambiguous URL-only definitions and engine mismatches fail boot.
+Named connections require a direct source without read/write endpoint overrides
+or initialization SQL. Named SQLite paths must be absolute and use the default VFS.
+When both sides use SQLite, the provider requires distinct existing files
+whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it conservatively rejects
+overlapping database names even when endpoints differ. Application factories
+still own physical identity verification after connection and must reject
+aliases, remapped endpoints and overlapping tenant allocations.
+Use `identification::Config` for exact central/entry hosts, suffixes, origins,
+headers, query inputs, allowed columns, relations, timeout and route modes.
+`ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
+configuration and the host's trusted authority, directory, policy and pipeline.
+Never mount protected routes without the admitted route plan/strict router.
+
+The application provider registers named native service constructors using
+`.extension(Facility::Cache, "app-cache", |registrar, settings| { ... })` (or
+`.ingress` for identification). In `src/config/tenancy.rs` enable it using
+`tenancy.extensions.push(Selection::new(Facility::Cache, "app-cache"))`.
+An unregistered selection, duplicate selection, conflicting database strategy,
+or missing driver feature blocks boot; an unselected factory never runs.
+Factories run in configuration order and must only register services, not
+perform DDL or issue grants. Keep built-in resource authorization, bootstrap
+dependency checks, per-execution activations and cleanup intact.
+
+| Facility selections | Existing interfaces to bind in the provider |
+| --- | --- |
+| CentralRegistry, Database, Fleet, Lifecycle, Pending | Durable registry, provisioners, fleet console, lifecycle/pool operations |
+| Identification, Routes, Bootstrapper | `Gateway`, explicit route plan, `Pipeline` |
+| Cache, Redis, Filesystem, Sessions, Queue | Guarded resources and ID-only job registry |
+| TenantPreferences, Mail, Urls, Logging, Broadcasting, Search | Scoped context, delivery and application adapters |
+| ResourceSync, Impersonation, Authentication, Monitoring, Frontend, Feature | Existing opt-in APIs or application-specific adapters |
+
+Define typed application configuration sections for factory-specific options
+such as cache store/prefix, disks and roots, queue transport, session policy,
+pending count, migrations/seeders, and lifecycle choices in the same file.
+This is an extension-selection and validation boundary, not a claim that every
+listed facility has an automatic package factory or production-ready backend.
+No new resource backend or unguarded native global helper is implied.
+
+### Stancl configuration and provider coverage
+
+| Stancl v3/v4 capability | Laravel Rust 0.7.0 behavior |
+| --- | --- |
+| Tenant/domain model and ID-generator bindings | Rust types and generated-ID policy are checked by `TenancyProfile`. Applications supply the query source and invoke authorized creation. |
+| Central and tenant template connections, database managers and naming | Named connections are independently validated. The built-in report runtime selects dedicated tenant connections. Provisioners and schema/shared-row strategies require explicit application bindings. |
+| Identification middleware, resolvers and tenant routes | Explicit ingress builds the authority-bound gateway. The application supplies directory, policy and pipeline and mounts its admitted route plan. |
+| Lifecycle listeners, bootstrappers and provisioning pipelines | Applications register their implementations and configure the existing execution pipeline. Selecting a label does not install a listener or provision a database. |
+| Cache, filesystem, queue, Redis, sessions, optional features and v4 resource syncing | Named factory selections provide extension points. They require application bindings and do not reproduce Stancl's automatic service rebinding. |
+| Install publishing, migrations, seeders and command setup | The source installer publishes the scaffold. The provider registers commands. Schema writes require explicit operator authorization. Staged registry migration templates require a reviewed registry integration. |
+
+See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/assets/config.php), [v3 provider](https://github.com/archtechx/tenancy/blob/v3.10.1/src/TenancyServiceProvider.php), [v4 config](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/assets/config.php) and [v4 provider](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/TenancyServiceProvider.php).
+
+### Independent review acceptance criteria
+
+- Exercise default, SQLite-only, PostgreSQL, MySQL/MariaDB and all-feature
+  configurations. Verify all sixteen central/tenant engine pairs under all
+  features, disabled/mismatched drivers, invalid names and zero factory calls
+  on rejected configuration. SQL Server is not a driver in pinned Laravel Rust 0.7.0.
+- Prove a configured central connection cannot be used as a tenant connection,
+  including aliases/endpoints, and ensure scope and permissions are unchanged.
+  Runtime mixed-engine persistence is a distinct gate from typed validation.
+- Check config-driven behavior against real service bindings: named extensions
+  are not automatic implementations. Report unsupported behavior explicitly.
+- Fresh install and repeated install preserve customized config, provider,
+  route, models and migration files byte-for-byte. Confirm generated source
+  compiles and commands register once; never execute DDL on provider boot.
+- Check the missing/conflicting schema-adapter diagnostic, denial and failed
+  migration paths without disclosing credentials or permitting retries that
+  overwrite existing data. The independent native schema command in #58 must
+  preserve these diagnostic and authorization properties when integrated.
+- Local gates: `cargo test --locked --test configured_run`, the same with
+  `--features postgres`, `--features mysql` and `--all-features`,
+  `cargo test --locked --no-default-features --test provider`,
+  `cargo test --locked --manifest-path installer/Cargo.toml`, and formatting.
+  Run the ignored database fixtures separately on disposable servers.
+
+## Published schema/model boundary
+
+`src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
+contracts and are deliberately not unrestricted ORM writers. The installer
+publishes native Laravel migration templates under
+`database/tenancy_migrations/central/`, separately from Laravel's usual
+application migrations, and an empty `database/tenant_migrations/` directory.
+The native registry tables are staged for the independently reviewed
+driver-independent registry implementation. Do **not** register/run them as
+a second authoritative central registry or switch existing tenants to them.
+The present durable registry remains SQLite; its leases, domain ownership,
+operation journals and reconciliation are not moved by a configuration flag.
+The central install command can use the explicit adapter from the application
+or the separate `CentralTenancy` connection and Unix operator UID allowlist.
+Named engine settings alone grant no schema permissions. The native installer
+checks unified reports and the named tenant template for overlap before DDL.
+Source publishing preserves existing files and custom edits.
+
+## Legacy profile API
+
+Existing hosts may keep separate `TenancyProfile`, `Tenancy` and `ServerTenancy`
+sections. Do not mix those sections with `TenancyConfig`. For example,
+with application-owned `School` and `SchoolDomain` implementing `TenantModel`
+and `TenantDomain` and returning UUID keys:
+
+```rust,ignore
+use rust_tenancy_lab::{
+    TenantKeyKind,
+    persistent_registry::BuiltinIdGenerator,
+    provider::{DatabaseAdapter, IdGeneration, TenancyProfile},
+};
+
+config.set(TenancyProfile::new::<School, SchoolDomain>(
+    DatabaseAdapter::Postgres,
+    TenantKeyKind::Uuid,
+    IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
+));
+```
+
+The selected engine is for **tenant** databases, not the central connection.
+The central registry remains independently configured. No default database or
+authority is inferred from the selected engine.
+
+| Adapter | Required Cargo feature | Static reporting bindings |
+| --- | --- | --- |
+| `Sqlite` | `sqlite` | Absolute paths in `Tenancy.tenants` |
+| `Postgres` | `postgres` | Typed PostgreSQL connections in `ServerTenancy.tenants` |
+| `MySql` | `mysql` | Typed MySQL connections in `ServerTenancy.tenants` |
+| `MariaDb` | `mysql` | Typed MariaDB connections in `ServerTenancy.tenants` |
+
+When a profile is present, `tenancy:run` refuses unselected profiles, unavailable
+features, mismatched engines, mixed adapters and connection URLs before calling
+an application command. Leave the SQLite list empty for server engines. For
+existing applications that do not yet supply a profile, the previous explicit
+per-tenant binding behavior is preserved. A single profile selects one engine;
+it does not automatically provision databases or change existing allocations.
+Host-owned provisioning should use `RegisteredProvisioning::new_configured`
+with the resolved profile: it checks the actual adapter capabilities and the
+canonical tenant IDs while preserving central authorization. Explicit durable
+fleet bindings remain host-owned; the profile does not grant fleet access or
+construct privileged provisioning credentials.
+
+## Models and IDs
+
+Use actual Rust model types, not class-name strings. Your domain model's
+`tenant_key()` refers to the tenant's key, not the domain record's own primary
+key. `profile.tenant_id(&school)` and `profile.domain_id(&domain)` validate
+the selected model type, key kind and optional namespace. In application
+bootstrap use `profile.model_registry(source)` to bind the configured tenant
+model to your existing central query source, then wrap it in the existing
+issuer-bound registry. No automatic ORM querying, domain ownership inference,
+or new authority is introduced.
+
+Choose the key kind and generation policy to match your application's native
+model and storage (including integer width and capacity for generated keys):
+
+| ID-generation policy | Key kind |
+| --- | --- |
+| `IdGeneration::ModelAssigned` | Any supported kind; existing, manually supplied or DB-generated keys |
+| `BuiltinIdGenerator::Uuid`, `UuidV7` | `Uuid` |
+| `BuiltinIdGenerator::Ulid` | `Ulid` |
+| `BuiltinIdGenerator::RandomInteger` | `SignedInteger` (nonnegative i64) |
+| `BuiltinIdGenerator::RandomString { length }`, `RandomHex { bytes }` | `Text` |
+| `IdGeneration::Custom(Arc::new(generator))` | Declared kind, including a custom tag |
+
+Built-in generators are wrapped in `IdGeneration::Builtin`. For an existing
+model key, map it using `tenant_id` and use explicit registry creation; for
+generated IDs call `profile.create_generated(&registry, &metadata, attempts)`
+inside existing central authorization. This uses the existing bounded collision
+retry and registry uniqueness checks. The generator supplies unnamespaced
+candidates of the configured kind; the registry applies a trusted optional
+namespace (`with_namespace`). It does not persist or create an ORM model for you.
+Selecting an ID policy never rewrites existing records or generates IDs during
+lookup. A domain's independent primary key remains application-owned.
+
+Static CLI bindings and exact command permissions use canonical key payloads
+(for example lowercase UUID text or canonical integer strings), consistently
+interpreted through the selected kind and namespace. Switching kinds or
+namespaces on an existing deployment requires an explicit migration, not a
+configuration-only conversion.

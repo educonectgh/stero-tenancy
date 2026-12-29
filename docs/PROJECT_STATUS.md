@@ -1,5 +1,19 @@
 # Project status
 
+PR #59 proposes a unified typed configuration, ordered provider extension
+selection and installer publishing of application model/route/central schema
+templates. The existing configured report runtime consumes the unified
+settings. Privileged lifecycle/resource implementations require explicit
+trusted factories; the generated host does not automatically provision or
+authorize tenants. The native central schema templates are staged pending the
+separate central registry work. The initial proposal supplied regressions
+without executing them. No new parity gate is claimed.
+The independent review follow-up adds separate central/tenant engine policy,
+typed named-connection validation, explicit schema adapter delegation, safer
+install diagnostics and configuration intersection tests for all enabled
+drivers. The reconciliation with PRs #57 and #58 preserves the authorized
+native schema command and extends its collision checks to unified mappings.
+
 Issue #55 adds server fleet console adapters for dedicated PostgreSQL,
 MySQL and MariaDB allocations, with unchanged SQLite pool support. The
 adapters use the existing provisioners, full-selection authorization, exact

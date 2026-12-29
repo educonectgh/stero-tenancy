@@ -19,6 +19,7 @@ pub enum Host {
 
 /// Trusted static route declaration. Every enabled input is required on the
 /// tenant branch. Only one path parameter, at a whole segment, is allowed.
+#[derive(Clone)]
 pub struct Route {
     pub name: Option<&'static str>,
     pub pattern: &'static str,
@@ -55,6 +56,7 @@ impl Route {
     }
 }
 
+#[derive(Clone)]
 pub struct Config {
     pub central: Vec<String>,
     pub entries: Vec<String>,

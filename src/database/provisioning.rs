@@ -51,6 +51,24 @@ pub struct RegisteredProvisioning<A> {
 }
 
 impl<A: DatabaseProvisioning> RegisteredProvisioning<A> {
+    /// Register an explicitly supplied adapter against the host's configured
+    /// engine and identity policy. Existing central authorization still applies.
+    pub fn new_configured(
+        profile: &crate::provider::TenancyProfile,
+        registry: Arc<SqliteRegistry>,
+        tenants: impl IntoIterator<Item = TenantId>,
+        adapter: A,
+    ) -> laravel::Result<Self> {
+        let registered = Self::new(registry, tenants, adapter)?;
+        profile.require_driver(registered.capabilities.driver)?;
+        for id in &registered.tenants {
+            if profile.parse_id(id.as_str())? != *id {
+                return Err(invalid_configuration());
+            }
+        }
+        Ok(registered)
+    }
+
     pub fn new(
         registry: Arc<SqliteRegistry>,
         tenants: impl IntoIterator<Item = TenantId>,

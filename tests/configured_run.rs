@@ -12,10 +12,12 @@ use laravel::{
     testing::MakesConsoleRequests,
 };
 use rust_tenancy_lab::{
-    Authority, ScopeError, current_tenant,
+    Authority, ScopeError, TenantDomain, TenantKeyKind, TenantModel, current_tenant,
     database::TenantConnection,
     provider::{
-        ConfiguredTenantConnection, RunPermission, ServerTenancy, Tenancy, TenancyConsoleProvider,
+        CentralTenancy, ConfiguredTenancyProvider, ConfiguredTenantConnection, DatabaseAdapter,
+        Facility, IdGeneration, RunPermission, Selection, ServerTenancy, Tenancy, TenancyConfig,
+        TenancyConsoleProvider, TenancyProfile,
     },
     run_central,
 };
@@ -62,6 +64,14 @@ fn host(config: Tenancy) -> Application {
 }
 
 fn host_with_servers(config: Tenancy, servers: ServerTenancy) -> Application {
+    host_with_profile(config, servers, None)
+}
+
+fn host_with_profile(
+    config: Tenancy,
+    servers: ServerTenancy,
+    profile: Option<TenancyProfile>,
+) -> Application {
     Application::configure()
         .replace_env(Env::default())
         .with_providers(|providers| {
@@ -70,27 +80,411 @@ fn host_with_servers(config: Tenancy, servers: ServerTenancy) -> Application {
         .with_config(move |app, _| {
             app.set(config);
             app.set(servers);
+            if let Some(profile) = profile {
+                app.set(profile);
+            }
             app.set(AtomicUsize::new(0));
         })
         .create()
 }
 
+struct School(String);
+struct SchoolDomain(String);
+
+impl TenantModel for School {
+    type Key = String;
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+}
+
+impl TenantDomain for SchoolDomain {
+    type Key = String;
+    fn domain(&self) -> &str {
+        "school.example.test"
+    }
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+}
+
+fn text_profile(adapter: DatabaseAdapter) -> TenancyProfile {
+    TenancyProfile::new::<School, SchoolDomain>(
+        adapter,
+        TenantKeyKind::Text,
+        IdGeneration::ModelAssigned,
+    )
+}
+
+#[tokio::test]
+async fn unified_config_selects_report_and_only_registered_extensions() -> laravel::Result<()> {
+    use std::sync::Arc;
+    let root = tempfile::tempdir()?;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.reports = fixture(root.path()).await?;
+    settings
+        .extensions
+        .push(Selection::new(Facility::Feature, "selected"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let provider = ConfiguredTenancyProvider::default()
+        .extension(Facility::Feature, "selected", move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .extension(Facility::Feature, "disabled", |_, _| {
+            panic!("disabled extension ran")
+        });
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_config(move |config, _| {
+            config.set(settings);
+            config.set(AtomicUsize::new(0));
+        })
+        .create();
+    app.boot().await?;
+    app.command(RUN).await.assert_successful();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        app.config().section::<AtomicUsize>().load(Ordering::SeqCst),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_extensions_fail_before_registration() {
+    use std::sync::Arc;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings
+        .extensions
+        .push(Selection::new(Facility::Feature, "present"));
+    settings
+        .extensions
+        .push(Selection::new(Facility::Cache, "missing"));
+    let count = Arc::new(AtomicUsize::new(0));
+    let captured = count.clone();
+    let provider = ConfiguredTenancyProvider::default().extension(
+        Facility::Feature,
+        "present",
+        move |_, _| {
+            captured.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_config(move |config, _| {
+            config.set(settings);
+        })
+        .create();
+    assert!(app.boot().await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::File::create(root.path().join("central.sqlite"))?;
+    std::fs::File::create(root.path().join("tenant.sqlite"))?;
+    let connections = vec![
+        (
+            DatabaseAdapter::Sqlite,
+            ConnectionConfig::sqlite(
+                SqliteOptions::new().filename(root.path().join("central.sqlite")),
+            ),
+        ),
+        #[cfg(feature = "postgres")]
+        (
+            DatabaseAdapter::Postgres,
+            ConnectionConfig::postgres(
+                laravel::config::database::PostgresOptions::new().database("central"),
+            ),
+        ),
+        #[cfg(feature = "mysql")]
+        (
+            DatabaseAdapter::MySql,
+            ConnectionConfig::mysql(
+                laravel::config::database::MySqlOptions::new().database("central"),
+            ),
+        ),
+        #[cfg(feature = "mysql")]
+        (
+            DatabaseAdapter::MariaDb,
+            ConnectionConfig::mariadb(
+                laravel::config::database::MySqlOptions::new().database("central"),
+            ),
+        ),
+    ];
+    // No database is opened: this tests configuration intersections only.
+    for (central, central_connection) in &connections {
+        for (tenant, tenant_connection) in &connections {
+            let mut settings = TenancyConfig::new(text_profile(*tenant));
+            settings.database.central_connection = Some("central".into());
+            settings.database.central_adapter = Some(*central);
+            settings.database.tenant_template = Some("tenant-template".into());
+            settings
+                .extensions
+                .push(Selection::new(Facility::Database, "test"));
+            let mut native = Database::default();
+            native
+                .connections
+                .insert("central".into(), central_connection.clone());
+            let mut tenant_connection = tenant_connection.clone();
+            match &mut tenant_connection.source {
+                laravel::config::database::Source::Sqlite(options) => {
+                    options.filename = root.path().join("tenant.sqlite")
+                }
+                #[cfg(feature = "postgres")]
+                laravel::config::database::Source::Postgres(options) => {
+                    options.database = Some("tenant".into())
+                }
+                #[cfg(feature = "mysql")]
+                laravel::config::database::Source::MySql(options)
+                | laravel::config::database::Source::MariaDb(options) => {
+                    options.database = Some("tenant".into())
+                }
+                _ => unreachable!(),
+            }
+            native
+                .connections
+                .insert("tenant-template".into(), tenant_connection);
+            settings.validate_database_connections(&native)?;
+            settings.database.central_adapter = None;
+            assert!(settings.validate_database_connections(&native).is_err());
+            settings.database.central_adapter = Some(*central);
+            if central != tenant {
+                settings.database.central_adapter = Some(*tenant);
+                assert!(settings.validate_database_connections(&native).is_err());
+                settings.database.central_adapter = Some(*central);
+            }
+            native
+                .connections
+                .insert("tenant-template".into(), central_connection.clone());
+            assert!(settings.validate_database_connections(&native).is_err());
+            native.connections.remove("central");
+            assert!(settings.validate_database_connections(&native).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatched_central_connection_fails_before_any_factory_runs() {
+    use std::sync::Arc;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+    settings
+        .extensions
+        .push(Selection::new(Facility::Feature, "selected"));
+    let mut native = Database::default();
+    native.connections.insert(
+        "central".into(),
+        ConnectionConfig::new("sqlite://untrusted-url.sqlite"),
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let captured = count.clone();
+    let provider = ConfiguredTenancyProvider::default().extension(
+        Facility::Feature,
+        "selected",
+        move |_, _| {
+            captured.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_config(move |config, _| {
+            config.set(settings);
+            config.set(native);
+        })
+        .create();
+    assert!(app.boot().await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn configured_installer_without_authority_explains_missing_adapter() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config(|config, _| {
+            config.set(TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite)));
+        })
+        .create();
+    let result = app.command("tenancy:install").await;
+    result.assert_failed();
+    // Review the actual command presentation, not a simulated diagnostic.
+    assert!(
+        result
+            .error_output()
+            .contains("no authorized central schema adapter")
+    );
+}
+
+#[tokio::test]
+async fn duplicate_configured_provider_refuses_boot() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config(|config, _| {
+            config.set(TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite)));
+        })
+        .create();
+    let error = app.boot().await.expect_err("duplicate provider booted");
+    assert!(
+        error
+            .to_string()
+            .contains("register ConfiguredTenancyProvider only once")
+    );
+}
+
+#[tokio::test]
+async fn configured_installer_rejects_hard_link_to_unified_report_database() -> laravel::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let central_path = root.path().join("central.sqlite");
+    let tenant_alias = root.path().join("tenant.sqlite");
+    std::fs::File::create(&central_path)?;
+    std::fs::hard_link(&central_path, &tenant_alias)?;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.reports.tenants.push(("a".into(), tenant_alias));
+    settings.reports.permissions.push(allow(
+        rustix::process::getuid().as_raw(),
+        "a",
+        "Morning report",
+    ));
+    let connection = ConnectionConfig::sqlite(SqliteOptions::new().filename(&central_path));
+    let mut named = settings.clone();
+    named.database.central_connection = Some("central".into());
+    named.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+    let mut native = Database::default();
+    native
+        .connections
+        .insert("central".into(), connection.clone());
+    assert!(named.validate_database_connections(&native).is_err());
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_commands(|commands, _| {
+            commands.add::<Report>();
+        })
+        .with_config(move |config, _| {
+            config.set(settings);
+            config.set(AtomicUsize::new(0));
+            config.set(CentralTenancy {
+                connection: Some(connection),
+                install_uids: vec![rustix::process::getuid().as_raw()],
+            });
+        })
+        .create();
+    app.boot().await?;
+    let result = app.command("tenancy:install").await;
+    result.assert_failed();
+    assert!(result.error_output().contains("conflicting tenant mapping"));
+    let report = app.command(RUN).await;
+    report.assert_failed();
+    assert!(
+        report
+            .error_output()
+            .contains("may identify the same database")
+    );
+    assert_eq!(calls(&app), 0);
+    assert_eq!(std::fs::metadata(central_path)?.len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_adapter_is_enforced_before_dispatch() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = fixture(root.path()).await?;
+    let valid = host_with_profile(
+        config.clone(),
+        ServerTenancy::default(),
+        Some(text_profile(DatabaseAdapter::Sqlite)),
+    );
+    valid.command(RUN).await.assert_successful();
+    assert_eq!(calls(&valid), 1);
+    for profile in [
+        TenancyProfile::default(),
+        text_profile(DatabaseAdapter::Postgres),
+        text_profile(DatabaseAdapter::MySql),
+        text_profile(DatabaseAdapter::MariaDb),
+    ] {
+        let app = host_with_profile(config.clone(), ServerTenancy::default(), Some(profile));
+        app.command(RUN).await.assert_failed();
+        assert_eq!(calls(&app), 0);
+    }
+    let app = host_with_profile(
+        config,
+        ServerTenancy {
+            tenants: vec![(
+                "server".into(),
+                ConnectionConfig::new("postgres://unused/fixture"),
+            )],
+        },
+        Some(text_profile(DatabaseAdapter::Sqlite)),
+    );
+    app.command(RUN).await.assert_failed();
+    assert_eq!(calls(&app), 0);
+    Ok(())
+}
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn exercise_servers(
+    adapter: DatabaseAdapter,
     a: ConnectionConfig,
     b: ConnectionConfig,
     absent: ConnectionConfig,
     markers: (&str, &str),
 ) -> laravel::Result<()> {
     let uid = rustix::process::getuid().as_raw();
+    let root = tempfile::tempdir()?;
+    let central = root.path().join("central.sqlite");
+    std::fs::File::create(&central)?;
     let host = |bindings: Vec<(String, ConnectionConfig)>| {
-        host_with_servers(
-            Tenancy {
-                tenants: vec![],
-                permissions: vec![allow(uid, "a", "Morning report"), allow(uid, "b", "fail")],
-            },
-            ServerTenancy { tenants: bindings },
-        )
+        let mut settings = TenancyConfig::new(text_profile(adapter));
+        settings.database.central_connection = Some("central".into());
+        settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+        settings.reports.permissions =
+            vec![allow(uid, "a", "Morning report"), allow(uid, "b", "fail")];
+        settings.servers.tenants = bindings;
+        let mut database = Database::default();
+        database.connections.insert(
+            "central".into(),
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(&central)),
+        );
+        Application::configure()
+            .replace_env(Env::default())
+            .with_providers(|providers| {
+                providers.add(ConfiguredTenancyProvider::default());
+            })
+            .with_commands(|commands, _| {
+                commands.add::<Report>();
+            })
+            .with_config(move |config, _| {
+                config.set(settings);
+                config.set(database);
+                config.set(AtomicUsize::new(0));
+            })
+            .create()
     };
     let app = host(vec![("a".into(), a.clone()), ("b".into(), b.clone())]);
     app.command("list").await.assert_successful();
@@ -124,6 +518,7 @@ async fn exercise_servers(
         denied.command(RUN).await.assert_failed();
         assert_eq!(calls(&denied), 0);
     }
+    assert_eq!(std::fs::metadata(central)?.len(), 0);
     Ok(())
 }
 
@@ -147,6 +542,7 @@ async fn configured_postgres_reports() -> laravel::Result<()> {
         .username("tenancy_b_user")
         .password("fixture-b");
     exercise_servers(
+        DatabaseAdapter::Postgres,
         ConnectionConfig::postgres(a.clone()),
         ConnectionConfig::postgres(b),
         ConnectionConfig::postgres(a.database("missing_fixture")),
@@ -197,6 +593,11 @@ async fn configured_mysql_reports() -> laravel::Result<()> {
         .username("run_fixture_b")
         .password("fixture-b");
     let result = exercise_servers(
+        match flavor.as_str() {
+            "mysql" => DatabaseAdapter::MySql,
+            "mariadb" => DatabaseAdapter::MariaDb,
+            _ => unreachable!(),
+        },
         connection(a.clone()),
         connection(b),
         connection(a.database("missing_fixture")),
