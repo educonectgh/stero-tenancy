@@ -143,3 +143,5 @@ Static CLI bindings and exact command permissions use canonical key payloads
 interpreted through the selected kind and namespace. Switching kinds or
 namespaces on an existing deployment requires an explicit migration, not a
 configuration-only conversion.
+
+For the separate experimental native identity/domain registry, see [Native central registry](NATIVE_CENTRAL_REGISTRY.md).
