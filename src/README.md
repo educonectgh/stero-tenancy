@@ -87,6 +87,38 @@ Use the [console provider setup](#console-only-hosts) and bind `FleetConsole` on
 
 For offline SQLite use `preview_fleet` with explicit active IDs, review every report, then `confirm` with a limit of 1–32 and an application authorization decision per report. Stop applies between waves. Confirmation, schema load and compaction record durable receipts before tenant writes. Cancellation or a lost acknowledgement can leave a receipt unresolved even when a tenant commit survived. Inspect the affected ledgers and use `review_database_event` in a stopped-worker maintenance process before resuming affected tenants. Skipped work and acknowledged rollbacks may be previewed again. `preview_central_fresh` preserves tenant files. Additional cleanup requires `include_retired`, exact retired revisions and separate confirmation. Check `unresolved` and inspect physical state before retrying.
 
+### Fleet lifecycle commands
+
+Bind `FleetConsole::with_lifecycle(pool, tenant_migrations, tenant_seeders,
+central_migrations)` in the trusted operator application. The existing
+`with_migrations` method remains valid for migration, rollback and fresh;
+seeding requires an explicitly configured nonempty seeder manifest. Use
+one or more explicit `--tenant ID` selectors, or `--all` for the configured
+pool's active allocations, with operation flags after the separator:
+
+```sh
+tenancy:fleet rollback --tenant school-a -- --preview
+tenancy:fleet rollback --tenant school-a -- --confirm
+tenancy:fleet fresh --tenant school-a -- --preview
+tenancy:fleet fresh --tenant school-a -- --confirm
+tenancy:fleet seed --tenant school-a -- --preview
+tenancy:fleet seed --tenant school-a
+```
+
+`rollback` reverses only the last applied migration. `fresh` reverses the
+managed migrations, clears their seeder history and reapplies migrations;
+run `seed` separately. It does not drop unmanaged tables or the allocation
+marker. `seed` applies outstanding named seeders once, after all migrations.
+The pool console maintenance adapter supports dedicated SQLite files only.
+PostgreSQL/MySQL/MariaDB maintenance APIs remain separate (not routed through
+this pool CLI). No new lifecycle command accepts `--central` or pending
+allocations; `migrate` retains its existing opt-in pending and separate central
+behavior. Every target and its complete options must pass operator policy
+before any mutation. Work requires drained tenants and stopped workers,
+uses the existing transaction/receipt reconciliation, and reports preview,
+success or failure per target. An acknowledged rollback can be retried;
+inspect unresolved receipts before repeating uncertain operations.
+
 ## Interactive tenant shell
 
 Run `tenancy:fleet shell --tenant <id>` in the trusted operator application. Enable access through `Operator::permit("shell", &[], Some(id))` and allowlist the commands and arguments the operator may use. The prompt accepts whitespace-separated words as literal arguments. Use tenant-bound application APIs in handlers and return operator-safe output. The shell provides no host command execution or code evaluation.

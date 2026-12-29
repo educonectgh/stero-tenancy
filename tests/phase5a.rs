@@ -377,6 +377,216 @@ central_test!(
     }
 );
 
+central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
+    use rust_tenancy_lab::{
+        database::maintenance::{Migration, Seeder},
+        durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator},
+        persistent_registry::{DatabaseOperation, DatabaseOutcome},
+    };
+    use sha2::{Digest, Sha256};
+    struct Admin(Arc<AtomicBool>);
+    impl Operator for Admin {
+        fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
+            id.is_some_and(|id| {
+                name == "migrate" || id.as_str() == "a" || self.0.load(Ordering::SeqCst)
+            })
+        }
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
+            panic!("built-in maintenance must not fall through")
+        }
+    }
+    static FAIL_B: AtomicBool = AtomicBool::new(true);
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let path = |id: &TenantId| {
+        let hash: String = Sha256::digest(id.canonical_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        f.dir.path().join("db").join(format!("{hash}.sqlite"))
+    };
+    let a_file = path(a.tenant_id());
+    let b_file = path(b.tenant_id());
+    let central_file = f.dir.path().join("central.sqlite");
+    let db = |file: &std::path::Path, read_only| -> Result<laravel::db::Connection> {
+        DatabaseManager::new(&Database::default(), ".").connect(ConnectionConfig::sqlite(
+            SqliteOptions::new().filename(file).read_only(read_only),
+        ))
+    };
+    let central = db(&central_file, false)?;
+    central
+        .query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT)")
+        .statement()
+        .await?;
+    central
+        .query("INSERT INTO records VALUES (1, 'central')")
+        .statement()
+        .await?;
+    central.close().await;
+    let read = async |file: &std::path::Path| -> Result<Option<String>> {
+        // Read through a fixture-only writable handle, then close it so
+        // SQLite can clean up the WAL/SHM sidecars. The pool deliberately
+        // rejects leftover sidecars before offline maintenance.
+        let conn = db(file, false)?;
+        let exists = conn
+            .query("SELECT count(*) FROM sqlite_schema WHERE name='records'")
+            .scalar::<i64>()
+            .await?
+            == Some(1);
+        let result = if exists {
+            conn.query("SELECT marker FROM records WHERE id=1")
+                .scalar::<String>()
+                .await?
+        } else {
+            None
+        };
+        conn.close().await;
+        Ok(result)
+    };
+    let policy = Arc::new(AtomicBool::new(false));
+    let service = FleetConsole::new(f.authority(), Arc::new(Admin(policy.clone()))).with_lifecycle(
+        f.pool.clone(),
+        vec![Migration {
+            name: "records",
+            up: |tx| {
+                Box::pin(async move {
+                    tx.query("CREATE TABLE records (id INTEGER PRIMARY KEY, marker TEXT)")
+                        .statement()
+                        .await?;
+                    tx.query("INSERT INTO records SELECT 1, name FROM school")
+                        .statement()
+                        .await?;
+                    Ok(())
+                })
+            },
+            down: |tx| {
+                Box::pin(async move {
+                    tx.query("DROP TABLE records").statement().await?;
+                    Ok(())
+                })
+            },
+        }],
+        vec![Seeder {
+            name: "marker",
+            run: |tx| {
+                Box::pin(async move {
+                    let marker = tx
+                        .query("SELECT marker FROM records WHERE id=1")
+                        .scalar::<String>()
+                        .await?;
+                    tx.query("UPDATE records SET marker=marker || '-seeded'")
+                        .statement()
+                        .await?;
+                    if marker.as_deref() == Some("b") && FAIL_B.swap(false, Ordering::SeqCst) {
+                        return Err(RegistryError::InvalidMetadata.into());
+                    }
+                    Ok(())
+                })
+            },
+        }],
+        vec![],
+    );
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |s| {
+            s.instance(service);
+        })
+        .with_commands(|cmd, _| {
+            cmd.add::<FleetCommand>();
+        })
+        .create();
+    app.command("tenancy:fleet migrate --all")
+        .await
+        .assert_successful();
+    assert_eq!(read(&a_file).await?.as_deref(), Some("a"));
+    assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
+    let before = (fs::read(&a_file)?, fs::read(&b_file)?);
+    let receipts_before = f.registry.database_events(a.tenant_id()).await?.len();
+    for invalid in [
+        "tenancy:fleet rollback --tenant a",
+        "tenancy:fleet fresh --tenant a",
+        "tenancy:fleet fresh --tenant a -- --preview --confirm",
+        "tenancy:fleet rollback --all -- --confirm",
+        "tenancy:fleet rollback --tenant b -- --confirm",
+        "tenancy:fleet fresh --tenant unknown -- --confirm",
+        "tenancy:fleet seed --central",
+        "tenancy:fleet seed --tenant a -- --include-pending",
+        "tenancy:fleet seed --tenant a --tenant a",
+    ] {
+        app.command(invalid).await.assert_failed();
+    }
+    app.command("tenancy:fleet rollback --tenant a -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("a rollback preview 1 changes");
+    app.command("tenancy:fleet fresh --tenant a -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("a fresh preview 2 changes");
+    app.command("tenancy:fleet seed --tenant a -- --preview")
+        .await
+        .assert_successful()
+        .assert_output_contains("a seed preview 1 changes");
+    assert_eq!(before, (fs::read(&a_file)?, fs::read(&b_file)?));
+    assert_eq!(
+        f.registry.database_events(a.tenant_id()).await?.len(),
+        receipts_before
+    );
+    app.command("tenancy:fleet rollback --tenant a -- --confirm")
+        .await
+        .assert_successful()
+        .assert_output_contains("a rollback applied 1 changes");
+    assert_eq!(read(&a_file).await?, None);
+    assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
+    app.command("tenancy:fleet fresh --tenant a -- --confirm")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet seed --tenant a")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet seed --tenant a")
+        .await
+        .assert_successful()
+        .assert_output_contains("a seed applied 0 changes");
+    assert_eq!(read(&a_file).await?.as_deref(), Some("a-seeded"));
+    app.command("tenancy:fleet fresh --tenant a -- --confirm")
+        .await
+        .assert_successful();
+    assert_eq!(read(&a_file).await?.as_deref(), Some("a"));
+    app.command("tenancy:fleet seed --tenant a")
+        .await
+        .assert_successful();
+    assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
+    assert_eq!(read(&central_file).await?.as_deref(), Some("central"));
+    let events = f.registry.database_events(a.tenant_id()).await?;
+    for operation in [
+        DatabaseOperation::Rollback,
+        DatabaseOperation::Fresh,
+        DatabaseOperation::Seed,
+    ] {
+        assert!(events.iter().any(
+            |event| event.operation == operation && event.outcome == DatabaseOutcome::Succeeded
+        ));
+    }
+    policy.store(true, Ordering::SeqCst);
+    app.command("tenancy:fleet seed --all")
+        .await
+        .assert_failed()
+        .assert_output_contains("a seed applied 0 changes")
+        .assert_output_contains("b seed failed");
+    assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
+    app.command("tenancy:fleet seed --tenant b")
+        .await
+        .assert_successful();
+    assert_eq!(read(&b_file).await?.as_deref(), Some("b-seeded"));
+    assert_eq!(read(&a_file).await?.as_deref(), Some("a-seeded"));
+    assert_eq!(read(&central_file).await?.as_deref(), Some("central"));
+});
+
 central_test!(ops_13_native_maintenance_links_refill, f, {
     use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
     struct Admin;

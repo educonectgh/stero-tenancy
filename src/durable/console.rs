@@ -23,14 +23,20 @@ use std::{
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 type ExpiryService =
     Box<dyn Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Task<u64> + Send + Sync>;
-use crate::database::maintenance::{Migration, Mode, Operation, Report};
+use crate::database::maintenance::{Migration, Mode, Operation, Report, Seeder};
 use crate::persistent_registry::fleet::{SqliteFiles, SqliteTemplate};
-type PoolMigration = Box<
+struct MaintenanceRequest {
+    operation: Operation,
+    mode: Mode,
+    command: String,
+    args: Vec<String>,
+    pending: bool,
+}
+type PoolMaintenance = Box<
     dyn Fn(
             Vec<TenantId>,
             bool,
-            bool,
-            bool,
+            MaintenanceRequest,
             Arc<dyn Operator>,
         ) -> Task<Vec<(TenantId, Result<Report>)>>
         + Send
@@ -66,7 +72,7 @@ pub struct FleetConsole {
     #[cfg(feature = "postgres")]
     rls: Option<(laravel::db::Connection, Vec<String>)>,
     purge: Option<ExpiryService>,
-    migrations: Option<PoolMigration>,
+    migrations: Option<PoolMaintenance>,
     central_steps: Option<Vec<Migration>>,
     refill: Option<Box<dyn Fn() -> Task<u32> + Send + Sync>>,
     link: Option<Box<dyn Fn(TenantId) -> Task<()> + Send + Sync>>,
@@ -114,18 +120,33 @@ impl FleetConsole {
     }
 
     pub fn with_migrations<T: SqliteTemplate>(
-        mut self,
+        self,
         pool: Arc<Pool<SqliteFiles<T>>>,
         tenant: Vec<Migration>,
         central: Vec<Migration>,
     ) -> Self {
+        self.with_lifecycle(pool, tenant, vec![], central)
+    }
+    /// Register the pool's trusted offline maintenance manifests.
+    pub fn with_lifecycle<T: SqliteTemplate>(
+        mut self,
+        pool: Arc<Pool<SqliteFiles<T>>>,
+        tenant: Vec<Migration>,
+        seeders: Vec<Seeder>,
+        central: Vec<Migration>,
+    ) -> Self {
         self.central_steps = Some(central);
         let steps = Arc::new(tenant);
-        self.migrations = Some(Box::new(move |ids, all, pending, preview, operator| {
+        let seeders = Arc::new(seeders);
+        self.migrations = Some(Box::new(move |ids, all, request, operator| {
             let steps = steps.clone();
+            let seeders = seeders.clone();
             let pool = pool.clone();
             Box::pin(async move {
-                let mut targets = pool.migration_targets(pending).await?;
+                if request.operation == Operation::Seed && seeders.is_empty() {
+                    return Err(ScopeError::Conflict.into());
+                }
+                let mut targets = pool.migration_targets(request.pending).await?;
                 if !all {
                     let wanted: HashSet<_> = ids.iter().collect();
                     targets.retain(|id| wanted.contains(id));
@@ -133,23 +154,27 @@ impl FleetConsole {
                         return Err(ScopeError::Conflict.into());
                     }
                 }
-                let mut options = Vec::new();
-                if pending {
-                    options.push("--include-pending".into())
-                }
-                if preview {
-                    options.push("--preview".into())
-                }
+                // Authorize the exact submitted options for the complete
+                // selection before touching any allocation.
                 if targets.is_empty()
                     || targets
                         .iter()
-                        .any(|id| !operator.permit("migrate", &options, Some(id)))
+                        .any(|id| !operator.permit(&request.command, &request.args, Some(id)))
                 {
                     return Err(ScopeError::Conflict.into());
                 }
                 let mut results = Vec::new();
                 for id in targets {
-                    let report = pool.migrate_allocation(&id, pending, preview, &steps).await;
+                    let report = pool
+                        .maintain_allocation(
+                            &id,
+                            request.pending,
+                            &steps,
+                            &seeders,
+                            request.operation,
+                            request.mode,
+                        )
+                        .await;
                     results.push((id, report));
                 }
                 Ok(results)
@@ -370,16 +395,35 @@ impl FleetCommand {
                 return Ok(0);
             }
         }
-        if self.command == "migrate" {
+        if matches!(
+            self.command.as_str(),
+            "migrate" | "rollback" | "fresh" | "seed"
+        ) {
+            let operation = match self.command.as_str() {
+                "migrate" => Operation::Migrate,
+                "rollback" => Operation::RollbackLast,
+                "fresh" => Operation::Fresh,
+                "seed" => Operation::Seed,
+                _ => unreachable!(),
+            };
             let pending = self.args.iter().any(|a| a == "--include-pending");
             let preview = self.args.iter().any(|a| a == "--preview");
+            let confirm = self.args.iter().any(|a| a == "--confirm");
+            let destructive = matches!(operation, Operation::RollbackLast | Operation::Fresh);
             if self.status.is_some()
-                || self.args.len() != usize::from(preview) + usize::from(pending)
+                || self.args.len()
+                    != usize::from(preview) + usize::from(pending) + usize::from(confirm)
+                || (pending && operation != Operation::Migrate)
+                || (confirm && !destructive)
+                || (destructive && preview == confirm)
             {
                 return Ok(2);
             }
             if self.central {
-                if pending || !op.permit("migrate", &self.args, None) {
+                if operation != Operation::Migrate
+                    || pending
+                    || !op.permit("migrate", &self.args, None)
+                {
                     return Ok(1);
                 }
                 let steps = service.central_steps.as_ref().ok_or(ScopeError::Conflict)?;
@@ -392,15 +436,47 @@ impl FleetCommand {
                 console.line(format!("central {} changes", report.changes.len()));
                 return Ok(0);
             }
-            let migrate = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
+            let maintenance = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
+            let request = MaintenanceRequest {
+                operation,
+                mode: if preview {
+                    Mode::Preview
+                } else if confirm {
+                    Mode::ConfirmDestructive
+                } else {
+                    Mode::Apply
+                },
+                command: self.command.clone(),
+                args: self.args.clone(),
+                pending,
+            };
             let mut failed = false;
-            for (id, report) in migrate(ids, self.all, pending, preview, op.clone()).await? {
+            for (id, report) in maintenance(ids, self.all, request, op.clone()).await? {
                 match report {
                     Ok(report) => {
-                        console.line(format!("{} {} changes", label(&id), report.changes.len()))
+                        if operation == Operation::Migrate {
+                            console.line(format!(
+                                "{} {} changes",
+                                label(&id),
+                                report.changes.len()
+                            ));
+                        } else {
+                            console.line(format!(
+                                "{} {} {} {} changes",
+                                label(&id),
+                                self.command,
+                                if report.applied { "applied" } else { "preview" },
+                                report.changes.len()
+                            ));
+                        }
                     }
                     Err(_) => {
-                        console.line(format!("{} migration failed", label(&id)));
+                        let name = if operation == Operation::Migrate {
+                            "migration"
+                        } else {
+                            self.command.as_str()
+                        };
+                        console.line(format!("{} {name} failed", label(&id)));
                         failed = true;
                     }
                 }
