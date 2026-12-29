@@ -149,7 +149,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     }};
     config.set(CentralTenancy {{
         connection,
-        install_uids: if mode == "denied" {{ vec![] }} else {{ vec![{uid}] }},
+        install_uids: if mode == "denied" {{ vec![{uid} ^ 1] }} else {{ vec![{uid}] }},
     }});
 "#
             ),
@@ -160,7 +160,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
 
     let run = |mode: &str, command: &str| {
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.args(["run", "--locked", "--", command])
+        cargo
+            .args(["run", "--locked", "--", command])
             .current_dir(root)
             .env(
                 "CARGO_TARGET_DIR",
@@ -172,8 +173,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         if mode != "missing" {
             cargo.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
         }
-        cargo.output()
-            .unwrap()
+        cargo.output().unwrap()
     };
     let exists = |database: &str| {
         sql(
@@ -195,7 +195,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(message.contains(error), "{message}");
+        assert!(message.contains(error), "{mode}: {message}");
         assert!(!message.contains("fixture-admin"));
     }
     assert_eq!(exists("scaffold56_central").trim(), "0");

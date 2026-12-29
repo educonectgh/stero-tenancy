@@ -2,12 +2,12 @@
 //! Its internal driver URL parser is private: accept a reviewed subset and
 //! reject unknown/duplicate parameters instead of guessing routing semantics.
 use super::{DatabaseAdapter, central::InstallError};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+use laravel::config::database::SslMode;
 use laravel::{
     Result,
     config::database::{ConnectionConfig, Source, SqliteOptions},
 };
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-use laravel::config::database::SslMode;
 use std::{collections::HashSet, path::Path};
 
 fn invalid() -> laravel::Error {
@@ -39,9 +39,14 @@ pub(super) fn adapter(connection: &ConnectionConfig) -> Result<DatabaseAdapter> 
 
 /// Resolve without opening a pool or granting authority. None requires an
 /// absolute SQLite filename (e.g. a named central connection definition).
-pub(super) fn normalize(connection: &ConnectionConfig, base: Option<&Path>) -> Result<ConnectionConfig> {
-    if connection.read.is_some() || connection.write.is_some()
-        || connection.password_provider.is_some() || !connection.init_sql.is_empty()
+pub(super) fn normalize(
+    connection: &ConnectionConfig,
+    base: Option<&Path>,
+) -> Result<ConnectionConfig> {
+    if connection.read.is_some()
+        || connection.write.is_some()
+        || connection.password_provider.is_some()
+        || !connection.init_sql.is_empty()
     {
         return Err(invalid());
     }
@@ -51,9 +56,13 @@ pub(super) fn normalize(connection: &ConnectionConfig, base: Option<&Path>) -> R
             sqlite(rest)?
         } else {
             #[cfg(any(feature = "postgres", feature = "mysql"))]
-            { network(raw)? }
+            {
+                network(raw)?
+            }
             #[cfg(not(any(feature = "postgres", feature = "mysql")))]
-            { return Err(invalid()); }
+            {
+                return Err(invalid());
+            }
         };
     }
     if let Source::Sqlite(options) = &mut result.source {
@@ -86,12 +95,22 @@ fn sqlite(rest: &str) -> Result<Source> {
             return Err(invalid());
         }
         match (key.as_ref(), value.as_ref()) {
-            ("mode", "rw" | "rwc") | ("cache", "private")
+            ("mode", "rw" | "rwc")
+            | ("cache", "private")
             | ("foreign_keys", "1" | "true" | "on" | "yes") => {}
-            ("journal_mode", value) => options.journal_mode = Some(value.parse().map_err(|_| invalid())?),
-            ("synchronous", value) => options.synchronous = Some(value.parse().map_err(|_| invalid())?),
-            ("busy_timeout", value) => options.busy_timeout = std::time::Duration::from_millis(value.parse().map_err(|_| invalid())?).into(),
-            ("statement_cache_capacity", value) => options.statement_cache_capacity = value.parse().map_err(|_| invalid())?,
+            ("journal_mode", value) => {
+                options.journal_mode = Some(value.parse().map_err(|_| invalid())?)
+            }
+            ("synchronous", value) => {
+                options.synchronous = Some(value.parse().map_err(|_| invalid())?)
+            }
+            ("busy_timeout", value) => {
+                options.busy_timeout =
+                    std::time::Duration::from_millis(value.parse().map_err(|_| invalid())?).into()
+            }
+            ("statement_cache_capacity", value) => {
+                options.statement_cache_capacity = value.parse().map_err(|_| invalid())?
+            }
             _ => return Err(invalid()),
         }
     }
@@ -104,7 +123,13 @@ fn network(raw: &str) -> Result<Source> {
     if parsed.fragment().is_some() {
         return Err(invalid());
     }
-    let host = decode(parsed.host_str().ok_or_else(invalid)?.trim_start_matches('[').trim_end_matches(']'))?;
+    let host = decode(
+        parsed
+            .host_str()
+            .ok_or_else(invalid)?
+            .trim_start_matches('[')
+            .trim_end_matches(']'),
+    )?;
     let user = decode(parsed.username())?;
     let password = parsed.password().map(decode).transpose()?;
     let database = decode(parsed.path().trim_start_matches('/'))?;
@@ -132,42 +157,80 @@ fn network(raw: &str) -> Result<Source> {
             return Err(invalid());
         }
     }
-    let system = postgres && params.get("sslrootcert").is_some_and(|value| value == "system");
-    let tls = params.remove("sslmode").map(|value| value.parse::<SslMode>().map_err(|_| invalid())).transpose()?
-        .unwrap_or(if system { SslMode::VerifyFull } else { SslMode::Prefer });
+    let system = postgres
+        && params
+            .get("sslrootcert")
+            .is_some_and(|value| value == "system");
+    let tls = params
+        .remove("sslmode")
+        .map(|value| value.parse::<SslMode>().map_err(|_| invalid()))
+        .transpose()?
+        .unwrap_or(if system {
+            SslMode::VerifyFull
+        } else {
+            SslMode::Prefer
+        });
     if system && tls != SslMode::VerifyFull {
         return Err(invalid());
     }
-    let root = params.remove("sslrootcert").filter(|_| !system).map(std::path::PathBuf::from);
+    let root = params
+        .remove("sslrootcert")
+        .filter(|_| !system)
+        .map(std::path::PathBuf::from);
     let cert = params.remove("sslcert").map(std::path::PathBuf::from);
     let key = params.remove("sslkey").map(std::path::PathBuf::from);
-    let capacity = params.remove("statement_cache_capacity").map(|v| v.parse::<usize>().map_err(|_| invalid())).transpose()?;
+    let capacity = params
+        .remove("statement_cache_capacity")
+        .map(|v| v.parse::<usize>().map_err(|_| invalid()))
+        .transpose()?;
     match scheme {
         #[cfg(feature = "postgres")]
         "postgres" | "postgresql" => {
             let mut options = laravel::config::database::PostgresOptions::new()
-                .host(host).port(parsed.port().unwrap_or(5432)).username(user).database(database).ssl_mode(tls);
+                .host(host)
+                .port(parsed.port().unwrap_or(5432))
+                .username(user)
+                .database(database)
+                .ssl_mode(tls);
             options.password = password;
             options.ssl_root_cert = root;
             options.ssl_client_cert = cert;
             options.ssl_client_key = key;
             options.application_name = params.remove("application_name");
-            if let Some(capacity) = capacity { options.statement_cache_capacity = capacity; }
-            if !params.is_empty() { return Err(invalid()); }
+            if let Some(capacity) = capacity {
+                options.statement_cache_capacity = capacity;
+            }
+            if !params.is_empty() {
+                return Err(invalid());
+            }
             Ok(Source::Postgres(options))
         }
         #[cfg(feature = "mysql")]
         "mysql" | "mariadb" => {
             let mut options = laravel::config::database::MySqlOptions::new()
-                .host(host).port(parsed.port().unwrap_or(3306)).username(user).database(database).ssl_mode(tls);
+                .host(host)
+                .port(parsed.port().unwrap_or(3306))
+                .username(user)
+                .database(database)
+                .ssl_mode(tls);
             options.password = password;
             options.ssl_root_cert = root;
             options.ssl_client_cert = cert;
             options.ssl_client_key = key;
-            if let Some(charset) = params.remove("charset") { options.charset = charset; }
-            if let Some(capacity) = capacity { options.statement_cache_capacity = capacity; }
-            if !params.is_empty() { return Err(invalid()); }
-            Ok(if scheme == "mysql" { Source::MySql(options) } else { Source::MariaDb(options) })
+            if let Some(charset) = params.remove("charset") {
+                options.charset = charset;
+            }
+            if let Some(capacity) = capacity {
+                options.statement_cache_capacity = capacity;
+            }
+            if !params.is_empty() {
+                return Err(invalid());
+            }
+            Ok(if scheme == "mysql" {
+                Source::MySql(options)
+            } else {
+                Source::MariaDb(options)
+            })
         }
         _ => Err(invalid()),
     }
@@ -175,14 +238,18 @@ fn network(raw: &str) -> Result<Source> {
 
 pub(super) fn same_target(left: &Source, right: &Source) -> bool {
     match (left, right) {
-        (Source::Sqlite(a), Source::Sqlite(b)) =>
-            a.filename == b.filename || same_file::is_same_file(&a.filename, &b.filename).unwrap_or(false),
+        (Source::Sqlite(a), Source::Sqlite(b)) => {
+            a.filename == b.filename
+                || same_file::is_same_file(&a.filename, &b.filename).unwrap_or(false)
+        }
         #[cfg(feature = "postgres")]
-        (Source::Postgres(a), Source::Postgres(b)) =>
-            a.host == b.host && a.port == b.port && a.database == b.database && a.socket == b.socket,
+        (Source::Postgres(a), Source::Postgres(b)) => {
+            a.host == b.host && a.port == b.port && a.database == b.database && a.socket == b.socket
+        }
         #[cfg(feature = "mysql")]
-        (Source::MySql(a), Source::MySql(b)) | (Source::MariaDb(a), Source::MariaDb(b)) =>
-            a.host == b.host && a.port == b.port && a.database == b.database && a.socket == b.socket,
+        (Source::MySql(a), Source::MySql(b)) | (Source::MariaDb(a), Source::MariaDb(b)) => {
+            a.host == b.host && a.port == b.port && a.database == b.database && a.socket == b.socket
+        }
         _ => false,
     }
 }
@@ -195,11 +262,19 @@ mod tests {
     fn default_sqlite_url_preserves_target_without_authorizing_creation() {
         let base = Path::new("/synthetic/application");
         let connection = normalize(
-            &ConnectionConfig::new("sqlite://storage/central%20registry.sqlite?mode=rwc&cache=private"),
+            &ConnectionConfig::new(
+                "sqlite://storage/central%20registry.sqlite?mode=rwc&cache=private",
+            ),
             Some(base),
-        ).unwrap();
-        let Source::Sqlite(options) = connection.source else { panic!("incorrect driver") };
-        assert_eq!(options.filename, base.join("storage/central registry.sqlite"));
+        )
+        .unwrap();
+        let Source::Sqlite(options) = connection.source else {
+            panic!("incorrect driver")
+        };
+        assert_eq!(
+            options.filename,
+            base.join("storage/central registry.sqlite")
+        );
         assert!(!options.create_if_missing);
         for url in [
             "sqlite::memory:",
@@ -217,7 +292,9 @@ mod tests {
     fn postgres_url_reuses_encoded_credentials_and_verified_tls() {
         let url = "postgres://app:fixture%40password@db.example.test:5433/central?sslrootcert=system&statement_cache_capacity=0";
         let connection = normalize(&ConnectionConfig::new(url), None).unwrap();
-        let Source::Postgres(options) = connection.source else { panic!("incorrect driver") };
+        let Source::Postgres(options) = connection.source else {
+            panic!("incorrect driver")
+        };
         assert_eq!(options.username, "app");
         assert_eq!(options.password.as_deref(), Some("fixture@password"));
         assert_eq!(options.database.as_deref(), Some("central"));
@@ -225,8 +302,13 @@ mod tests {
         assert_eq!(options.ssl_mode, SslMode::VerifyFull);
         assert_eq!(options.statement_cache_capacity, 0);
         assert!(options.ssl_root_cert.is_none());
-        for query in ["dbname=tenant", "host=other", "options=-csearch_path=tenant",
-                      "sslmode=disable&ssl-mode=verify-full", "sslrootcert=system&sslmode=require"] {
+        for query in [
+            "dbname=tenant",
+            "host=other",
+            "options=-csearch_path=tenant",
+            "sslmode=disable&ssl-mode=verify-full",
+            "sslrootcert=system&sslmode=require",
+        ] {
             let url = format!("postgres://app:fixture-secret@db.example.test/central?{query}");
             let error = normalize(&ConnectionConfig::new(url), None).unwrap_err();
             assert!(!error.to_string().contains("fixture-secret"));
@@ -236,14 +318,24 @@ mod tests {
     #[cfg(feature = "mysql")]
     #[test]
     fn mysql_family_retains_dialect_and_tls_options() {
-        for (scheme, expected) in [("mysql", DatabaseAdapter::MySql), ("mariadb", DatabaseAdapter::MariaDb)] {
-            let url = format!("{scheme}://app:fixture%40password@db.example.test/central?ssl-mode=verify-full&ssl-ca=%2Ffixture%2Fca.pem");
+        for (scheme, expected) in [
+            ("mysql", DatabaseAdapter::MySql),
+            ("mariadb", DatabaseAdapter::MariaDb),
+        ] {
+            let url = format!(
+                "{scheme}://app:fixture%40password@db.example.test/central?ssl-mode=verify-full&ssl-ca=%2Ffixture%2Fca.pem"
+            );
             let connection = normalize(&ConnectionConfig::new(url), None).unwrap();
             assert_eq!(adapter(&connection).unwrap(), expected);
-            let (Source::MySql(options) | Source::MariaDb(options)) = connection.source else { panic!("incorrect driver") };
+            let (Source::MySql(options) | Source::MariaDb(options)) = connection.source else {
+                panic!("incorrect driver")
+            };
             assert_eq!(options.password.as_deref(), Some("fixture@password"));
             assert_eq!(options.ssl_mode, SslMode::VerifyFull);
-            assert_eq!(options.ssl_root_cert.as_deref(), Some(Path::new("/fixture/ca.pem")));
+            assert_eq!(
+                options.ssl_root_cert.as_deref(),
+                Some(Path::new("/fixture/ca.pem"))
+            );
         }
     }
 }

@@ -10,7 +10,12 @@ use laravel::{
     container::Registrar,
     db::{DatabaseManager, Driver, Transaction},
 };
-use std::{fmt, fs::File, path::{Path, PathBuf}, time::Duration};
+use std::{
+    fmt,
+    fs::File,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const TABLE: &str = "tenancy_fields";
 
@@ -48,7 +53,13 @@ impl CentralTenancy {
         }
         let selected = match (&self.connection, named) {
             (Some(override_config), Some(name)) => {
-                let named = central_source::normalize(database.connections.get(name).ok_or(InstallError::Missing)?, None)?;
+                let named = central_source::normalize(
+                    database
+                        .connections
+                        .get(name)
+                        .ok_or(InstallError::Missing)?,
+                    None,
+                )?;
                 let connection = central_source::normalize(override_config, None)?;
                 if !central_source::same_target(&named.source, &connection.source) {
                     return Err(InstallError::Invalid.into());
@@ -56,11 +67,26 @@ impl CentralTenancy {
                 connection
             }
             (Some(connection), None) => central_source::normalize(connection, None)?,
-            (None, Some(name)) => central_source::normalize(database.connections.get(name).ok_or(InstallError::Missing)?, None)?,
-            (None, None) => central_source::normalize(database.connections.get(&database.default).ok_or(InstallError::Missing)?, Some(base_path))?,
+            (None, Some(name)) => central_source::normalize(
+                database
+                    .connections
+                    .get(name)
+                    .ok_or(InstallError::Missing)?,
+                None,
+            )?,
+            (None, None) => central_source::normalize(
+                database
+                    .connections
+                    .get(&database.default)
+                    .ok_or(InstallError::Missing)?,
+                Some(base_path),
+            )?,
         };
         let actual = central_source::adapter(&selected)?;
-        if settings.central_adapter.is_some_and(|adapter| actual != adapter) {
+        if settings
+            .central_adapter
+            .is_some_and(|adapter| actual != adapter)
+        {
             return Err(InstallError::Invalid.into());
         }
         Ok(selected)
@@ -90,6 +116,7 @@ pub(super) enum InstallError {
     Change,
     FilesystemPrivilege,
     CreatePrivilege,
+    #[cfg(feature = "postgres")]
     SchemaUsage,
     TableOwnership,
     AlterPrivilege,
@@ -110,6 +137,7 @@ impl fmt::Display for InstallError {
             Self::Change => "tenancy:install schema change failed or is unconfirmed; inspect before retrying",
             Self::FilesystemPrivilege => "tenancy:install requires read/write access to the existing SQLite central file and write/search access to its directory",
             Self::CreatePrivilege => "tenancy:install central schema creation requires CREATE privileges on the configured central database/schema",
+            #[cfg(feature = "postgres")]
             Self::SchemaUsage => "tenancy:install requires USAGE on the configured PostgreSQL public schema",
             Self::TableOwnership => "tenancy:install requires the configured PostgreSQL login to own the existing tenancy_fields table",
             Self::AlterPrivilege => "tenancy:install central schema upgrade requires ALTER privileges/ownership (MySQL/MariaDB: direct ALTER, CREATE and INSERT grants)",
@@ -129,7 +157,9 @@ pub(super) fn bind(app: &mut Registrar) {
         Ok(ConfiguredInstaller {
             config: config.get::<CentralTenancy>().cloned().unwrap_or_default(),
             database,
-            settings: unified.map(|tenancy| tenancy.database.clone()).unwrap_or_default(),
+            settings: unified
+                .map(|tenancy| tenancy.database.clone())
+                .unwrap_or_default(),
             base_path: config.app.base_path.clone(),
             tenant_files: config
                 .get::<Tenancy>()
@@ -195,7 +225,9 @@ impl ConfiguredInstaller {
         if uid != rustix::process::geteuid() || !self.config.install_uids.contains(&uid.as_raw()) {
             return Err(InstallError::Denied.into());
         }
-        let requested = self.config.resolve_connection(&self.database, &self.settings, &self.base_path)?;
+        let requested =
+            self.config
+                .resolve_connection(&self.database, &self.settings, &self.base_path)?;
         let authority = Authority::new();
         run_central(authority.grant_central()?, async {
             let verifier = authority.verifier();
@@ -227,135 +259,154 @@ impl ConfiguredInstaller {
         }) {
             return Err(InstallError::Invalid.into());
         }
-        let (mut connection, lock) = match &requested.source {
-            Source::Sqlite(options) => {
-                if options.in_memory
-                    || options.read_only
-                    || options.create_if_missing
-                    || options.shared_cache
-                    || options.vfs.is_some()
-                    || !options.filename.is_absolute()
-                {
-                    return Err(InstallError::Invalid.into());
-                }
-                let file = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&options.filename)
-                    .map_err(|error| if matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
-                        InstallError::FilesystemPrivilege
-                    } else { InstallError::Invalid })?;
-                if !file
-                    .metadata()
-                    .map_err(|_| InstallError::Invalid)?
-                    .is_file()
-                {
-                    return Err(InstallError::Invalid.into());
-                }
-                let identity = same_file::Handle::from_file(
-                    file.try_clone().map_err(|_| InstallError::Invalid)?,
-                )
-                .map_err(|_| InstallError::Invalid)?;
-                if self.tenant_files.iter().chain(self.tenant_servers.iter().filter_map(|tenant| {
-                    match &tenant.source {
-                        Source::Sqlite(options) => Some(&options.filename),
-                        _ => None,
+        let (mut connection, lock) =
+            match &requested.source {
+                Source::Sqlite(options) => {
+                    if options.in_memory
+                        || options.read_only
+                        || options.create_if_missing
+                        || options.shared_cache
+                        || options.vfs.is_some()
+                        || !options.filename.is_absolute()
+                    {
+                        return Err(InstallError::Invalid.into());
                     }
-                })).any(|path| {
-                    path == &options.filename
-                        || same_file::Handle::from_path(path).is_ok_and(|other| other == identity)
-                }) {
-                    return Err(InstallError::Invalid.into());
-                }
-                if exclusive {
-                    let directory = options.filename.parent().ok_or(InstallError::Invalid)?;
-                    rustix::fs::accessat(rustix::fs::CWD, directory,
-                        rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
-                        rustix::fs::AtFlags::EACCESS).map_err(|_| InstallError::FilesystemPrivilege)?;
-                    file.try_lock().map_err(|_| InstallError::Busy)?;
-                }
-                if !same_file::Handle::from_path(&options.filename)
-                    .is_ok_and(|current| current == identity)
-                {
-                    return Err(InstallError::Invalid.into());
-                }
-                (ConnectionConfig::sqlite(options.clone()), Some(file))
-            }
-            #[cfg(feature = "postgres")]
-            Source::Postgres(options) => {
-                let db = options.database.as_deref();
-                if !valid_server(
-                    &options.host,
-                    options.port,
-                    options.ssl_mode,
-                    db,
-                    &options.username,
-                ) || !valid_credentials(
-                    options.password.as_deref(),
-                    options.ssl_client_cert.is_some(),
-                    options.ssl_client_key.is_some(),
-                ) || options.socket.is_some()
-                    || options.options.is_some()
-                    || matches!(db, Some("template0" | "template1"))
-                    || self
-                        .tenant_servers
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&options.filename)
+                        .map_err(|error| {
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::PermissionDenied
+                                    | std::io::ErrorKind::ReadOnlyFilesystem
+                            ) {
+                                InstallError::FilesystemPrivilege
+                            } else {
+                                InstallError::Invalid
+                            }
+                        })?;
+                    if !file
+                        .metadata()
+                        .map_err(|_| InstallError::Invalid)?
+                        .is_file()
+                    {
+                        return Err(InstallError::Invalid.into());
+                    }
+                    let identity = same_file::Handle::from_file(
+                        file.try_clone().map_err(|_| InstallError::Invalid)?,
+                    )
+                    .map_err(|_| InstallError::Invalid)?;
+                    if self
+                        .tenant_files
                         .iter()
-                        .any(|tenant| match &tenant.source {
-                            Source::Postgres(other) => other.database.as_deref() == db,
-                            Source::Url(_) => true,
-                            _ => false,
+                        .chain(self.tenant_servers.iter().filter_map(
+                            |tenant| match &tenant.source {
+                                Source::Sqlite(options) => Some(&options.filename),
+                                _ => None,
+                            },
+                        ))
+                        .any(|path| {
+                            path == &options.filename
+                                || same_file::Handle::from_path(path)
+                                    .is_ok_and(|other| other == identity)
                         })
-                {
-                    return Err(InstallError::Invalid.into());
-                }
-                (ConnectionConfig::postgres(options.clone()), None)
-            }
-            #[cfg(feature = "mysql")]
-            Source::MySql(options) | Source::MariaDb(options) => {
-                let db = options.database.as_deref();
-                if !valid_server(
-                    &options.host,
-                    options.port,
-                    options.ssl_mode,
-                    db,
-                    &options.username,
-                ) || !valid_credentials(
-                    options.password.as_deref(),
-                    options.ssl_client_cert.is_some(),
-                    options.ssl_client_key.is_some(),
-                ) || options.socket.is_some()
-                    || options.enable_cleartext_plugin
-                    || options.charset != "utf8mb4"
-                    || db.is_some_and(|name| {
-                        matches!(
-                            name.to_ascii_lowercase().as_str(),
-                            "mysql" | "information_schema" | "performance_schema" | "sys"
+                    {
+                        return Err(InstallError::Invalid.into());
+                    }
+                    if exclusive {
+                        let directory = options.filename.parent().ok_or(InstallError::Invalid)?;
+                        rustix::fs::accessat(
+                            rustix::fs::CWD,
+                            directory,
+                            rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                            rustix::fs::AtFlags::EACCESS,
                         )
-                    })
-                    || self
-                        .tenant_servers
-                        .iter()
-                        .any(|tenant| match &tenant.source {
-                            Source::MySql(other) | Source::MariaDb(other) => other
-                                .database
-                                .as_deref()
-                                .zip(db)
-                                .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right)),
-                            Source::Url(_) => true,
-                            _ => false,
-                        })
-                {
-                    return Err(InstallError::Invalid.into());
+                        .map_err(|_| InstallError::FilesystemPrivilege)?;
+                        file.try_lock().map_err(|_| InstallError::Busy)?;
+                    }
+                    if !same_file::Handle::from_path(&options.filename)
+                        .is_ok_and(|current| current == identity)
+                    {
+                        return Err(InstallError::Invalid.into());
+                    }
+                    (ConnectionConfig::sqlite(options.clone()), Some(file))
                 }
-                let config = if matches!(&requested.source, Source::MariaDb(_)) {
-                    ConnectionConfig::mariadb(options.clone())
-                } else {
-                    ConnectionConfig::mysql(options.clone())
-                };
-                (config, None)
-            }
-            _ => return Err(InstallError::Invalid.into()),
-        };
+                #[cfg(feature = "postgres")]
+                Source::Postgres(options) => {
+                    let db = options.database.as_deref();
+                    if !valid_server(
+                        &options.host,
+                        options.port,
+                        options.ssl_mode,
+                        db,
+                        &options.username,
+                    ) || !valid_credentials(
+                        options.password.as_deref(),
+                        options.ssl_client_cert.is_some(),
+                        options.ssl_client_key.is_some(),
+                    ) || options.socket.is_some()
+                        || options.options.is_some()
+                        || matches!(db, Some("template0" | "template1"))
+                        || self
+                            .tenant_servers
+                            .iter()
+                            .any(|tenant| match &tenant.source {
+                                Source::Postgres(other) => other.database.as_deref() == db,
+                                Source::Url(_) => true,
+                                _ => false,
+                            })
+                    {
+                        return Err(InstallError::Invalid.into());
+                    }
+                    (ConnectionConfig::postgres(options.clone()), None)
+                }
+                #[cfg(feature = "mysql")]
+                Source::MySql(options) | Source::MariaDb(options) => {
+                    let db = options.database.as_deref();
+                    if !valid_server(
+                        &options.host,
+                        options.port,
+                        options.ssl_mode,
+                        db,
+                        &options.username,
+                    ) || !valid_credentials(
+                        options.password.as_deref(),
+                        options.ssl_client_cert.is_some(),
+                        options.ssl_client_key.is_some(),
+                    ) || options.socket.is_some()
+                        || options.enable_cleartext_plugin
+                        || options.charset != "utf8mb4"
+                        || db.is_some_and(|name| {
+                            matches!(
+                                name.to_ascii_lowercase().as_str(),
+                                "mysql" | "information_schema" | "performance_schema" | "sys"
+                            )
+                        })
+                        || self
+                            .tenant_servers
+                            .iter()
+                            .any(|tenant| match &tenant.source {
+                                Source::MySql(other) | Source::MariaDb(other) => {
+                                    other.database.as_deref().zip(db).is_some_and(
+                                        |(left, right)| left.eq_ignore_ascii_case(right),
+                                    )
+                                }
+                                Source::Url(_) => true,
+                                _ => false,
+                            })
+                    {
+                        return Err(InstallError::Invalid.into());
+                    }
+                    let config = if matches!(&requested.source, Source::MariaDb(_)) {
+                        ConnectionConfig::mariadb(options.clone())
+                    } else {
+                        ConnectionConfig::mysql(options.clone())
+                    };
+                    (config, None)
+                }
+                _ => return Err(InstallError::Invalid.into()),
+            };
         connection.max_connections = 1;
         connection.acquire_timeout = Duration::from_secs(5).into();
         Ok((connection, lock))
@@ -522,8 +573,12 @@ pub(crate) async fn verify_target(
             {
                 return Err(InstallError::Invalid.into());
             }
-            if tx.query("SELECT pg_catalog.has_schema_privilege(current_user, 'public', 'USAGE')")
-                .scalar::<bool>().await? != Some(true) {
+            if tx
+                .query("SELECT pg_catalog.has_schema_privilege(current_user, 'public', 'USAGE')")
+                .scalar::<bool>()
+                .await?
+                != Some(true)
+            {
                 return Err(InstallError::SchemaUsage.into());
             }
             tx.query("SET LOCAL search_path TO public")
@@ -573,12 +628,6 @@ async fn inspect(tx: &mut Transaction<'_>) -> Result<Layout> {
         }
         return Ok(Layout::Absent);
     }
-    if driver == Driver::Postgres
-        && tx.query("SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='tenancy_fields' AND c.relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)")
-            .scalar::<i64>().await? != Some(1)
-    {
-        return Err(InstallError::TableOwnership.into());
-    }
     let columns = tx.schema().columns(TABLE).await?;
     let indexes = tx.schema().indexes(TABLE).await?;
     let (binary, text) = match driver {
@@ -621,7 +670,7 @@ async fn inspect(tx: &mut Transaction<'_>) -> Result<Layout> {
                     .scalar::<i64>().await? == Some(0)
         }
         Driver::Postgres => tx.query(
-            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='tenancy_fields' AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity AND c.relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)",
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='tenancy_fields' AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity",
         ).scalar::<i64>().await? == Some(1)
             && tx.query("SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid='public.tenancy_fields'::regclass AND NOT tgisinternal")
                 .scalar::<i64>().await? == Some(0)
@@ -659,20 +708,12 @@ async fn inspect(tx: &mut Transaction<'_>) -> Result<Layout> {
 // Trigger metadata is filtered by privilege. Require a direct grant that
 // covers the whole database, including installations where the table is absent.
 pub(crate) async fn require_trigger_visibility(tx: &mut Transaction<'_>) -> Result<()> {
-    let count = tx
-        .query(
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM (
-            SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE='TRIGGER'
-            UNION ALL
-            SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES
-            WHERE PRIVILEGE_TYPE='TRIGGER' AND TABLE_SCHEMA=DATABASE()
-        ) AS grants_for_triggers
-        WHERE GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', 1)), '@',
-                             QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)))",
-        )
-        .scalar::<i64>()
-        .await?;
-    if count.unwrap_or_default() == 0 {
+    let database = tx
+        .query("SELECT DATABASE()")
+        .scalar::<String>()
+        .await?
+        .ok_or(InstallError::Invalid)?;
+    if !mysql_direct_privilege(tx, &database, None, "TRIGGER").await? {
         return Err(InstallError::TriggerVisibility.into());
     }
     Ok(())
@@ -684,6 +725,12 @@ async fn upgrade(tx: &mut Transaction<'_>, verifier: &AuthorityVerifier) -> Resu
     // Check the entire pending upgrade before its first DDL statement:
     // MySQL/MariaDB can implicitly commit the CREATE even if ALTER fails.
     match tx.driver() {
+        Driver::Postgres if layout == Layout::AttributesV1 => {
+            if tx.query("SELECT pg_catalog.pg_has_role(current_user, relowner, 'USAGE') FROM pg_catalog.pg_class WHERE oid='public.tenancy_fields'::regclass")
+                .scalar::<bool>().await? != Some(true) {
+                return Err(InstallError::TableOwnership.into());
+            }
+        }
         Driver::Postgres if layout == Layout::Absent => {
             if tx.query("SELECT pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE')")
                 .scalar::<bool>().await? != Some(true) {
@@ -732,9 +779,17 @@ pub(crate) async fn mysql_direct_privilege(
     table: Option<&str>,
     privilege: &str,
 ) -> Result<bool> {
+    // MySQL's USER_PRIVILEGES omits schema restrictions. With partial
+    // revokes enabled, only accept explicit schema or table grants.
+    let global = tx.driver() != Driver::MySql
+        || tx
+            .query("SELECT CAST(@@GLOBAL.partial_revokes AS SIGNED)")
+            .scalar::<i64>()
+            .await?
+            == Some(0);
     let count = tx.query(
         "SELECT CAST(COUNT(*) AS SIGNED) FROM (
-            SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE=?
+            SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE=? AND ?
             UNION ALL
             SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES WHERE PRIVILEGE_TYPE=? AND TABLE_SCHEMA=?
             UNION ALL
@@ -742,7 +797,7 @@ pub(crate) async fn mysql_direct_privilege(
         ) AS direct_grants WHERE GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', 1)), '@',
                                                 QUOTE(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)))"
     )
-        .bind(privilege).bind(privilege).bind(database)
+        .bind(privilege).bind(global).bind(privilege).bind(database)
         .bind(privilege).bind(database).bind(table.unwrap_or(""))
         .scalar::<i64>().await?;
     Ok(count.is_some_and(|n| n > 0))

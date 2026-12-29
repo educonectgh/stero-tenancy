@@ -534,15 +534,24 @@ impl MySqlProvisioner {
         target: &Target,
     ) -> laravel::Result<()> {
         let database = &target.database;
-        connection.transaction(async |tx| {
-            use crate::provider::central::mysql_direct_privilege;
-            if !mysql_direct_privilege(tx, database, None, "CREATE").await?
-                || !mysql_direct_privilege(tx, database, Some("tenancy_lab_allocation"), "INSERT").await?
-            {
-                return Err(MySqlProvisioningError::MissingCreateDatabase.into());
-            }
-            Ok(())
-        }).await.map_err(|_| MySqlProvisioningError::MissingCreateDatabase)?;
+        connection
+            .transaction(async |tx| {
+                use crate::provider::central::mysql_direct_privilege;
+                if !mysql_direct_privilege(tx, database, None, "CREATE").await?
+                    || !mysql_direct_privilege(
+                        tx,
+                        database,
+                        Some("tenancy_lab_allocation"),
+                        "INSERT",
+                    )
+                    .await?
+                {
+                    return Err(MySqlProvisioningError::MissingCreateDatabase.into());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| MySqlProvisioningError::MissingCreateDatabase)?;
         self.registry.verifier().require_central()?;
         execute(
             connection,

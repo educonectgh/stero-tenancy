@@ -249,9 +249,15 @@ impl TenancyConfig {
         base: &std::path::Path,
     ) -> laravel::Result<()> {
         self.validate()?;
-        if self.database.central_connection.is_some() || self.database.central_adapter.is_some() {
+        if self.database.central_connection.is_some()
+            || self.database.central_adapter.is_some()
+            || central.is_some_and(super::CentralTenancy::is_configured)
+        {
             let default = super::CentralTenancy::default();
-            let connection = central.unwrap_or(&default).resolve_connection(database, &self.database, base)?;
+            let connection =
+                central
+                    .unwrap_or(&default)
+                    .resolve_connection(database, &self.database, base)?;
             validate_named_source(&connection)?;
             let template = self
                 .database
@@ -280,8 +286,12 @@ impl TenancyConfig {
         central: Option<&super::CentralTenancy>,
         base: &std::path::Path,
     ) -> laravel::Result<()> {
-        if self.database.central_connection.is_some() || self.database.central_adapter.is_some()
-            || self.database.tenant_template.is_some() {
+        if self.database.central_connection.is_some()
+            || self.database.central_adapter.is_some()
+            || self.database.tenant_template.is_some()
+            || central
+                .is_some_and(|operator| operator.connection.is_none() && operator.is_configured())
+        {
             let database = database.ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
             self.validate_database_connections_at(database, central, base)
         } else {

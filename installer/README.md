@@ -134,8 +134,10 @@ and an unexpected layout is rejected. Run offline without independent
 schema writers. The MySQL or MariaDB installation account needs a direct
 database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
 For a pending schema migration it additionally checks direct CREATE, ALTER and
-INSERT privileges before the first DDL. PostgreSQL checks public schema USAGE,
-CREATE for a missing table, and ownership of an existing protected table. A
+INSERT privileges before the first DDL. When MySQL enables partial revokes,
+use explicit database grants because global grants can hide restrictions.
+PostgreSQL checks public schema USAGE, CREATE for a missing table, and
+ownership rights for a pending ALTER. A current schema needs no ownership. A
 central-only PostgreSQL installer does not need CREATEDB. SQLite requires
 effective read/write file access and write/search directory access.
 PostgreSQL and SQLite use transactional DDL; MySQL and

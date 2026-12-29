@@ -135,7 +135,9 @@ SQLite default uses `mode=rwc`. It never creates a central database/file.
 The built-in server provisioners check their actual authenticated provisioning
 login before physical database creation: PostgreSQL needs CREATEDB (or
 superuser); MySQL and MariaDB need direct CREATE on the target database and
-INSERT on its ownership table. SQLite provisioning checks effective write/search
+INSERT on its ownership table. When MySQL partial revokes are enabled,
+global grants alone cannot prove access to the target database. Use an
+explicit database grant. SQLite provisioning checks effective write/search
 access to the configured tenant directory. These checks are operation-specific,
 not new boot prerequisites, and do not grant privileges. Application-defined
 provisioners remain explicitly bound; their factories can use
