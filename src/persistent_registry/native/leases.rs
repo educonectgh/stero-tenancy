@@ -215,9 +215,9 @@ impl NativeRegistry {
             return Err(RegistryError::RevisionExhausted.into());
         }
         self.lease_transaction(owner, expected, async |tx| {
-            self.active_for_lease(tx, expected).await?;
+            let current = self.active_for_lease(tx, expected).await?;
             if self.version >= RECEIPT_VERSION {
-                self.require_no_unresolved_receipt(tx, expected.tenant_id()).await?;
+                self.require_no_unresolved_receipt(tx, &current).await?;
             }
             if self.version >= FLEET_VERSION && self.maintenance_enabled(tx, expected.tenant_id()).await? {
                 return Err(RegistryError::Maintenance.into());

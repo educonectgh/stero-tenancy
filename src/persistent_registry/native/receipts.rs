@@ -9,17 +9,22 @@ use crate::{
     audit::Action,
     persistent_registry::{
         DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
-        RegistryError, RegistryRevision,
+        RegistryError, RegistryRecord, RegistryRevision,
     },
     scope::within_central,
 };
-use laravel::{db::{Driver, FromRow, Transaction}, str::Uuid};
+use laravel::{
+    db::{Driver, FromRow, Transaction},
+    str::Uuid,
+};
 
 pub(super) async fn verify_schema(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     use laravel::db::schema::ReferentialAction::{NoAction, Restrict};
     let indexes = tx.schema().indexes("tenancy_native_receipts").await?;
     let keys = tx.schema().foreign_keys("tenancy_native_receipts").await?;
-    if !indexes.iter().any(|index| !index.unique && index.columns == ["identity_hash", "outcome"])
+    if !indexes
+        .iter()
+        .any(|index| !index.unique && index.columns == ["identity_hash", "outcome"])
         || keys.len() != 1
         || !matches!(keys[0].on_delete, NoAction | Restrict)
         || !matches!(keys[0].on_update, NoAction | Restrict)
@@ -73,38 +78,63 @@ impl Row {
     fn validate(self) -> laravel::Result<DatabaseEvent> {
         use DatabaseEventError::CorruptEvent;
         let tenant = decode(&self.identity_hex)?;
-        let id = self.operation_id.parse::<Uuid>().map_err(|_| CorruptEvent)?;
-        if id.is_nil() || id.to_string() != self.operation_id
-            || key(&tenant) != self.identity_hash || self.revision <= 0 || self.evidence != 0 {
+        let id = self
+            .operation_id
+            .parse::<Uuid>()
+            .map_err(|_| CorruptEvent)?;
+        if id.is_nil()
+            || id.to_string() != self.operation_id
+            || key(&tenant) != self.identity_hash
+            || self.revision <= 0
+            || self.evidence != 0
+        {
             return Err(CorruptEvent.into());
         }
         let operation = match self.operation {
-            0 => DatabaseOperation::Create, 1 => DatabaseOperation::Migrate,
-            2 => DatabaseOperation::Seed, 3 => DatabaseOperation::Rollback,
-            4 => DatabaseOperation::Fresh, 5 => DatabaseOperation::Delete,
-            6 => DatabaseOperation::CompactHistory, _ => return Err(CorruptEvent.into()),
+            0 => DatabaseOperation::Create,
+            1 => DatabaseOperation::Migrate,
+            2 => DatabaseOperation::Seed,
+            3 => DatabaseOperation::Rollback,
+            4 => DatabaseOperation::Fresh,
+            5 => DatabaseOperation::Delete,
+            6 => DatabaseOperation::CompactHistory,
+            _ => return Err(CorruptEvent.into()),
         };
         let outcome = match self.outcome {
-            0 => DatabaseOutcome::Pending, 1 => DatabaseOutcome::Succeeded,
-            2 => DatabaseOutcome::Unconfirmed, _ => return Err(CorruptEvent.into()),
+            0 => DatabaseOutcome::Pending,
+            1 => DatabaseOutcome::Succeeded,
+            2 => DatabaseOutcome::Unconfirmed,
+            _ => return Err(CorruptEvent.into()),
         };
         Ok(DatabaseEvent {
-            operation_id: id, tenant, revision: self.revision, operation, outcome,
+            operation_id: id,
+            tenant,
+            revision: self.revision,
+            operation,
+            outcome,
             review_evidence: None,
         })
     }
 }
 
 fn unresolved(event: &DatabaseEvent) -> bool {
-    matches!(event.outcome, DatabaseOutcome::Pending | DatabaseOutcome::Unconfirmed)
+    matches!(
+        event.outcome,
+        DatabaseOutcome::Pending | DatabaseOutcome::Unconfirmed
+    )
 }
 
-async fn by_operation(tx: &mut Transaction<'_>, id: Uuid) -> laravel::Result<Option<DatabaseEvent>> {
+async fn by_operation(
+    tx: &mut Transaction<'_>,
+    id: Uuid,
+) -> laravel::Result<Option<DatabaseEvent>> {
     let rows = tx.query(match tx.driver() {
         Driver::Postgres => "SELECT operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence FROM tenancy_native_receipts WHERE operation_id=$1",
         _ => "SELECT operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence FROM tenancy_native_receipts WHERE operation_id=?",
     }).bind(id.to_string()).select_as::<Row>().await?;
-    if rows.len() > 1 { return Err(DatabaseEventError::CorruptEvent.into()); }
+    if rows.len() > 1 {
+        return Err(DatabaseEventError::CorruptEvent.into());
+    }
     let event = rows.into_iter().next().map(Row::validate).transpose()?;
     if event.as_ref().is_some_and(|event| event.operation_id != id) {
         return Err(DatabaseEventError::CorruptEvent.into());
@@ -112,27 +142,53 @@ async fn by_operation(tx: &mut Transaction<'_>, id: Uuid) -> laravel::Result<Opt
     Ok(event)
 }
 
-async fn for_tenant(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Vec<DatabaseEvent>> {
+fn validate_history(event: &DatabaseEvent, current: &RegistryRecord) -> laravel::Result<()> {
+    let revision = current.revision().number();
+    let deletion = event.operation == DatabaseOperation::Delete;
+    if &event.tenant != current.tenant_id()
+        || event.revision > revision
+        || (event.revision < revision && (deletion || unresolved(event)))
+        || (event.revision == revision && current.is_active() == deletion)
+    {
+        return Err(DatabaseEventError::CorruptEvent.into());
+    }
+    Ok(())
+}
+
+async fn for_tenant(
+    tx: &mut Transaction<'_>,
+    current: &RegistryRecord,
+) -> laravel::Result<Vec<DatabaseEvent>> {
+    let id = current.tenant_id();
     let rows = tx.query(match tx.driver() {
         Driver::Postgres => "SELECT operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence FROM tenancy_native_receipts WHERE identity_hash=$1 ORDER BY operation_id",
         _ => "SELECT operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence FROM tenancy_native_receipts WHERE identity_hash=? ORDER BY operation_id",
     }).bind(key(id)).select_as::<Row>().await?;
-    let events = rows.into_iter().map(Row::validate).collect::<laravel::Result<Vec<_>>>()?;
-    if events.iter().any(|event| &event.tenant != id) {
-        return Err(DatabaseEventError::CorruptEvent.into());
+    let events = rows
+        .into_iter()
+        .map(Row::validate)
+        .collect::<laravel::Result<Vec<_>>>()?;
+    for event in &events {
+        validate_history(event, current)?;
     }
     Ok(events)
 }
 
 impl NativeRegistry {
     fn require_receipts(&self) -> laravel::Result<()> {
-        if self.version < RECEIPT_VERSION { return Err(RegistryError::InvalidStore.into()); }
+        if self.version < RECEIPT_VERSION {
+            return Err(RegistryError::InvalidStore.into());
+        }
         Ok(())
     }
 
-    pub(super) async fn require_no_unresolved_receipt(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
+    pub(super) async fn require_no_unresolved_receipt(
+        &self,
+        tx: &mut Transaction<'_>,
+        current: &RegistryRecord,
+    ) -> laravel::Result<()> {
         self.require_receipts()?;
-        if for_tenant(tx,id).await?.iter().any(unresolved) {
+        if for_tenant(tx, current).await?.iter().any(unresolved) {
             return Err(DatabaseEventError::PendingReview.into());
         }
         Ok(())
@@ -143,7 +199,11 @@ impl NativeRegistry {
     /// not an inferred chronology. No recovery release is exposed.
     pub async fn database_events(&self, id: &TenantId) -> laravel::Result<Vec<DatabaseEvent>> {
         self.require_receipts()?;
-        self.transact(false,async |tx| for_tenant(tx,id).await).await
+        self.transact(false, async |tx| match self.read(tx, id).await? {
+            Some(row) => for_tenant(tx, &row).await,
+            None => Ok(Vec::new()),
+        })
+        .await
     }
 
     /// Experimental receipt boundary for a trusted application-owned
@@ -155,38 +215,49 @@ impl NativeRegistry {
     /// Receipt/lease exclusion is atomic on the native central marker.
     /// Pending/uncertain receipts remain quarantined with no automatic retry.
     pub async fn record_trusted_database_operation<T>(
-        &self, expected: &RegistryRevision, id: Uuid, operation: DatabaseOperation,
-        effect: impl Future<Output=laravel::Result<T>>,
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        operation: DatabaseOperation,
+        effect: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<Recorded<T>> {
         let action = match operation {
             DatabaseOperation::Create => Action::DatabaseProvision,
             DatabaseOperation::Delete => Action::DatabaseDelete,
             _ => Action::DatabaseMaintenance,
         };
-        let attempt = self.authority.attempt(action,Some(expected.tenant_id()),None);
-        attempt.finish(self.try_record(expected,id,operation,effect).await)
+        let attempt = self
+            .authority
+            .attempt(action, Some(expected.tenant_id()), None);
+        attempt.finish(self.try_record(expected, id, operation, effect).await)
     }
 
     async fn try_record<T>(
-        &self, expected: &RegistryRevision, id: Uuid, operation: DatabaseOperation,
-        effect: impl Future<Output=laravel::Result<T>>,
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        operation: DatabaseOperation,
+        effect: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<Recorded<T>> {
         self.require_receipts()?;
         self.check_revision(expected)?;
-        if id.is_nil() { return Err(DatabaseEventError::InvalidId.into()); }
+        if id.is_nil() {
+            return Err(DatabaseEventError::InvalidId.into());
+        }
         let replay = self.transact(true,async |tx| {
+            let row = self.read(tx,expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
             if let Some(event) = by_operation(tx,id).await? {
                 if &event.tenant != expected.tenant_id() || event.revision != expected.number() || event.operation != operation {
                     return Err(DatabaseEventError::ReusedId.into());
                 }
+                validate_history(&event, &row)?;
                 return if event.outcome == DatabaseOutcome::Succeeded { Ok(true) } else { Err(DatabaseEventError::PendingReview.into()) };
             }
-            let row = self.read(tx,expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
             if row.revision()!=expected || row.is_active() == (operation==DatabaseOperation::Delete) {
                 return Err(RegistryError::StaleRevision.into());
             }
             self.require_drained(tx,expected).await?;
-            self.require_no_unresolved_receipt(tx,expected.tenant_id()).await?;
+            self.require_no_unresolved_receipt(tx,&row).await?;
             tx.query(match tx.driver() {
                 Driver::Postgres => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES($1,$2,$3,$4,$5,0,0)",
                 _ => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES(?,?,?,?,?,0,0)",
@@ -197,13 +268,19 @@ impl NativeRegistry {
             }
             Ok(false)
         }).await?;
-        if replay { return Ok(Recorded::AlreadyCompleted); }
+        if replay {
+            return Ok(Recorded::AlreadyCompleted);
+        }
 
         // Only poll the external effect after durable reservation commits.
         // If the future is cancelled or fails scope revalidation, leave the
         // pending receipt untouched. Never infer outcome from a timeout.
-        let result = within_central(&self.authority,effect).await?;
-        let outcome = if result.is_ok() { DatabaseOutcome::Succeeded } else { DatabaseOutcome::Unconfirmed };
+        let result = within_central(&self.authority, effect).await?;
+        let outcome = if result.is_ok() {
+            DatabaseOutcome::Succeeded
+        } else {
+            DatabaseOutcome::Unconfirmed
+        };
         self.transact(true,async |tx| {
             let event = by_operation(tx,id).await?.ok_or(DatabaseEventError::MissingEvent)?;
             if &event.tenant != expected.tenant_id() || event.revision != expected.number() || event.operation != operation || event.outcome != DatabaseOutcome::Pending {

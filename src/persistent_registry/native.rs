@@ -763,7 +763,7 @@ impl NativeRegistry {
     ) -> laravel::Result<RegistryRecord> {
         let record = self.current(tx, expected).await?;
         if self.version >= RECEIPT_VERSION {
-            self.require_no_unresolved_receipt(tx, expected.tenant_id()).await?;
+            self.require_no_unresolved_receipt(tx, &record).await?;
         }
         if expected.number() == i64::MAX {
             return Err(RegistryError::RevisionExhausted.into());
