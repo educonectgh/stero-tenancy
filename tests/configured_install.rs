@@ -2,7 +2,10 @@
 
 use laravel::{
     Application, Result,
-    config::{Env, database::{ConnectionConfig, Database, Source, SqliteOptions}},
+    config::{
+        Env,
+        database::{ConnectionConfig, Database, Source, SqliteOptions},
+    },
     db::{Connection, DatabaseManager, Driver},
     testing::MakesConsoleRequests,
 };
@@ -12,7 +15,11 @@ use rust_tenancy_lab::{
     run_tenant,
 };
 
-fn host(connection: Option<ConnectionConfig>, uids: Vec<u32>, tenant: &ConnectionConfig) -> Application {
+fn host(
+    connection: Option<ConnectionConfig>,
+    uids: Vec<u32>,
+    tenant: &ConnectionConfig,
+) -> Application {
     let tenant = tenant.clone();
     Application::configure()
         .replace_env(Env::default())
@@ -27,9 +34,15 @@ fn host(connection: Option<ConnectionConfig>, uids: Vec<u32>, tenant: &Connectio
             } else {
                 servers.push(("school-a".into(), tenant));
             }
-            config.set(Tenancy { tenants: files, permissions: vec![] });
+            config.set(Tenancy {
+                tenants: files,
+                permissions: vec![],
+            });
             config.set(ServerTenancy { tenants: servers });
-            config.set(CentralTenancy { connection, install_uids: uids });
+            config.set(CentralTenancy {
+                connection,
+                install_uids: uids,
+            });
         })
         .create()
 }
@@ -42,10 +55,14 @@ async fn exercise(central: ConnectionConfig, tenant: ConnectionConfig) -> Result
     let uid = rustix::process::getuid().as_raw();
     let db = native(central.clone())?;
     let other = native(tenant.clone())?;
-    other.query("CREATE TABLE sentinel (id BIGINT PRIMARY KEY, marker VARCHAR(80))")
-        .statement().await?;
-    other.query("INSERT INTO sentinel VALUES (1, 'tenant')")
-        .statement().await?;
+    other
+        .query("CREATE TABLE sentinel (id BIGINT PRIMARY KEY, marker VARCHAR(80))")
+        .statement()
+        .await?;
+    other
+        .query("INSERT INTO sentinel VALUES (1, 'tenant')")
+        .statement()
+        .await?;
     let allowed = host(Some(central.clone()), vec![uid], &tenant);
     allowed.boot().await?;
     allowed.command("list").await.assert_successful();
@@ -54,7 +71,11 @@ async fn exercise(central: ConnectionConfig, tenant: ConnectionConfig) -> Result
         host(Some(central.clone()), vec![], &tenant),
         host(Some(central.clone()), vec![uid.wrapping_add(1)], &tenant),
         host(Some(tenant.clone()), vec![uid], &tenant),
-        host(Some(central.clone().initialize("SELECT 1")), vec![uid], &tenant),
+        host(
+            Some(central.clone().initialize("SELECT 1")),
+            vec![uid],
+            &tenant,
+        ),
     ] {
         invalid.command("tenancy:install").await.assert_failed();
     }
@@ -64,53 +85,106 @@ async fn exercise(central: ConnectionConfig, tenant: ConnectionConfig) -> Result
     let grant = authority.grant_tenant(authority.verifier().snapshot_tenant(&id)?)?;
     run_tenant(grant, async {
         allowed.command("tenancy:install").await.assert_failed();
-    }).await?;
+    })
+    .await?;
     assert!(!db.schema().has_table("tenancy_fields").await?);
     assert!(!other.schema().has_table("tenancy_fields").await?);
     for _ in 0..2 {
         allowed.command("tenancy:install").await.assert_successful();
     }
-    assert!(db.schema().has_column("tenancy_fields", "credential_ref").await?);
+    assert!(
+        db.schema()
+            .has_column("tenancy_fields", "credential_ref")
+            .await?
+    );
 
     // Simulate the previous package-owned layout with a preserved envelope.
     db.schema().drop("tenancy_fields").await?;
-    db.schema().create("tenancy_fields", |table| {
-        table.binary("tenant_id").length(512).primary();
-        table.long_text("attributes").nullable();
-    }).await?;
+    db.schema()
+        .create("tenancy_fields", |table| {
+            table.binary("tenant_id").length(512).primary();
+            table.long_text("attributes").nullable();
+        })
+        .await?;
     let sql = if db.driver() == Driver::Postgres {
         "INSERT INTO tenancy_fields (tenant_id, attributes) VALUES ($1, $2)"
     } else {
         "INSERT INTO tenancy_fields (tenant_id, attributes) VALUES (?, ?)"
     };
-    db.query(sql).bind(id.canonical_bytes()).bind("opaque-fixture")
-        .statement().await?;
+    db.query(sql)
+        .bind(id.canonical_bytes())
+        .bind("opaque-fixture")
+        .statement()
+        .await?;
+    let unexpected = match db.driver() {
+        Driver::Postgres => Some((
+            "CREATE RULE unexpected AS ON INSERT TO tenancy_fields DO ALSO NOTHING",
+            "DROP RULE unexpected ON tenancy_fields",
+        )),
+        Driver::MySql | Driver::MariaDb => Some((
+            "ALTER TABLE tenancy_fields DROP PRIMARY KEY, ADD PRIMARY KEY (tenant_id(16))",
+            "ALTER TABLE tenancy_fields DROP PRIMARY KEY, ADD PRIMARY KEY (tenant_id)",
+        )),
+        Driver::Sqlite => None,
+    };
+    if let Some((add, remove)) = unexpected {
+        db.query(add).statement().await?;
+        allowed.command("tenancy:install").await.assert_failed();
+        assert!(
+            !db.schema()
+                .has_column("tenancy_fields", "credential_ref")
+                .await?
+        );
+        db.query(remove).statement().await?;
+    }
     for _ in 0..2 {
         allowed.command("tenancy:install").await.assert_successful();
     }
     assert_eq!(
         db.query("SELECT attributes FROM tenancy_fields WHERE credential_ref IS NULL")
-            .scalar::<String>().await?.as_deref(),
+            .scalar::<String>()
+            .await?
+            .as_deref(),
         Some("opaque-fixture")
     );
     db.query("UPDATE tenancy_fields SET credential_ref = 'credential-fixture'")
-        .statement().await?;
+        .statement()
+        .await?;
     allowed.command("tenancy:install").await.assert_successful();
     assert_eq!(
-        db.query("SELECT credential_ref FROM tenancy_fields").scalar::<String>().await?.as_deref(),
+        db.query("SELECT credential_ref FROM tenancy_fields")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
         Some("credential-fixture")
     );
-    db.schema().alter("tenancy_fields", |table| {
-        table.string("unexpected").nullable();
-    }).await?;
+    db.schema()
+        .alter("tenancy_fields", |table| {
+            table.string("unexpected").nullable();
+        })
+        .await?;
     allowed.command("tenancy:install").await.assert_failed();
-    assert!(db.schema().has_column("tenancy_fields", "unexpected").await?);
+    assert!(
+        db.schema()
+            .has_column("tenancy_fields", "unexpected")
+            .await?
+    );
     assert_eq!(
-        db.query("SELECT attributes FROM tenancy_fields").scalar::<String>().await?.as_deref(),
+        db.query("SELECT attributes FROM tenancy_fields")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
         Some("opaque-fixture")
     );
     assert!(!other.schema().has_table("tenancy_fields").await?);
-    assert_eq!(other.query("SELECT marker FROM sentinel").scalar::<String>().await?.as_deref(), Some("tenant"));
+    assert_eq!(
+        other
+            .query("SELECT marker FROM sentinel")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("tenant")
+    );
     db.close().await;
     other.close().await;
     Ok(())
@@ -125,10 +199,19 @@ async fn configured_sqlite_install() -> Result<()> {
     std::fs::File::create(&tenant)?;
     let config = ConnectionConfig::sqlite(SqliteOptions::new().filename(&central));
     let tenant_config = ConnectionConfig::sqlite(SqliteOptions::new().filename(&tenant));
-    let held = std::fs::OpenOptions::new().read(true).write(true).open(&central)?;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&central)?;
     held.try_lock()?;
-    host(Some(config.clone()), vec![rustix::process::getuid().as_raw()], &tenant_config)
-        .command("tenancy:install").await.assert_failed();
+    host(
+        Some(config.clone()),
+        vec![rustix::process::getuid().as_raw()],
+        &tenant_config,
+    )
+    .command("tenancy:install")
+    .await
+    .assert_failed();
     drop(held);
     exercise(config, tenant_config).await
 }
@@ -138,19 +221,26 @@ async fn configured_sqlite_install() -> Result<()> {
 #[ignore = "requires a fresh disposable PostgreSQL fixture"]
 async fn configured_postgres_install() -> Result<()> {
     use laravel::config::database::{PostgresOptions, SslMode};
-    let options = PostgresOptions::new().host("127.0.0.1")
+    let options = PostgresOptions::new()
+        .host("127.0.0.1")
         .port(std::env::var("TENANCY_POSTGRES_PORT")?.parse()?)
-        .username("postgres").password("fixture-admin").database("postgres")
+        .username("postgres")
+        .password("fixture-admin")
+        .database("postgres")
         .ssl_mode(SslMode::Disable);
     let admin = native(ConnectionConfig::postgres(options.clone()))?;
-    for sql in ["CREATE DATABASE install56_central", "CREATE DATABASE install56_tenant"] {
+    for sql in [
+        "CREATE DATABASE install56_central",
+        "CREATE DATABASE install56_tenant",
+    ] {
         admin.query(sql).unprepared().await?;
     }
     admin.close().await;
     exercise(
         ConnectionConfig::postgres(options.clone().database("install56_central")),
         ConnectionConfig::postgres(options.database("install56_tenant")),
-    ).await
+    )
+    .await
 }
 
 #[cfg(feature = "mysql")]
@@ -163,21 +253,53 @@ async fn configured_mysql_install() -> Result<()> {
         "mariadb" => true,
         _ => return Err(std::io::Error::other("invalid fixture dialect").into()),
     };
-    let connection = |options| if maria {
-        ConnectionConfig::mariadb(options)
-    } else {
-        ConnectionConfig::mysql(options)
+    let connection = |options| {
+        if maria {
+            ConnectionConfig::mariadb(options)
+        } else {
+            ConnectionConfig::mysql(options)
+        }
     };
-    let options = MySqlOptions::new().host("127.0.0.1")
+    let options = MySqlOptions::new()
+        .host("127.0.0.1")
         .port(std::env::var("TENANCY_MYSQL_PORT")?.parse()?)
-        .password("fixture-admin").ssl_mode(SslMode::Disable);
+        .password("fixture-admin")
+        .ssl_mode(SslMode::Disable);
     let admin = native(connection(options.clone()))?;
-    for sql in ["CREATE DATABASE install56_central", "CREATE DATABASE install56_tenant"] {
+    for sql in [
+        "CREATE DATABASE install56_central",
+        "CREATE DATABASE install56_tenant",
+    ] {
         admin.query(sql).unprepared().await?;
     }
+    admin
+        .query("CREATE USER 'install56_limited'@'%' IDENTIFIED BY 'fixture-limited'")
+        .unprepared()
+        .await?;
+    admin
+        .query("GRANT CREATE, ALTER, SELECT ON install56_central.* TO 'install56_limited'@'%'")
+        .unprepared()
+        .await?;
+    let tenant = connection(options.clone().database("install56_tenant"));
+    let limited = connection(
+        options
+            .clone()
+            .database("install56_central")
+            .username("install56_limited")
+            .password("fixture-limited"),
+    );
+    host(
+        Some(limited),
+        vec![rustix::process::getuid().as_raw()],
+        &tenant,
+    )
+    .command("tenancy:install")
+    .await
+    .assert_failed();
+    let central = connection(options.database("install56_central"));
+    let probe = native(central.clone())?;
+    assert!(!probe.schema().has_table("tenancy_fields").await?);
+    probe.close().await;
     admin.close().await;
-    exercise(
-        connection(options.clone().database("install56_central")),
-        connection(options.database("install56_tenant")),
-    ).await
+    exercise(central, tenant).await
 }

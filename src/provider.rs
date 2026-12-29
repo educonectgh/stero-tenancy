@@ -157,7 +157,9 @@ impl Install {
         let configured = resolve::<central::ConfiguredInstaller>().await.ok();
         #[cfg(feature = "sqlite")]
         if (http.is_ok() || console.is_ok())
-            && configured.as_ref().is_some_and(|installer| installer.is_configured())
+            && configured
+                .as_ref()
+                .is_some_and(|installer| installer.is_configured())
         {
             return Err(central::InstallError::Ambiguous.into());
         }
@@ -168,7 +170,10 @@ impl Install {
             (Err(_), Err(_)) => {
                 #[cfg(feature = "sqlite")]
                 {
-                    return configured.ok_or(central::InstallError::Missing)?.run().await;
+                    return configured
+                        .ok_or(central::InstallError::Missing)?
+                        .run()
+                        .await;
                 }
                 #[cfg(not(feature = "sqlite"))]
                 return Err(std::io::Error::other(

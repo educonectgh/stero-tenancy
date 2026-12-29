@@ -97,7 +97,9 @@ and schema builder for the two protected-field migrations. It does not
 run the application's entire registered migration set, which may contain
 tenant migrations. Existing V1 data is retained, V2 installs are no-ops,
 and an unexpected layout is rejected. Run offline without independent
-schema writers. PostgreSQL and SQLite use transactional DDL; MySQL and
+schema writers. The MySQL or MariaDB installation account needs a direct
+database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
+PostgreSQL and SQLite use transactional DDL; MySQL and
 MariaDB can implicitly commit, so inspect the schema after interruption
 before retrying. Keep a separately authorized manual migration role for
 unrelated application schema. No default database, central registry
