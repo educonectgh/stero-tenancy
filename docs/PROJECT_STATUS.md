@@ -1,5 +1,14 @@
 # Project status
 
+Durable roadmap step 5 (partial stacked proposal) adds native V4 receipt
+reservation and exact replay, atomic exclusion of admission and lifecycle
+changes while an effect is unresolved, and durable inspection after
+cancellation and restart. The experimental trusted effect boundary records
+acknowledgement, not independently verified physical effects. Native
+receipt/lease release after a crash remains intentionally unavailable:
+the legacy local filesystem guard cannot establish remote worker
+quiescence. No automatic retry or timeout recovery. Driver tests pending.
+
 Durable roadmap step 4 (#64, based on merged #63) adds native V3 central
 pending identity reservation, exact-request replay, cancellation tombstones,
 and revision-fenced maintenance state. Pending IDs cannot be created via

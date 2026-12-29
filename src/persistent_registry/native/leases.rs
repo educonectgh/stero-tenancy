@@ -2,7 +2,7 @@
 //! They are not wired into the public durable runtime yet. No expiry or
 //! automatic cleanup: an uncertain native effect may outlive its caller.
 
-use super::{FLEET_VERSION, LEASE_VERSION, NativeRegistry, key};
+use super::{FLEET_VERSION, LEASE_VERSION, NativeRegistry, RECEIPT_VERSION, key};
 use crate::{
     ScopeError, TenantId, TenantSnapshot,
     persistent_registry::{
@@ -168,6 +168,17 @@ impl NativeRegistry {
             .ok_or_else(|| RegistryError::StaleRevision.into())
     }
 
+    pub(super) async fn require_drained(
+        &self,
+        tx: &mut Transaction<'_>,
+        current: &RegistryRevision,
+    ) -> laravel::Result<()> {
+        if !self.lease_rows(tx, current).await?.is_empty() {
+            return Err(RegistryError::DrainPending.into());
+        }
+        Ok(())
+    }
+
     /// Central observation only. An empty drain is not permission to
     /// provision, delete, reassign, or reconcile resources.
     pub async fn drain_status(&self, id: &TenantId) -> laravel::Result<DrainStatus> {
@@ -205,6 +216,9 @@ impl NativeRegistry {
         }
         self.lease_transaction(owner, expected, async |tx| {
             self.active_for_lease(tx, expected).await?;
+            if self.version >= RECEIPT_VERSION {
+                self.require_no_unresolved_receipt(tx, expected.tenant_id()).await?;
+            }
             if self.version >= FLEET_VERSION && self.maintenance_enabled(tx, expected.tenant_id()).await? {
                 return Err(RegistryError::Maintenance.into());
             }
