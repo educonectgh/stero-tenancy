@@ -5,6 +5,13 @@ for Rust 0.7.0. It wires the console provider and default configuration in
 the host source before the application boots. Central schema installation
 remains an independent, authorized operation.
 
+Issue #50 scaffolds an application-owned TenantServiceProvider using Laravel's
+native nested-provider hook, preserves provider/config edits, and replaces
+only the recognized legacy installer registration. All eight installer tests
+passed locally on Rust 1.100.1, including real Laravel Rust 0.7.0 fixture
+command listings, a health route, reinstall and edited-provider preservation.
+Installer formatting and strict Clippy passed; no hosted CI was used.
+
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,
 catalog and guarded connection. This path uses static configuration and has
