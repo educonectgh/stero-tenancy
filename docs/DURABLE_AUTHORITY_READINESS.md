@@ -18,10 +18,14 @@ store marker, activate native runtime, or migrate production data.
 | 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
 | 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
 
-No SQLite or server execution, Rust build, formatting or Clippy pass was
-established in the preparation workspace (Rust and database executables
-unavailable). The new tests are candidate evidence, not passed tests.
-Do not interpret a skipped workflow as a passing test.
+The original preparation workspace lacked Rust and database executables.
+Independent local review on 2026-12-29 exercised SQLite, PostgreSQL 18.7,
+MySQL 9.7 and MariaDB 12.3 using disposable fixtures. Native registry,
+legacy schema upgrade, lease, fleet, receipt and shadow import tests
+passed. The import fixture verifies source preservation, refusal of
+additional columns after preview, stale snapshots, nonempty targets,
+history exclusion and distinct store revisions. Hosted checks were skipped.
+The release hold below still applies.
 
 ## Explicit snapshot copy, not cutover
 

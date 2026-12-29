@@ -2,8 +2,9 @@
 //! registry into a fresh native V4 staging store. Never an authority cutover.
 
 use super::{NativeRegistry, RECEIPT_VERSION, hex, key};
-use crate::{
-    persistent_registry::{RegistryError, RegistryRecord, SqliteRegistry, StoredRecord, domains},
+use crate::audit::Action;
+use crate::persistent_registry::{
+    RegistryError, RegistryRecord, SqliteRegistry, StoredRecord, domains,
 };
 use laravel::db::{Driver, FromRow, Transaction};
 use sha2::{Digest, Sha256};
@@ -44,10 +45,18 @@ pub struct LegacyImportPreview {
 }
 
 impl LegacyImportPreview {
-    pub fn active_count(&self) -> usize { self.active }
-    pub fn retired_count(&self) -> usize { self.retired }
-    pub fn domain_count(&self) -> usize { self.domains }
-    pub fn fingerprint(&self) -> String { hex(&self.digest) }
+    pub fn active_count(&self) -> usize {
+        self.active
+    }
+    pub fn retired_count(&self) -> usize {
+        self.retired
+    }
+    pub fn domain_count(&self) -> usize {
+        self.domains
+    }
+    pub fn fingerprint(&self) -> String {
+        hex(&self.digest)
+    }
 }
 
 struct Snapshot {
@@ -68,13 +77,63 @@ struct Name {
 // Refuse *all* unsupported or historical state, rather than copying just
 // the visible tenants and silently discarding leases, receipts or pools.
 async fn verify_source(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    let objects = tx.query("SELECT name,type AS kind FROM sqlite_schema WHERE type IN ('table','view','trigger')")
-        .select_as::<Object>().await?;
+    #[derive(FromRow)]
+    struct Column {
+        name: String,
+        hidden: i64,
+    }
+    // Include hidden and generated columns. The snapshot must account for
+    // every field in the three source tables that may contain data.
+    for (table, expected) in [
+        (
+            "tenancy_registry_meta",
+            "singleton,registry_id,schema_version",
+        ),
+        (
+            "tenancy_registry",
+            "identity,revision,active,primary_domain,metadata",
+        ),
+        ("tenancy_aliases", "domain,identity"),
+    ] {
+        let columns = tx
+            .query("SELECT name, hidden FROM pragma_table_xinfo(?) ORDER BY cid")
+            .bind(table)
+            .select_as::<Column>()
+            .await?;
+        if columns.iter().any(|column| column.hidden != 0)
+            || !columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .eq(expected.split(','))
+        {
+            return Err(LegacyImportError::UnsupportedSourceState.into());
+        }
+    }
+    if tx
+        .query("SELECT COUNT(*) FROM tenancy_registry_meta")
+        .scalar::<i64>()
+        .await?
+        != Some(1)
+    {
+        return Err(LegacyImportError::UnsupportedSourceState.into());
+    }
+    let objects = tx
+        .query("SELECT name,type AS kind FROM sqlite_schema WHERE sql IS NOT NULL")
+        .select_as::<Object>()
+        .await?;
     for object in objects {
         let count = match (object.kind.as_str(), object.name.as_str()) {
-            ("table", "tenancy_registry_meta" | "tenancy_registry" | "tenancy_aliases") |
-            ("view", "tenancy_domains") |
-            ("trigger", "tenancy_reserved" | "tenancy_retirement") => continue,
+            ("table", "tenancy_registry_meta" | "tenancy_registry" | "tenancy_aliases")
+            | ("view", "tenancy_domains")
+            | (
+                "index",
+                "tenancy_alias_owner"
+                | "tenancy_registry_lease_owner"
+                | "tenancy_lifecycle_tenant"
+                | "tenancy_slots_state"
+                | "tenancy_database_events_unresolved",
+            )
+            | ("trigger", "tenancy_reserved" | "tenancy_retirement") => continue,
             ("table", "tenancy_registry_leases") => "SELECT COUNT(*) FROM tenancy_registry_leases",
             ("table", "tenancy_reconciled") => "SELECT COUNT(*) FROM tenancy_reconciled",
             ("table", "tenancy_database_events") => "SELECT COUNT(*) FROM tenancy_database_events",
@@ -106,7 +165,9 @@ fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
 }
 
 async fn snapshot(
-    tx: &mut Transaction<'_>, source: &SqliteRegistry, target: &NativeRegistry,
+    tx: &mut Transaction<'_>,
+    source: &SqliteRegistry,
+    target: &NativeRegistry,
 ) -> laravel::Result<Snapshot> {
     verify_source(tx).await?;
     let mut records = Vec::new();
@@ -116,47 +177,82 @@ async fn snapshot(
     let mut retired = 0;
     let mut alias_count = 0usize;
     let mut hash = Sha256::new();
-    hash_field(&mut hash,b"rust-tenancy-lab:legacy-identity-preview-v1");
-    hash_field(&mut hash,source.store_id().as_bytes());
-    hash_field(&mut hash,target.store.as_bytes());
-    for row in tx.query("SELECT identity,revision,active,metadata FROM tenancy_registry ORDER BY identity").select_as::<StoredRecord>().await? {
+    hash_field(&mut hash, b"rust-tenancy-lab:legacy-identity-preview-v1");
+    hash_field(&mut hash, source.store_id().as_bytes());
+    hash_field(&mut hash, target.store.as_bytes());
+    for row in tx
+        .query("SELECT identity,revision,active,metadata FROM tenancy_registry ORDER BY identity")
+        .select_as::<StoredRecord>()
+        .await?
+    {
         let record = row.validate(source.store_id())?;
         let id = record.tenant_id();
-        if !seen.insert(id.clone()) { return Err(RegistryError::CorruptRecord.into()); }
-        let primary = tx.query("SELECT primary_domain AS domain FROM tenancy_registry WHERE identity=? AND primary_domain IS NOT NULL")
-            .bind(id.canonical_bytes()).select_as::<Name>().await?;
-        let aliases = tx.query("SELECT domain FROM tenancy_aliases WHERE identity=? ORDER BY domain")
-            .bind(id.canonical_bytes()).select_as::<Name>().await?;
-        if primary.len()>1 || (primary.is_empty() && !aliases.is_empty()) {
+        if !seen.insert(id.clone()) {
             return Err(RegistryError::CorruptRecord.into());
         }
-        alias_count = alias_count.checked_add(aliases.len()).ok_or(RegistryError::CorruptRecord)?;
-        let names = primary.into_iter().chain(aliases).map(|row|row.domain).collect::<Vec<_>>();
-        if !record.is_active() && !names.is_empty() { return Err(RegistryError::CorruptRecord.into()); }
+        let primary = tx.query("SELECT primary_domain AS domain FROM tenancy_registry WHERE identity=? AND primary_domain IS NOT NULL")
+            .bind(id.canonical_bytes()).select_as::<Name>().await?;
+        let aliases = tx
+            .query("SELECT domain FROM tenancy_aliases WHERE identity=? ORDER BY domain")
+            .bind(id.canonical_bytes())
+            .select_as::<Name>()
+            .await?;
+        if primary.len() > 1 || (primary.is_empty() && !aliases.is_empty()) {
+            return Err(RegistryError::CorruptRecord.into());
+        }
+        alias_count = alias_count
+            .checked_add(aliases.len())
+            .ok_or(RegistryError::CorruptRecord)?;
+        let names = primary
+            .into_iter()
+            .chain(aliases)
+            .map(|row| row.domain)
+            .collect::<Vec<_>>();
+        if !record.is_active() && !names.is_empty() {
+            return Err(RegistryError::CorruptRecord.into());
+        }
         for name in &names {
             if domains::normalize(name)? != *name || !domains_seen.insert(name.clone()) {
                 return Err(RegistryError::CorruptRecord.into());
             }
         }
-        if names.get(1..).is_some_and(|aliases| aliases.windows(2).any(|pair| pair[0]>=pair[1])) {
+        if names
+            .get(1..)
+            .is_some_and(|aliases| aliases.windows(2).any(|pair| pair[0] >= pair[1]))
+        {
             return Err(RegistryError::CorruptRecord.into());
         }
-        hash_field(&mut hash,&id.canonical_bytes());
-        hash_field(&mut hash,&record.revision().number().to_be_bytes());
-        hash_field(&mut hash,&[u8::from(record.is_active())]);
-        hash_field(&mut hash,record.metadata().encode()?.as_bytes());
-        hash_field(&mut hash,&(names.len() as u64).to_be_bytes());
-        for name in &names { hash_field(&mut hash,name.as_bytes()); }
-        if record.is_active() { active+=1; } else { retired+=1; }
-        records.push((record,names));
+        hash_field(&mut hash, &id.canonical_bytes());
+        hash_field(&mut hash, &record.revision().number().to_be_bytes());
+        hash_field(&mut hash, &[u8::from(record.is_active())]);
+        hash_field(&mut hash, record.metadata().encode()?.as_bytes());
+        hash_field(&mut hash, &(names.len() as u64).to_be_bytes());
+        for name in &names {
+            hash_field(&mut hash, name.as_bytes());
+        }
+        if record.is_active() {
+            active += 1;
+        } else {
+            retired += 1;
+        }
+        records.push((record, names));
     }
-    if tx.query("SELECT COUNT(*) FROM tenancy_aliases").scalar::<i64>().await? != Some(i64::try_from(alias_count)?) {
+    if tx
+        .query("SELECT COUNT(*) FROM tenancy_aliases")
+        .scalar::<i64>()
+        .await?
+        != Some(i64::try_from(alias_count)?)
+    {
         return Err(RegistryError::CorruptRecord.into());
     }
     Ok(Snapshot {
         preview: LegacyImportPreview {
-            source_store: source.store_id().to_owned(), target_store: target.store.clone(),
-            digest: hash.finalize().into(), active, retired, domains: domains_seen.len(),
+            source_store: source.store_id().to_owned(),
+            target_store: target.store.clone(),
+            digest: hash.finalize().into(),
+            active,
+            retired,
+            domains: domains_seen.len(),
         },
         records,
     })
@@ -200,14 +296,27 @@ impl NativeRegistry {
     /// Read-only eligibility preview. Requires the legacy exclusive worker
     /// guard and a separate, empty native V4 target. The guard is released
     /// when this call returns; import rechecks both stores and the digest.
-    pub async fn preview_legacy_import(&self, source: &SqliteRegistry) -> laravel::Result<LegacyImportPreview> {
+    pub async fn preview_legacy_import(
+        &self,
+        source: &SqliteRegistry,
+    ) -> laravel::Result<LegacyImportPreview> {
+        let attempt = self
+            .authority
+            .attempt(Action::DatabaseMaintenance, None, None);
+        attempt.finish(self.try_preview(source).await)
+    }
+
+    async fn try_preview(&self, source: &SqliteRegistry) -> laravel::Result<LegacyImportPreview> {
         self.check_import_target(source)?;
         let _exclusive = source.lock_stopped_workers()?;
-        source.transact(async |tx| {
-            let snapshot = snapshot(tx,source,self).await?;
-            self.transact(false,async |target| require_empty(target).await).await?;
-            Ok(snapshot.preview)
-        }).await
+        source
+            .transact(async |tx| {
+                let snapshot = snapshot(tx, source, self).await?;
+                self.transact(false, async |target| require_empty(target).await)
+                    .await?;
+                Ok(snapshot.preview)
+            })
+            .await
     }
 
     /// Copy only an exact eligible identity/domain snapshot to a separate
@@ -216,7 +325,22 @@ impl NativeRegistry {
     /// No source writes, schema changes, authority activation or cleanup.
     /// A possibly committed target after a lost response must be inspected;
     /// a nonempty target is never overwritten or automatically rolled back.
-    pub async fn import_legacy_staging(&self, source: &SqliteRegistry, preview: &LegacyImportPreview) -> laravel::Result<LegacyImportPreview> {
+    pub async fn import_legacy_staging(
+        &self,
+        source: &SqliteRegistry,
+        preview: &LegacyImportPreview,
+    ) -> laravel::Result<LegacyImportPreview> {
+        let attempt = self
+            .authority
+            .attempt(Action::DatabaseMaintenance, None, None);
+        attempt.finish(self.try_import(source, preview).await)
+    }
+
+    async fn try_import(
+        &self,
+        source: &SqliteRegistry,
+        preview: &LegacyImportPreview,
+    ) -> laravel::Result<LegacyImportPreview> {
         self.check_import_target(source)?;
         let _exclusive = source.lock_stopped_workers()?;
         source.transact(async |tx| {
