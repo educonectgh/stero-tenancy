@@ -129,10 +129,7 @@ impl NativeRegistry {
         self.check_owner(owner, expected)?;
         within_tenant(
             owner,
-            Box::pin(self.connection.transaction(async |tx| {
-                // Linearize against every lifecycle writer and every other lease
-                // operation using the same marker. No central grant is minted.
-                self.transaction_header(tx, true).await?;
+            Box::pin(self.guarded_transaction(true, async |tx| {
                 let value = operation(tx).await?;
                 owner.require_current()?;
                 Ok(value)

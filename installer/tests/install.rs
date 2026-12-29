@@ -107,6 +107,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     for command in [
         "CREATE DATABASE scaffold56_central",
         "CREATE DATABASE scaffold56_tenant",
+        "CREATE ROLE scaffold56_tenant_registry LOGIN PASSWORD 'fixture-tenant'",
     ] {
         sql("postgres", command);
     }
@@ -120,8 +121,21 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         "rust-tenancy-lab = { features = [\"postgres\"], path =",
     );
     fs::write(&manifest, source).unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        MAIN.replace(
+            "Application::configure().create()",
+            "Application::configure().with_migrations(migrations()).create()",
+        ) + "\nlaravel::db::migrations!(fn migrations = \"database/migrations\");\n",
+    )
+    .unwrap();
     cargo(root, &["generate-lockfile"]);
     success(install(root));
+    fs::write(
+        root.join("database/migrations/tenant/0001_tenant_only.rs"),
+        "compile_error!(\"central migration discovery must not include tenant migrations\");",
+    )
+    .unwrap();
     let path = root.join("src/config/tenancy.rs");
     let source = fs::read_to_string(&path).unwrap();
     assert!(source.contains("config.set(CentralTenancy::default());"));
@@ -147,6 +161,10 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         "invalid" => Some(ConnectionConfig::postgres(options.clone())),
         _ => Some(ConnectionConfig::postgres(options.database("scaffold56_central"))),
     }};
+    if let Some(central) = &connection {{
+        config.database.default = "central".into();
+        config.database.connections.insert("central".into(), central.clone());
+    }}
     config.set(CentralTenancy {{
         connection,
         install_uids: if mode == "denied" {{ vec![] }} else {{ vec![{uid}] }},
@@ -160,7 +178,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
 
     let run = |mode: &str, command: &str| {
         Command::new(env!("CARGO"))
-            .args(["run", "--locked", "--", command])
+            .args(["run", "--locked", "--"])
+            .args(command.split_whitespace())
             .current_dir(root)
             .env(
                 "CARGO_TARGET_DIR",
@@ -195,6 +214,69 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     }
     assert_eq!(exists("scaffold56_central").trim(), "0");
     assert_eq!(exists("scaffold56_tenant").trim(), "0");
+    let registry_tables = |database: &str| {
+        sql(
+            database,
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenants','domains','tenancy_meta')",
+        )
+    };
+    assert_eq!(registry_tables("scaffold56_central").trim(), "0");
+    success(run("valid", "migrate --database central --force"));
+    success(run("valid", "migrate --database central --force"));
+    assert_eq!(registry_tables("scaffold56_central").trim(), "3");
+    assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains')").trim(), "2");
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
+        "0"
+    );
+    // Exercise the actual published schema through NativeRegistry, not merely
+    // a second copy of the same templates.
+    let main = root.join("src/main.rs");
+    let mut main_source = fs::read_to_string(&main).unwrap();
+    main_source.push_str(&format!(
+        r#"
+#[cfg(test)]
+#[tokio::test]
+async fn opens_published_registry() -> laravel::Result<()> {{
+    use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
+    use rust_tenancy_lab::{{Authority, TenantId, run_central, persistent_registry::{{TenantMetadata, native::NativeRegistry}}}};
+    let central = ConnectionConfig::postgres(PostgresOptions::new()
+        .host("127.0.0.1").port({port}).username("postgres")
+        .password("fixture-admin").database("scaffold56_central").ssl_mode(SslMode::Disable));
+    let tenant = ConnectionConfig::postgres(PostgresOptions::new()
+        .host("127.0.0.1").port({port}).username("scaffold56_tenant_registry")
+        .password("fixture-tenant").database("scaffold56_tenant").ssl_mode(SslMode::Disable));
+    let issuer = Authority::new();
+    let verifier = issuer.verifier();
+    run_central(issuer.grant_central()?, async {{
+        let registry = NativeRegistry::initialize(&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let id: TenantId = "published-fixture".parse()?;
+        let record = registry.create(&id, &TenantMetadata::default()).await?;
+        let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
+        let reopened = NativeRegistry::open(&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        reopened.verify_current(record.revision()).await?;
+        assert_eq!(reopened.resolve_domain("fixture.example.test").await?.unwrap().tenant_id(), &id);
+        Ok::<_, laravel::Error>(())
+    }}).await??;
+    Ok(())
+}}
+"#
+    ));
+    fs::write(&main, main_source).unwrap();
+    cargo(
+        root,
+        &["test", "--locked", "--bin", "tenancy-install-fixture"],
+    );
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
+        "1"
+    );
+    success(run("valid", "migrate --database central --force"));
+    assert_eq!(
+        sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
+        "1"
+    );
     for _ in 0..2 {
         success(run("valid", "tenancy:install"));
     }
@@ -235,26 +317,38 @@ fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
         root.join("src/lib.rs"),
         r#"mod app; pub mod config; pub use app::configure;
 #[cfg(test)]
-#[path = "../database/tenancy_migrations/central/0001_create_tenants.rs"]
-pub mod staged_tenants;
-#[cfg(test)]
-#[path = "../database/tenancy_migrations/central/0002_create_domains.rs"]
-pub mod staged_domains;
-#[cfg(test)]
-#[path = "../database/tenancy_migrations/central/0003_create_native_leases.rs"]
-pub mod staged_leases;
-#[cfg(test)]
-#[path = "../database/tenancy_migrations/central/0004_create_native_fleet.rs"]
-pub mod staged_fleet;
-#[cfg(test)]
-#[path = "../database/tenancy_migrations/central/0005_create_native_receipts.rs"]
-pub mod staged_receipts;
-#[cfg(test)]
 mod tests {
-    use laravel::testing::MakesHttpRequests;
+    use laravel::{config::Env, config::database::ConnectionConfig, db::DatabaseManager,
+        testing::{MakesConsoleRequests, MakesHttpRequests}};
     #[tokio::test]
     async fn existing_health_route_still_works() {
         super::configure().create().get("/up").await.assert_ok();
+    }
+    #[tokio::test]
+    async fn ordinary_migrate_discovers_only_central_files() -> laravel::Result<()> {
+        let app = super::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+            .with_config(|config, _| {
+                let mut connection = ConnectionConfig::new("sqlite::memory:")
+                    .initialize("PRAGMA foreign_keys = ON");
+                connection.max_connections = 1;
+                config.database.default = "central".into();
+                config.database.connections.insert("central".into(), connection);
+            })
+            .create();
+        app.boot().await?;
+        let db = app.resolve::<DatabaseManager>().await.connection("central")?;
+        assert!(!db.schema().has_table("tenancy_meta").await?);
+        for _ in 0..2 {
+            app.command("migrate").await.assert_successful();
+        }
+        for table in ["tenants", "domains", "tenancy_meta"] {
+            assert!(db.schema().has_table(table).await?);
+        }
+        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(5));
+        assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
+        assert!(!db.schema().has_table("tenancy_fields").await?);
+        Ok(())
     }
 }"#,
     )
@@ -268,11 +362,19 @@ mod tests {
         &app,
         r#"use laravel::{Application, foundation::ApplicationBuilder};
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_migrations(migrations())
         .with_routing(|routing, _| { routing.health("/up"); })
 }
 "#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("build.rs"),
+        r#"fn main() { println!("cargo::rerun-if-changed=database/migrations"); }"#,
     )
     .unwrap();
     cargo(root, &["generate-lockfile"]);
@@ -301,16 +403,21 @@ pub fn configure() -> ApplicationBuilder {
         "src/models/tenant.rs",
         "src/models/domain.rs",
         "src/routes/tenant.rs",
-        "database/tenancy_migrations/central/0001_create_tenants.rs",
-        "database/tenancy_migrations/central/0002_create_domains.rs",
-        "database/tenancy_migrations/central/0003_create_native_leases.rs",
-        "database/tenancy_migrations/central/0004_create_native_fleet.rs",
-        "database/tenancy_migrations/central/0005_create_native_receipts.rs",
+        "database/migrations/0001_create_tenants.rs",
+        "database/migrations/0002_create_domains.rs",
+        "database/migrations/0003_create_native_leases.rs",
+        "database/migrations/0004_create_native_fleet.rs",
+        "database/migrations/0005_create_native_receipts.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
     }
-    assert!(root.join("database/tenant_migrations").is_dir());
+    assert!(root.join("database/migrations/tenant").is_dir());
+    fs::write(
+        root.join("database/migrations/tenant/0001_tenant_only.rs"),
+        "compile_error!(\"central migration discovery must not include tenant migrations\");",
+    )
+    .unwrap();
 
     for pass in 0..2 {
         if pass == 1 {
@@ -435,6 +542,57 @@ fn incompatible_existing_provider_is_never_overwritten() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "// unrelated user code");
     assert_eq!(fs::read_to_string(&main).unwrap(), MAIN);
     assert!(!root.join("src/config").exists());
+}
+
+#[test]
+fn refuses_legacy_migration_locations_before_publishing() {
+    for relative in [
+        "database/tenancy_migrations/central",
+        "database/tenant_migrations",
+    ] {
+        let dir = fixture();
+        let root = dir.path();
+        let old = root.join(relative);
+        fs::create_dir_all(&old).unwrap();
+        let migration = old.join("0001_create_tenants.rs");
+        fs::write(&migration, "// existing migration history").unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("legacy tenancy migration layout")
+        );
+        assert_eq!(
+            fs::read_to_string(&migration).unwrap(),
+            "// existing migration history"
+        );
+        assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+        assert!(!root.join("src/config").exists());
+        assert!(!root.join("database/migrations").exists());
+    }
+}
+
+#[test]
+fn refuses_relocated_or_conflicting_migration_without_other_writes() {
+    let dir = fixture();
+    let root = dir.path();
+    let central = root.join("database/migrations");
+    fs::create_dir_all(&central).unwrap();
+    let legacy = central.join("0001_create_tenants.rs");
+    let original = r#"use laravel::db::Connection;
+pub async fn migrate(db: &Connection) -> laravel::Result<()> {
+    db.schema().create("tenancy_native_tenants", |table| {
+        table.string("identity_hash").primary();
+    }).await
+}"#;
+    fs::write(&legacy, original).unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("existing migration differs"));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    assert!(!root.join("src/config").exists());
+    assert!(!central.join("0002_create_domains.rs").exists());
+    assert!(!central.join("tenant").exists());
 }
 
 #[test]

@@ -32,31 +32,31 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
-        "database/tenancy_migrations/central/0001_create_tenants.rs",
+        "database/migrations/0001_create_tenants.rs",
         include_str!("../templates/create_tenants.rs"),
         "migrate",
         false,
     ),
     (
-        "database/tenancy_migrations/central/0002_create_domains.rs",
+        "database/migrations/0002_create_domains.rs",
         include_str!("../templates/create_domains.rs"),
         "migrate",
         false,
     ),
     (
-        "database/tenancy_migrations/central/0003_create_native_leases.rs",
+        "database/migrations/0003_create_native_leases.rs",
         include_str!("../templates/create_native_leases.rs"),
         "migrate",
         false,
     ),
     (
-        "database/tenancy_migrations/central/0004_create_native_fleet.rs",
+        "database/migrations/0004_create_native_fleet.rs",
         include_str!("../templates/create_native_fleet.rs"),
         "migrate",
         false,
     ),
     (
-        "database/tenancy_migrations/central/0005_create_native_receipts.rs",
+        "database/migrations/0005_create_native_receipts.rs",
         include_str!("../templates/create_native_receipts.rs"),
         "migrate",
         false,
@@ -198,6 +198,21 @@ fn publish(path: &Path, contents: &str, present: bool) -> io::Result<()> {
     Ok(())
 }
 
+// The installer has no database connection or migration-history authority.
+// Refuse old locations rather than move files or create parallel migrations.
+fn check_migration_layout(root: &Path) -> io::Result<()> {
+    for relative in ["database/tenancy_migrations", "database/tenant_migrations"] {
+        let (path, present) = checked_path(root, relative, true)?;
+        if present {
+            return Err(at(
+                &path,
+                "legacy tenancy migration layout; preserve files and review migration history and schema before moving them (see installer README)",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn install(root: &Path) -> io::Result<()> {
     let root = root.canonicalize()?;
     check_manifest(&root)?;
@@ -239,20 +254,32 @@ fn install(root: &Path) -> io::Result<()> {
     }
 
     // Preflight every generated artifact before the first filesystem write.
+    check_migration_layout(&root)?;
     let mut plan = Vec::new();
     for (relative, contents, symbol, model) in PUBLISH {
         let (path, present) = checked_path(&root, relative, false)?;
         if present {
-            source::check_published(
-                &fs::read_to_string(&path).map_err(|e| at(&path, e))?,
-                symbol,
-                *model,
-            )
-            .map_err(|e| at(&path, e))?;
+            let existing = fs::read_to_string(&path).map_err(|e| at(&path, e))?;
+            if *symbol == "migrate" {
+                // A relocated old file can have the very same function and
+                // migration name. Preserve formatting/comments, but never
+                // accept altered executable migration content as a new schema.
+                let existing_tokens = existing.parse::<proc_macro2::TokenStream>();
+                let template_tokens = contents.parse::<proc_macro2::TokenStream>();
+                if !matches!((existing_tokens, template_tokens), (Ok(a), Ok(b)) if a.to_string() == b.to_string())
+                {
+                    return Err(at(
+                        &path,
+                        "existing migration differs from the current template; preserve it and review migration history and schema (see installer README)",
+                    ));
+                }
+            } else {
+                source::check_published(&existing, symbol, *model).map_err(|e| at(&path, e))?;
+            }
         }
         plan.push((path, *contents, present));
     }
-    let (tenant_migrations, _) = checked_path(&root, "database/tenant_migrations", true)?;
+    let (tenant_migrations, _) = checked_path(&root, "database/migrations/tenant", true)?;
 
     for (path, contents, present) in plan {
         publish(&path, contents, present)?;

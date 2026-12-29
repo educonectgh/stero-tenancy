@@ -1,5 +1,25 @@
 # Project status
 
+Issue #67 aligns native registry publication with Laravel 0.7.0's standard
+central and tenant migration paths and names the native tables
+`tenants`, `domains`, and `tenancy_meta`. Migration identity names are
+unchanged across all five published migrations. Previously applied layouts
+require a separately reviewed forward migration. The domains migration
+checks both predecessor schemas before creating its foreign key.
+
+On 2026-12-29 the reconciled PR #69 passed local registry, legacy upgrade,
+lease, fleet, receipt, shadow import, admission and configured installation
+tests on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. The installer
+suite passed, including SQLite discovery and the PostgreSQL scaffold.
+SQLite regressions cover malformed marker storage, trigger changes during
+the serial increment and tenant insert, and unrelated predecessor tables.
+Writers lock and validate the package-owned marker before incrementing it
+and verify the exact increment before tenant work. Quarantine and the
+committed serial lower bound remain local to each handle. This provides
+no cross-process rollback anchor or production sign-off.
+
+PR #59 proposes a unified typed configuration, ordered provider extension
+
 ## Native admission follow-up after #68
 
 On 2026-12-29 the [V5 tests](../src/persistent_registry/native/admission_tests.rs)

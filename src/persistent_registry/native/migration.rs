@@ -260,8 +260,8 @@ async fn snapshot(
 
 async fn require_empty(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     for sql in [
-        "SELECT COUNT(*) FROM tenancy_native_tenants",
-        "SELECT COUNT(*) FROM tenancy_native_domains",
+        "SELECT COUNT(*) FROM tenants",
+        "SELECT COUNT(*) FROM domains",
         "SELECT COUNT(*) FROM tenancy_native_leases",
         "SELECT COUNT(*) FROM tenancy_native_pending",
         "SELECT COUNT(*) FROM tenancy_native_maintenance",
@@ -351,8 +351,8 @@ impl NativeRegistry {
                 for (record,names) in &snapshot.records {
                     let id = record.tenant_id();
                     target.query(match target.driver() {
-                        Driver::Postgres => "INSERT INTO tenancy_native_tenants(identity_hash,identity_hex,revision,active,metadata) VALUES($1,$2,$3,$4,$5)",
-                        _ => "INSERT INTO tenancy_native_tenants(identity_hash,identity_hex,revision,active,metadata) VALUES(?,?,?,?,?)",
+                        Driver::Postgres => "INSERT INTO tenants(identity_hash,identity_hex,revision,active,metadata) VALUES($1,$2,$3,$4,$5)",
+                        _ => "INSERT INTO tenants(identity_hash,identity_hex,revision,active,metadata) VALUES(?,?,?,?,?)",
                     }).bind(key(id)).bind(hex(&id.canonical_bytes())).bind(record.revision().number())
                         .bind(i64::from(record.is_active())).bind(record.metadata().encode()?).statement().await?;
                     self.write_names(target,id,names).await?;
@@ -363,8 +363,8 @@ impl NativeRegistry {
                         return Err(RegistryError::CorruptRecord.into());
                     }
                 }
-                if target.query("SELECT COUNT(*) FROM tenancy_native_tenants").scalar::<i64>().await? != Some(i64::try_from(snapshot.records.len())?)
-                    || target.query("SELECT COUNT(*) FROM tenancy_native_domains").scalar::<i64>().await? != Some(i64::try_from(snapshot.preview.domains)?) {
+                if target.query("SELECT COUNT(*) FROM tenants").scalar::<i64>().await? != Some(i64::try_from(snapshot.records.len())?)
+                    || target.query("SELECT COUNT(*) FROM domains").scalar::<i64>().await? != Some(i64::try_from(snapshot.preview.domains)?) {
                     return Err(RegistryError::CorruptRecord.into());
                 }
                 source.verifier().require_central()?;

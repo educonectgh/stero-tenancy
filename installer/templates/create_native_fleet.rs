@@ -20,7 +20,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
             table.big_integer("enabled");
             table
                 .foreign("identity_hash")
-                .references("tenancy_native_tenants", "identity_hash");
+                .references("tenants", "identity_hash");
         })
         .await?;
     Ok(())
