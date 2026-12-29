@@ -22,9 +22,11 @@ use std::collections::HashSet;
 const VERSION: i64 = 1;
 const LEASE_VERSION: i64 = 2;
 const FLEET_VERSION: i64 = 3;
+const RECEIPT_VERSION: i64 = 4;
 
 mod fleet;
 mod leases;
+mod receipts;
 pub use fleet::{NativePending, NativePendingState};
 
 /// Canonical identity hash indexes a compact, dialect-neutral key. Always
@@ -174,6 +176,9 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
         tables.push(("tenancy_native_pending", "identity_hash"));
         tables.push(("tenancy_native_maintenance", "identity_hash"));
     }
+    if version >= RECEIPT_VERSION {
+        tables.push(("tenancy_native_receipts", "operation_id"));
+    }
     for (table, primary) in tables {
         let expected: &[(&str, usize)] = match table {
             "tenancy_native_meta" => &[
@@ -202,6 +207,15 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
                 ("stage", 0),
             ],
             "tenancy_native_maintenance" => &[("identity_hash", 64), ("enabled", 0)],
+            "tenancy_native_receipts" => &[
+                ("operation_id", 36),
+                ("identity_hash", 64),
+                ("identity_hex", 1),
+                ("revision", 0),
+                ("operation", 0),
+                ("outcome", 0),
+                ("evidence", 0),
+            ],
             _ => &[
                 ("identity_hash", 64),
                 ("identity_hex", 1),
@@ -296,6 +310,9 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
     if version >= FLEET_VERSION {
         fleet::verify_schema(tx).await?;
     }
+    if version >= RECEIPT_VERSION {
+        receipts::verify_schema(tx).await?;
+    }
     let valid = match tx.driver() {
         Driver::Sqlite => {
             tx.query("PRAGMA foreign_keys").scalar::<i64>().await? == Some(1)
@@ -373,6 +390,16 @@ impl NativeRegistry {
         attempt.finish(Self::try_initialize(authority, central, tenants, FLEET_VERSION).await)
     }
 
+    /// Initialize a fresh, explicit native receipt staging store.
+    pub async fn initialize_with_receipts(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Initialize, None, None);
+        attempt.finish(Self::try_initialize(authority, central, tenants, RECEIPT_VERSION).await)
+    }
+
     async fn try_initialize(
         authority: &AuthorityVerifier,
         central: &ConnectionConfig,
@@ -400,6 +427,9 @@ impl NativeRegistry {
                 }
                 if version >= FLEET_VERSION {
                     fleet::require_empty(tx).await?;
+                }
+                if version >= RECEIPT_VERSION && tx.query("SELECT COUNT(*) FROM tenancy_native_receipts").scalar::<i64>().await? != Some(0) {
+                    return Err(RegistryError::InvalidStore.into());
                 }
                 tx.query(match tx.driver() {
                 Driver::Postgres => "INSERT INTO tenancy_native_meta(singleton, store_id, schema_version, serial) VALUES (1, $1, $2, 0)",
@@ -451,6 +481,16 @@ impl NativeRegistry {
     ) -> laravel::Result<Self> {
         let attempt = authority.attempt(Action::Open, None, None);
         attempt.finish(Self::try_open(authority, central, tenants, FLEET_VERSION).await)
+    }
+
+    /// Open only the explicit native receipt schema. No version cutover.
+    pub async fn open_with_receipts(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Open, None, None);
+        attempt.finish(Self::try_open(authority, central, tenants, RECEIPT_VERSION).await)
     }
 
     async fn try_open(
@@ -722,6 +762,9 @@ impl NativeRegistry {
         retire: bool,
     ) -> laravel::Result<RegistryRecord> {
         let record = self.current(tx, expected).await?;
+        if self.version >= RECEIPT_VERSION {
+            self.require_no_unresolved_receipt(tx, &record).await?;
+        }
         if expected.number() == i64::MAX {
             return Err(RegistryError::RevisionExhausted.into());
         }

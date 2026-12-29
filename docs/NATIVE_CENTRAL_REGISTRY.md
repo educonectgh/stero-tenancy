@@ -97,6 +97,47 @@ wrong-version refusal, maintenance admission/rotation and reopening.
 External placement, pool/cleanup, receipts and operational recovery
 remain separate gates.
 
+## Native V4 receipt staging (partial roadmap step 5)
+
+The additional `create_native_receipts.rs` template requires a fresh
+disposable native store explicitly initialized/opened with
+`initialize_with_receipts` / `open_with_receipts`. It does not upgrade
+an existing marker. `record_trusted_database_operation` is an experimental
+central boundary for a trusted, lazy application effect that verifies its
+own physical target. It commits a pending receipt before polling the
+effect, refuses conflicting operation IDs or outstanding leases, catches
+only positively acknowledged outcomes, and never retries unresolved work.
+Pending or unconfirmed receipts deny native admissions and revision
+mutations. Replays of the exact succeeded operation do not poll the
+effect again. The acknowledgement is not independent proof that storage
+was physically changed; native resource adapters still need integration.
+
+Read `database_events` in matching central scope after a restart.
+The absence of a process-local handle or a timestamp is not evidence all
+remote workers and native effects stopped. **No native release/reconcile
+method is exposed.** Legacy SQLite offline reconciliation uses a trusted
+local filesystem guard and cannot be transplanted to distributed server
+stores. Recovery release requires a reviewed deployment-wide worker and
+resource fence and independent physical-effect inspection. Until that
+gate exists, retain all uncertain receipts/leases and keep the native
+runtime disabled. Pending provisioning is not activated by receipts.
+
+Run these new fixtures with disposable data only. For server tests create
+a fresh loopback database named `tenancy_native_receipts` with the same
+isolated test account/environment requirements as above:
+
+```sh
+cargo test --locked --all-features --lib native_sqlite_receipts
+cargo test --locked --all-features --lib native_postgres_receipts -- --ignored
+cargo test --locked --all-features --lib native_mysql_receipts -- --ignored
+cargo test --locked --all-features --lib native_mariadb_receipts -- --ignored
+```
+
+These cover receipt admission exclusion, exact replay, uncertain failures,
+cancelled effect retention, independent issuer/pool observation and restart.
+They simulate effects; they do not verify actual physical provisioning,
+migration or destructive changes.
+
 ## Setup and boundaries
 
 - Publish the central migration templates from the configured installer and review them before applying them with Laravel on the dedicated central connection. Do not apply them to tenant databases or adopt existing tables.

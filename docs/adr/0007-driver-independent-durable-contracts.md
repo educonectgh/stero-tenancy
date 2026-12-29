@@ -105,6 +105,17 @@ the same store, tenant and revision. Losing this scope leaves the
 lease for reconciliation. No token can be reconstructed from a drain
 report. The public runtime still binds to the legacy SQLite registry.
 
+## Steps 4 and 5 (2026-12-29)
+
+V3 keeps cancelled reservations as tombstones. Maintenance changes
+rotate revisions under the same marker used for admission. V4 adds
+receipt quarantine. Successful historical operations can be inspected
+after rotation. Deletion requires a retired tenant and unresolved work
+prevents revision changes. Future receipts and contradictory lifecycle
+history fail closed. Only a trusted adapter can acknowledge an effect.
+The SQLite process guard cannot demonstrate that remote workers have
+stopped, so no native administrative release is available.
+
 ## Roadmap increments (in dependency order)
 
 2. Tenant lifecycle, revision CAS and authority.
