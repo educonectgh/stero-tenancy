@@ -53,6 +53,36 @@ impl fmt::Display for ProvisioningError {
     }
 }
 
+impl super::maintenance::ServerLifecycle for PostgresProvisioner {
+    fn registry(&self) -> &Arc<SqliteRegistry> {
+        &self.registry
+    }
+
+    fn has_allocation(&self, id: &TenantId) -> bool {
+        self.targets.contains_key(id)
+    }
+
+    async fn maintain_fleet_target(
+        &self,
+        expected: &RegistryRevision,
+        migrations: &[Migration],
+        seeders: &[Seeder],
+        operation: Operation,
+        mode: Mode,
+    ) -> laravel::Result<Report> {
+        super::maintenance::maintain_server_fleet_target(
+            &self.registry,
+            expected,
+            migrations,
+            seeders,
+            operation,
+            mode,
+            async |plan| self.maintain_observed(expected, plan).await,
+        )
+        .await
+    }
+}
+
 impl PostgresProvisioner {
     /// Prepare an allowlist of exact names using a dedicated namespace prefix.
     /// The admin connects to an independently managed control database.

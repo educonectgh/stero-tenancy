@@ -13,6 +13,92 @@ use rust_tenancy_lab::{
 };
 use tokio::sync::oneshot;
 
+#[path = "support/fleet_lifecycle.rs"]
+mod fleet_lifecycle;
+
+#[tokio::test]
+async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Result<()> {
+    use laravel::str::Uuid;
+    use rust_tenancy_lab::{
+        database::{PostgresProvisioner, ServerAllocation},
+        durable::console::FleetConsole,
+    };
+
+    let options = PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(std::env::var("TENANCY_POSTGRES_PORT")?.parse()?)
+        .username("postgres")
+        .password("fixture-admin")
+        .database("postgres")
+        .ssl_mode(SslMode::Disable);
+    let admin = native(options.clone())?;
+    admin
+        .query("CREATE DATABASE fleet55_central")
+        .unprepared()
+        .await?;
+    admin.close().await;
+    let central = options.clone().database("fleet55_central");
+    fleet_lifecycle::central_fixture(native(central.clone())?).await?;
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let (registry, provisioner) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(&issuer.verifier(), directory.path().join("registry.db"))
+                .await?,
+        );
+        registry.install_database_events().await?;
+        let a = "a".parse::<TenantId>()?;
+        let b = "b".parse::<TenantId>()?;
+        let a_record = registry.create(&a, &TenantMetadata::default()).await?;
+        let b_record = registry.create(&b, &TenantMetadata::default()).await?;
+        // An active registry row without a configured server allocation is
+        // excluded from --all and rejected when selected explicitly.
+        registry
+            .create(&"unmapped".parse()?, &TenantMetadata::default())
+            .await?;
+        let provisioner = Arc::new(PostgresProvisioner::new(
+            registry.clone(),
+            central,
+            "fleet55_",
+            "_db",
+            [
+                ServerAllocation {
+                    tenant: a,
+                    database_component: "a".into(),
+                    runtime_role: "fleet55_a".into(),
+                    allocation_id: Uuid::from_u128(551),
+                },
+                ServerAllocation {
+                    tenant: b,
+                    database_component: "b".into(),
+                    runtime_role: "fleet55_b".into(),
+                    allocation_id: Uuid::from_u128(552),
+                },
+            ],
+        )?);
+        for record in [&a_record, &b_record] {
+            provisioner.prepare_runtime_login(record.revision()).await?;
+            provisioner.create(record.revision()).await?;
+        }
+        Ok::<_, laravel::Error>((registry, provisioner))
+    })
+    .await??;
+    let (migrations, seeders) = fleet_lifecycle::manifests();
+    let service = FleetConsole::new(
+        DurableAuthority::new(issuer.clone(), registry.clone())?,
+        Arc::new(fleet_lifecycle::Admin),
+    )
+    .with_postgres_lifecycle(provisioner, migrations, seeders)?;
+    fleet_lifecycle::exercise(
+        service,
+        &issuer,
+        &registry,
+        |name| native(options.clone().database(name)),
+        true,
+    )
+    .await
+}
+
 #[derive(db::FromRow)]
 struct Record {
     marker: String,

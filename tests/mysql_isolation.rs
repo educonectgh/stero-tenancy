@@ -13,6 +13,94 @@ use rust_tenancy_lab::{
 };
 use tokio::sync::oneshot;
 
+#[path = "support/fleet_lifecycle.rs"]
+mod fleet_lifecycle;
+
+#[tokio::test]
+async fn mysql_compatible_fleet_lifecycle_uses_actual_console_provider() -> laravel::Result<()> {
+    use laravel::str::Uuid;
+    use rust_tenancy_lab::{
+        database::{MySqlProvisioner, ServerAllocation},
+        durable::console::FleetConsole,
+    };
+
+    let flavor = match std::env::var("TENANCY_MYSQL_FLAVOR")?.as_str() {
+        "mysql" => MySqlFlavor::MySql,
+        "mariadb" => MySqlFlavor::MariaDb,
+        _ => return Err(std::io::Error::other("invalid fixture dialect").into()),
+    };
+    let options = MySqlOptions::new()
+        .host("127.0.0.1")
+        .port(std::env::var("TENANCY_MYSQL_PORT")?.parse()?)
+        .password("fixture-admin")
+        .ssl_mode(SslMode::Disable);
+    let admin = native(flavor, options.clone())?;
+    admin
+        .query("CREATE DATABASE fleet55_central")
+        .unprepared()
+        .await?;
+    admin.close().await;
+    let central = options.clone().database("fleet55_central");
+    fleet_lifecycle::central_fixture(native(flavor, central.clone())?).await?;
+    let directory = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let (registry, provisioner) = run_central(issuer.grant_central()?, async {
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(&issuer.verifier(), directory.path().join("registry.db"))
+                .await?,
+        );
+        registry.install_database_events().await?;
+        let a = "a".parse::<TenantId>()?;
+        let b = "b".parse::<TenantId>()?;
+        let a_record = registry.create(&a, &TenantMetadata::default()).await?;
+        let b_record = registry.create(&b, &TenantMetadata::default()).await?;
+        registry
+            .create(&"unmapped".parse()?, &TenantMetadata::default())
+            .await?;
+        let provisioner = Arc::new(MySqlProvisioner::new(
+            registry.clone(),
+            flavor,
+            central,
+            "fleet55_",
+            "_db",
+            [
+                ServerAllocation {
+                    tenant: a,
+                    database_component: "a".into(),
+                    runtime_role: "fleet55_a".into(),
+                    allocation_id: Uuid::from_u128(551),
+                },
+                ServerAllocation {
+                    tenant: b,
+                    database_component: "b".into(),
+                    runtime_role: "fleet55_b".into(),
+                    allocation_id: Uuid::from_u128(552),
+                },
+            ],
+        )?);
+        for record in [&a_record, &b_record] {
+            provisioner.prepare_runtime_login(record.revision()).await?;
+            provisioner.create(record.revision()).await?;
+        }
+        Ok::<_, laravel::Error>((registry, provisioner))
+    })
+    .await??;
+    let (migrations, seeders) = fleet_lifecycle::manifests();
+    let service = FleetConsole::new(
+        DurableAuthority::new(issuer.clone(), registry.clone())?,
+        Arc::new(fleet_lifecycle::Admin),
+    )
+    .with_mysql_lifecycle(provisioner, migrations, seeders)?;
+    fleet_lifecycle::exercise(
+        service,
+        &issuer,
+        &registry,
+        |name| native(flavor, options.clone().database(name)),
+        false,
+    )
+    .await
+}
+
 #[derive(db::FromRow)]
 struct Record {
     marker: String,
