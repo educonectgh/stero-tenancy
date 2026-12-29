@@ -160,12 +160,41 @@ fn incompatible_config_is_preserved_and_reported_before_editing_the_app() {
     let root = dir.path();
     fs::create_dir(root.join("src/config")).unwrap();
     let config = root.join("src/config/tenancy.rs");
-    fs::write(&config, "// custom config").unwrap();
-    let result = install(root);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("tenancy.rs"));
-    assert_eq!(fs::read_to_string(config).unwrap(), "// custom config");
-    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    for source in ["// custom config", "pub fn configure(_: u8, _: u8) {}"] {
+        fs::write(&config, source).unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("tenancy.rs"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), source);
+        assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    }
+}
+
+#[test]
+fn unrelated_tenancy_callback_does_not_replace_the_managed_callback() {
+    let dir = fixture();
+    let root = dir.path();
+    let main = root.join("src/main.rs");
+    let source = MAIN.replace(
+        "Application::configure().create()",
+        "Application::configure().with_config(tenancy::configure).create()",
+    );
+    fs::write(&main, format!("{source}\nmod tenancy {{ pub fn configure(_: &mut laravel::config::Config, _: &laravel::config::Env) {{}} }}\n")).unwrap();
+    success(install(root));
+    let updated = fs::read_to_string(&main).unwrap();
+    assert_eq!(
+        updated.matches(".with_config(tenancy::configure)").count(),
+        1
+    );
+    assert_eq!(
+        updated
+            .matches(".with_config(tenancy_config::configure)")
+            .count(),
+        1
+    );
+    assert!(root.join("src/config/tenancy.rs").is_file());
+    success(install(root));
+    assert_eq!(fs::read_to_string(main).unwrap(), updated);
 }
 
 #[cfg(unix)]

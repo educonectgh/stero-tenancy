@@ -41,6 +41,8 @@ which requires an authorized schema adapter.
 Run against a trusted checkout with no concurrent edits. The installer recognizes
 its own registration after formatting. It keeps existing config files and
 expects a visible `pub fn configure(config: &mut Config, env: &Env)` entry point.
+Use Laravel's `Config` and `Env` types directly or import them by name from
+`laravel::config` so the installer can check the signature before editing.
 It stages each update in the destination directory. If writing the builder
 fails after the config was created, fix the reported path and retry.
 The installer leaves the host manifest and lockfile alone.
@@ -48,7 +50,10 @@ The installer leaves the host manifest and lockfile alone.
 Source layouts that construct the builder in a variable, a macro or a custom
 factory are unsupported. Use direct provider and config registrations in the
 returned chain. The installer cannot resolve arbitrary aliases or registrations
-hidden in other functions. It rejects duplicate recognized registrations,
+hidden in other functions. It recognizes a direct tenancy config callback
+when its module points to `config/tenancy.rs` with `#[path]`. If it cannot
+identify the file for an existing tenancy callback, it reports the ambiguity.
+It rejects duplicate recognized registrations,
 unparseable source and symlinks at managed paths.
 
 Run `cargo test --locked --manifest-path installer/Cargo.toml` from the
