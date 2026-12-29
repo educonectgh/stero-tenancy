@@ -1,5 +1,14 @@
 # Project status
 
+PR #59 proposes a unified typed configuration, ordered provider extension
+selection and installer publishing of application model/route/central schema
+templates. The existing configured report runtime consumes the unified
+settings. Privileged lifecycle/resource implementations require explicit
+trusted factories; the generated host does not automatically provision or
+authorize tenants. The native central schema templates are staged pending the
+separate central registry work. New regression tests are supplied but not
+executed in the Cargo-less review environment; no new parity gate is claimed.
+
 Issue #47 adds a [standalone installer](../installer/README.md) for Laravel
 for Rust 0.7.0. It wires the console provider and default configuration in
 the host source before the application boots. Central schema installation

@@ -1,14 +1,34 @@
 use laravel::config::{Config, Env};
-use rust_tenancy_lab::provider::Tenancy;
+use rust_tenancy_lab::{
+    TenantKeyKind,
+    persistent_registry::BuiltinIdGenerator,
+    provider::{DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
+};
+use super::{tenancy_tenant_model::Tenant, tenancy_domain_model::Domain};
 
 /// No tenant or command is authorized until explicitly configured.
 pub fn configure(config: &mut Config, _env: &Env) {
-    // Replace the unselected profile with TenancyProfile::new::<YourTenant,
-    // YourDomain>(adapter, key_kind, id_generation). See docs/TENANCY_CONFIG.md.
-    // The tenant engine is independent of the central database connection.
-    config.set(rust_tenancy_lab::provider::TenancyProfile::default());
-    config.set(Tenancy {
-        tenants: vec![],
-        permissions: vec![],
-    });
+    // Postgres requires postgres; MySql and MariaDb require mysql.
+    let mut tenancy = TenancyConfig::new(TenancyProfile::new::<Tenant, Domain>(
+        DatabaseAdapter::Sqlite,
+        TenantKeyKind::Uuid,
+        IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
+    ));
+
+    // Existing database names/templates, strategy and generated name policy.
+    // tenancy.database.central_connection = Some("central".into());
+    // tenancy.database.tenant_template = Some("tenant_template".into());
+    // Choose named implementations registered in TenantServiceProvider.
+    // No HTTP ingress, provisioning, resource or operator authority by default.
+    // tenancy.identification = Some(...); // verified hosts and explicit routes
+    // tenancy.extensions.push(Selection::new(Facility::Identification, "app"));
+    // Add Database, CentralRegistry, Lifecycle, Fleet, Pending, Bootstrapper,
+    // Cache, Redis, Filesystem, Sessions, Queue, TenantPreferences, Mail, Urls,
+    // Logging, Broadcasting, Search, ResourceSync, Impersonation,
+    // Authentication, Monitoring, Frontend, Routes or Feature selections.
+    // Additional typed settings for those implementations belong here too.
+    tenancy.reports.tenants = vec![];
+    tenancy.reports.permissions = vec![];
+    tenancy.servers.tenants = vec![];
+    config.set(tenancy);
 }

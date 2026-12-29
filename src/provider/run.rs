@@ -1,5 +1,5 @@
 //! Configured, read-only console work on existing tenant databases.
-use super::{DatabaseAdapter, TenancyProfile};
+use super::{DatabaseAdapter, TenancyConfig, TenancyProfile};
 use crate::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
@@ -7,7 +7,7 @@ use crate::{
 };
 use laravel::{
     Result,
-    config::{Section, database::ConnectionConfig},
+    config::database::ConnectionConfig,
     console::{Command, Console, clap},
     container::Registrar,
 };
@@ -185,6 +185,17 @@ impl Runtime {
 
 pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
+        if let Some(config) = app.config().get::<TenancyConfig>() {
+            if app.config().get::<Tenancy>().is_some()
+                || app.config().get::<ServerTenancy>().is_some()
+                || app.config().get::<TenancyProfile>().is_some()
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            config.validate()?;
+            return Runtime::build(&config.reports, Some(&config.servers), Some(&config.identity))
+                .map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
+        }
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
         let servers = app.config().get::<ServerTenancy>();
         let profile = app.config().get::<TenancyProfile>();
@@ -215,10 +226,15 @@ pub(super) struct Run {
 
 #[laravel::console::command]
 impl Run {
-    async fn handle(self, config: Section<Tenancy>, console: &mut Console) -> Result<u8> {
+    async fn handle(self, console: &mut Console) -> Result<u8> {
         if current_tenant() != Err(ScopeError::Missing) {
             return Err(ScopeError::Conflict.into());
         }
+        let host = laravel::config();
+        let config = match host.get::<TenancyConfig>() {
+            Some(config) => &config.reports,
+            None => host.get::<Tenancy>().ok_or(ScopeError::Missing)?,
+        };
         let uid = rustix::process::getuid();
         let effective_uid = rustix::process::geteuid();
         let rule = config

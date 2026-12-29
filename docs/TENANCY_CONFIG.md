@@ -1,7 +1,70 @@
-# Tenant configuration
+# Tenant configuration and provider
 
-The installer generates `src/config/tenancy.rs`. Replace its unselected
-`TenancyProfile::default()` with a profile for your own models. For example,
+New installations publish the configuration, application provider, logical
+tenant/domain models, tenant route module and staged central migration files.
+The generated `TenancyConfig` selects UUIDv7 and dedicated SQLite as a starter;
+it grants no access, creates no database and does not mount tenant routes.
+Change the adapter to PostgreSQL, MySQL or MariaDB with the corresponding
+Cargo feature. `ConfiguredTenancyProvider` registers the console provider once
+and validates the entire named extension selection before invoking factories.
+
+## One application-owned settings file
+
+Use `TenancyConfig::new(profile)` and edit `database`, `identification`,
+`reports`, `servers` and `extensions`. The `database` section selects named
+central/template connections, dedicated/PG-schema/shared-row strategy and
+name prefix/suffix. Only the existing dedicated reports are automatically
+wired. A shared strategy requires an explicit PostgreSQL implementation.
+Use `identification::Config` for exact central/entry hosts, suffixes, origins,
+headers, query inputs, allowed columns, relations, timeout and route modes.
+`ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
+configuration and the host's trusted authority, directory, policy and pipeline.
+Never mount protected routes without the admitted route plan/strict router.
+
+The application provider registers named native service constructors using
+`.extension(Facility::Cache, "app-cache", |registrar, settings| { ... })` (or
+`.ingress` for identification). In `src/config/tenancy.rs` enable it using
+`tenancy.extensions.push(Selection::new(Facility::Cache, "app-cache"))`.
+An unregistered selection, duplicate selection, conflicting database strategy,
+or missing driver feature blocks boot; an unselected factory never runs.
+Factories run in configuration order and must only register services, not
+perform DDL or issue grants. Keep built-in resource authorization, bootstrap
+dependency checks, per-execution activations and cleanup intact.
+
+| Facility selections | Existing interfaces to bind in the provider |
+| --- | --- |
+| CentralRegistry, Database, Fleet, Lifecycle, Pending | Durable registry, provisioners, fleet console, lifecycle/pool operations |
+| Identification, Routes, Bootstrapper | `Gateway`, explicit route plan, `Pipeline` |
+| Cache, Redis, Filesystem, Sessions, Queue | Guarded resources and ID-only job registry |
+| TenantPreferences, Mail, Urls, Logging, Broadcasting, Search | Scoped context, delivery and application adapters |
+| ResourceSync, Impersonation, Authentication, Monitoring, Frontend, Feature | Existing opt-in APIs or application-specific adapters |
+
+Define typed application configuration sections for factory-specific options
+such as cache store/prefix, disks and roots, queue transport, session policy,
+pending count, migrations/seeders, and lifecycle choices in the same file.
+This is an extension-selection and validation boundary, not a claim that every
+listed facility has an automatic package factory or production-ready backend.
+No new resource backend or unguarded native global helper is implied.
+
+## Published schema/model boundary
+
+`src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
+contracts and are deliberately not unrestricted ORM writers. The installer
+publishes native Laravel migration templates under
+`database/tenancy_migrations/central/`, separately from Laravel's usual
+application migrations, and an empty `database/tenant_migrations/` directory.
+The native registry tables are staged for the independently reviewed
+driver-independent registry implementation. Do **not** register/run them as
+a second authoritative central registry or switch existing tenants to them.
+The present durable registry remains SQLite; its leases, domain ownership,
+operation journals and reconciliation are not moved by a configuration flag.
+The central install command and configured central schema authorization are
+separate from source publishing. Existing files and custom edits are preserved.
+
+## Legacy profile API
+
+Existing hosts may keep separate `TenancyProfile`, `Tenancy` and `ServerTenancy`
+sections. Do not mix those sections with `TenancyConfig`. For example,
 with application-owned `School` and `SchoolDomain` implementing `TenantModel`
 and `TenantDomain` and returning UUID keys:
 

@@ -16,8 +16,9 @@ use rust_tenancy_lab::{
     TenantDomain, TenantKeyKind, TenantModel,
     database::TenantConnection,
     provider::{
-        ConfiguredTenantConnection, DatabaseAdapter, IdGeneration, RunPermission, ServerTenancy,
-        Tenancy, TenancyConsoleProvider, TenancyProfile,
+        ConfiguredTenantConnection, ConfiguredTenancyProvider, DatabaseAdapter, Facility,
+        IdGeneration, RunPermission, Selection, ServerTenancy, Tenancy, TenancyConfig,
+        TenancyConsoleProvider, TenancyProfile,
     },
     run_central,
 };
@@ -106,6 +107,52 @@ impl TenantDomain for SchoolDomain {
 
 fn text_profile(adapter: DatabaseAdapter) -> TenancyProfile {
     TenancyProfile::new::<School, SchoolDomain>(adapter, TenantKeyKind::Text, IdGeneration::ModelAssigned)
+}
+
+#[tokio::test]
+async fn unified_config_selects_report_and_only_registered_extensions() -> laravel::Result<()> {
+    use std::sync::Arc;
+    let root = tempfile::tempdir()?;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.reports = fixture(root.path()).await?;
+    settings.extensions.push(Selection::new(Facility::Feature, "selected"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let provider = ConfiguredTenancyProvider::default()
+        .extension(Facility::Feature, "selected", move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .extension(Facility::Feature, "disabled", |_, _| panic!("disabled extension ran"));
+    let app = Application::configure().replace_env(Env::default())
+        .with_providers(move |providers| { providers.add(provider); })
+        .with_config(move |config, _| { config.set(settings); config.set(AtomicUsize::new(0)); })
+        .create();
+    app.boot().await?;
+    app.command(RUN).await.assert_successful();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(app.config().section::<AtomicUsize>().load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_extensions_fail_before_registration() {
+    use std::sync::Arc;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.extensions.push(Selection::new(Facility::Feature, "present"));
+    settings.extensions.push(Selection::new(Facility::Cache, "missing"));
+    let count = Arc::new(AtomicUsize::new(0));
+    let captured = count.clone();
+    let provider = ConfiguredTenancyProvider::default().extension(Facility::Feature, "present", move |_, _| {
+        captured.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    let app = Application::configure().replace_env(Env::default())
+        .with_providers(move |providers| { providers.add(provider); })
+        .with_config(move |config, _| { config.set(settings); })
+        .create();
+    assert!(app.boot().await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

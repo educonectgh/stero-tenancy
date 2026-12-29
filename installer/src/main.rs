@@ -12,6 +12,13 @@ use tempfile::NamedTempFile;
 
 const CONFIG: &str = include_str!("../templates/tenancy.rs");
 const PROVIDER: &str = include_str!("../templates/tenant_service_provider.rs");
+const PUBLISH: &[(&str, &str, &str, bool)] = &[
+    ("src/models/tenant.rs", include_str!("../templates/tenant.rs"), "Tenant", true),
+    ("src/models/domain.rs", include_str!("../templates/domain.rs"), "Domain", true),
+    ("src/routes/tenant.rs", include_str!("../templates/tenant_routes.rs"), "routes", false),
+    ("database/tenancy_migrations/central/0001_create_tenants.rs", include_str!("../templates/create_tenants.rs"), "migrate", false),
+    ("database/tenancy_migrations/central/0002_create_domains.rs", include_str!("../templates/create_domains.rs"), "migrate", false),
+];
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -118,6 +125,32 @@ fn at(path: &Path, error: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("{}: {error}", path.display()))
 }
 
+fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(PathBuf, bool)> {
+    let path = root.join(relative);
+    // Examine every parent to reject symlink traversal before publishing.
+    let mut parent = root.to_owned();
+    let mut segments = Path::new(relative).components().peekable();
+    while let Some(segment) = segments.next() {
+        parent.push(segment.as_os_str());
+        if segments.peek().is_some() { exists(&parent, true)?; }
+    }
+    let present = exists(&path, directory)?;
+    Ok((path, present))
+}
+
+fn publish(path: &Path, contents: &str, present: bool) -> io::Result<()> {
+    if present {
+        println!("Preserved {}", path.display());
+    } else {
+        let parent = path.parent().ok_or_else(|| at(path, "missing parent"))?;
+        fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
+        stage(path, contents).map_err(|e| at(path, e))?
+            .persist_noclobber(path).map_err(|e| at(path, e))?;
+        println!("Created {}", path.display());
+    }
+    Ok(())
+}
+
 fn install(root: &Path) -> io::Result<()> {
     let root = root.canonicalize()?;
     check_manifest(&root)?;
@@ -141,6 +174,7 @@ fn install(root: &Path) -> io::Result<()> {
     let original = fs::read_to_string(&entry).map_err(|e| at(&entry, e))?;
     let updated = source::register(&original, function)
         .map_err(|e| io::Error::other(format!("unsupported layout in {}: {e}", entry.display())))?;
+    let updated = source::register_published_modules(&updated).map_err(|e| at(&entry, e))?;
     let dir = src.join("config");
     let config = dir.join("tenancy.rs");
     let present = exists(&dir, true)? && exists(&config, false)?;
@@ -156,6 +190,23 @@ fn install(root: &Path) -> io::Result<()> {
         let existing = fs::read_to_string(&provider).map_err(|e| at(&provider, e))?;
         source::check_provider(&existing).map_err(|e| at(&provider, e))?;
     }
+
+    // Preflight every generated artifact before the first filesystem write.
+    let mut plan = Vec::new();
+    for (relative, contents, symbol, model) in PUBLISH {
+        let (path, present) = checked_path(&root, relative, false)?;
+        if present {
+            source::check_published(&fs::read_to_string(&path).map_err(|e| at(&path, e))?, symbol, *model)
+                .map_err(|e| at(&path, e))?;
+        }
+        plan.push((path, *contents, present));
+    }
+    let (tenant_migrations, _) = checked_path(&root, "database/tenant_migrations", true)?;
+
+    for (path, contents, present) in plan {
+        publish(&path, contents, present)?;
+    }
+    fs::create_dir_all(&tenant_migrations).map_err(|e| at(&tenant_migrations, e))?;
 
     // Publish application-owned files before the entry-point change. A retry
     // preserves either file if the later source replacement fails.

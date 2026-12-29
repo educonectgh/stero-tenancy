@@ -1,4 +1,19 @@
-# Install the tenancy console provider
+# Publish the tenancy application integration
+
+New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
+and a configured provider. The installer also publishes `src/models/tenant.rs`,
+`src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
+templates in `database/tenancy_migrations/central/`, and an empty
+`database/tenant_migrations/` directory. Model and route modules are wired in
+the supported entry point; the route is not implicitly mounted. The central
+templates are staged outside the ordinary Laravel migration set until the
+driver-independent registry is reviewed and explicitly selected. Neither
+publishing nor provider boot executes database changes.
+
+Existing customized config/provider/model/route/migration files are retained;
+an older generated provider can continue operating in legacy mode. Upgrade
+its config and provider together using the new templates; never silently replace
+explicit authorization or register an additional provider.
 
 Run the standalone command from this checkout. The installer builds independently
 of the host, so it works before the host has any tenancy commands or config.
@@ -33,8 +48,9 @@ declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
 Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
-list. The [generated config](templates/tenancy.rs) starts with empty tenant
-and permission lists. Follow the [report guide](../src/README.md#running-a-tenant-report)
+list. The [generated config](templates/tenancy.rs) starts with UUIDv7 and
+dedicated SQLite, empty tenant/permission lists, and no selected extensions.
+Follow the [configuration guide](../docs/TENANCY_CONFIG.md)
 to authorize specific commands. The standalone installer never boots the
 application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` remains the central schema command,
