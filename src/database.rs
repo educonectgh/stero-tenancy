@@ -484,13 +484,62 @@ pub struct TenantConnection {
 
 impl TenantConnection {
     /// Force a guarded schema read before dispatching a configured command.
-    pub(crate) async fn verify_sqlite(&self) -> laravel::Result<()> {
+    pub(crate) async fn verify_configured(&self) -> laravel::Result<()> {
         self.protected(async {
-            self.connection
-                .query("SELECT count(*) FROM sqlite_schema")
-                .scalar::<i64>()
-                .await?
-                .ok_or(ScopeError::Unavailable)?;
+            match &self.connection.configuration().source {
+                Source::Sqlite(_) => {
+                    self.connection
+                        .query("SELECT count(*) FROM sqlite_schema")
+                        .scalar::<i64>()
+                        .await?
+                        .ok_or(ScopeError::Unavailable)?;
+                }
+                #[cfg(feature = "postgres")]
+                Source::Postgres(options) => {
+                    let name = self
+                        .connection
+                        .query("SELECT current_database()")
+                        .scalar::<String>()
+                        .await?;
+                    let account = self
+                        .connection
+                        .query("SELECT current_user::text")
+                        .scalar::<String>()
+                        .await?;
+                    if name.as_deref() != options.database.as_deref()
+                        || account.as_deref() != Some(options.username.as_str())
+                    {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                }
+                #[cfg(feature = "mysql")]
+                Source::MySql(options) | Source::MariaDb(options) => {
+                    let name = self
+                        .connection
+                        .query("SELECT DATABASE()")
+                        .scalar::<String>()
+                        .await?;
+                    let account = self
+                        .connection
+                        .query("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)")
+                        .scalar::<String>()
+                        .await?;
+                    let version = self
+                        .connection
+                        .query("SELECT VERSION()")
+                        .scalar::<String>()
+                        .await?
+                        .ok_or(ScopeError::Unavailable)?;
+                    if name.as_deref() != options.database.as_deref()
+                        || account.as_deref() != Some(options.username.as_str())
+                        || version.contains("MariaDB")
+                            != matches!(&self.connection.configuration().source, Source::MariaDb(_))
+                    {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                }
+                _ => return Err(ScopeError::Unavailable.into()),
+            }
             Ok(())
         })
         .await

@@ -92,6 +92,102 @@ impl ServerPoolLimits {
 }
 
 impl TenantDatabases {
+    /// Static, read-only configured console databases. A typed source is
+    /// mandatory; discard no endpoint overrides silently. The host must
+    /// provision distinct dedicated databases and read-only logins.
+    pub(crate) fn configured_servers(
+        authority: &AuthorityVerifier,
+        bindings: Vec<(TenantId, String, ConnectionConfig)>,
+    ) -> laravel::Result<Self> {
+        let mut config = Database::default();
+        let mut names = HashMap::new();
+        let mut owners = HashMap::new();
+        let mut databases = HashSet::new();
+        let mut accounts = HashSet::new();
+        for (tenant, name, requested) in bindings {
+            if requested.write.is_some()
+                || requested.read.is_some()
+                || requested.password_provider.is_some()
+                || !requested.init_sql.is_empty()
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            let (database, account, mut connection) = match &requested.source {
+                #[cfg(feature = "postgres")]
+                Source::Postgres(options) => {
+                    let db = options.database.as_deref().unwrap_or_default();
+                    if !super::postgres::identifier(db)
+                        || matches!(db, "postgres" | "template0" | "template1")
+                        || !super::postgres::identifier(&options.username)
+                        || options.username == "postgres"
+                        || !valid_host(&options.host)
+                        || !verified_transport(&options.host, options.ssl_mode)
+                        || options.ssl_client_cert.is_some() != options.ssl_client_key.is_some()
+                        || options
+                            .password
+                            .as_ref()
+                            .is_some_and(|p| p.is_empty() || p.contains('\0'))
+                        || (options.password.is_none() && options.ssl_client_cert.is_none())
+                        || options.port == 0
+                        || options.socket.is_some()
+                        || options.options.is_some()
+                    {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    (
+                        db.to_owned(),
+                        options.username.clone(),
+                        ConnectionConfig::postgres(options.clone())
+                            .initialize("SET default_transaction_read_only = on"),
+                    )
+                }
+                #[cfg(feature = "mysql")]
+                Source::MySql(options) | Source::MariaDb(options) => {
+                    let db = options.database.as_deref().unwrap_or_default();
+                    if !super::mysql::valid_options(options, db) {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    // The original typed source retains the exact SQL dialect.
+                    let database = db.to_owned();
+                    let account = options.username.clone();
+                    let configured = if matches!(&requested.source, Source::MariaDb(_)) {
+                        ConnectionConfig::mariadb(options.clone())
+                    } else {
+                        ConnectionConfig::mysql(options.clone())
+                    }
+                    .initialize("SET SESSION TRANSACTION READ ONLY");
+                    (database, account, configured)
+                }
+                _ => return Err(ScopeError::Unavailable.into()),
+            };
+            if !databases.insert(database)
+                || !accounts.insert(account)
+                || owners.contains_key(&name)
+                || names.contains_key(&tenant)
+            {
+                return Err(ScopeError::Conflict.into());
+            }
+            // One short-lived report needs only one physical connection.
+            connection.max_connections = 1;
+            connection.acquire_timeout = Duration::from_secs(5).into();
+            config.add_connection(&name, connection);
+            owners.insert(name.clone(), authority.snapshot_tenant(&tenant)?);
+            names.insert(tenant, name);
+        }
+        Self {
+            manager: DatabaseManager::new(&config, "."),
+            names,
+            owners,
+            fences: HashMap::new(),
+            sqlite_files: HashMap::new(),
+            readers: HashMap::new(),
+            update_count: UpdateCount::Native,
+            #[cfg(feature = "postgres")]
+            search_paths: HashMap::new(),
+        }
+        .with_runtime_guards()
+    }
+
     pub(super) async fn open_server(
         registry: &Arc<SqliteRegistry>,
         bindings: Vec<ServerBinding>,

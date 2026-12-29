@@ -14,7 +14,9 @@ use laravel::{
 use rust_tenancy_lab::{
     Authority, ScopeError, current_tenant,
     database::TenantConnection,
-    provider::{ConfiguredTenantConnection, RunPermission, Tenancy, TenancyConsoleProvider},
+    provider::{
+        ConfiguredTenantConnection, RunPermission, ServerTenancy, Tenancy, TenancyConsoleProvider,
+    },
     run_central,
 };
 use std::{
@@ -56,6 +58,10 @@ impl Report {
 }
 
 fn host(config: Tenancy) -> Application {
+    host_with_servers(config, ServerTenancy::default())
+}
+
+fn host_with_servers(config: Tenancy, servers: ServerTenancy) -> Application {
     Application::configure()
         .replace_env(Env::default())
         .with_providers(|providers| {
@@ -63,13 +69,175 @@ fn host(config: Tenancy) -> Application {
         })
         .with_config(move |app, _| {
             app.set(config);
+            app.set(servers);
             app.set(AtomicUsize::new(0));
         })
         .create()
 }
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn exercise_servers(
+    a: ConnectionConfig,
+    b: ConnectionConfig,
+    absent: ConnectionConfig,
+    markers: (&str, &str),
+) -> laravel::Result<()> {
+    let uid = rustix::process::getuid().as_raw();
+    let host = |bindings: Vec<(String, ConnectionConfig)>| {
+        host_with_servers(
+            Tenancy {
+                tenants: vec![],
+                permissions: vec![allow(uid, "a", "Morning report"), allow(uid, "b", "fail")],
+            },
+            ServerTenancy { tenants: bindings },
+        )
+    };
+    let app = host(vec![("a".into(), a.clone()), ("b".into(), b.clone())]);
+    app.command("list").await.assert_successful();
+    for invalid in [
+        "tenancy:run --tenant unknown -- school:report --label 'Morning report'",
+        "tenancy:run --tenant b -- school:report --label 'Morning report'",
+        "tenancy:run --tenant a -- school:report --label fail",
+    ] {
+        app.command(invalid).await.assert_failed();
+    }
+    assert_eq!(calls(&app), 0);
+    app.command(RUN)
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("a {}", markers.0));
+    app.command("tenancy:run --tenant b -- school:report --label fail")
+        .await
+        .assert_exit_code(7)
+        .assert_output_contains(&format!("b {}", markers.1));
+    app.command(RUN)
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("a {}", markers.0));
+    assert_eq!(calls(&app), 3);
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
+    for bindings in [
+        vec![("a".into(), absent), ("b".into(), b.clone())],
+        vec![("a".into(), a.clone()), ("b".into(), a)],
+    ] {
+        let denied = host(bindings);
+        denied.command(RUN).await.assert_failed();
+        assert_eq!(calls(&denied), 0);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL fixtures from tests/support/postgres_lab.sql"]
+async fn configured_postgres_reports() -> laravel::Result<()> {
+    use laravel::config::database::{PostgresOptions, SslMode};
+    let port = std::env::var("TENANCY_POSTGRES_PORT")?.parse()?;
+    let endpoint = PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .ssl_mode(SslMode::Disable);
+    let a = endpoint
+        .clone()
+        .database("tenancy_a")
+        .username("tenancy_a_user")
+        .password("fixture-a");
+    let b = endpoint
+        .database("tenancy_b")
+        .username("tenancy_b_user")
+        .password("fixture-b");
+    exercise_servers(
+        ConnectionConfig::postgres(a.clone()),
+        ConnectionConfig::postgres(b),
+        ConnectionConfig::postgres(a.database("missing_fixture")),
+        ("A", "B"),
+    )
+    .await
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+#[ignore = "requires a disposable MySQL or MariaDB fixture server"]
+async fn configured_mysql_reports() -> laravel::Result<()> {
+    use laravel::config::database::{MySqlOptions, SslMode};
+    let port = std::env::var("TENANCY_MYSQL_PORT")?.parse()?;
+    let flavor = std::env::var("TENANCY_MYSQL_FLAVOR")?;
+    let connection = match flavor.as_str() {
+        "mysql" => ConnectionConfig::mysql,
+        "mariadb" => ConnectionConfig::mariadb,
+        _ => return Err(std::io::Error::other("invalid fixture dialect").into()),
+    };
+    let endpoint = MySqlOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .ssl_mode(SslMode::Disable);
+    let manager = DatabaseManager::new(&Database::default(), ".");
+    let admin = manager.connect(connection(endpoint.clone().password("fixture-admin")))?;
+    for sql in [
+        "CREATE DATABASE run_fixture_a",
+        "CREATE DATABASE run_fixture_b",
+        "CREATE USER 'run_fixture_a'@'%' IDENTIFIED BY 'fixture-a'",
+        "CREATE USER 'run_fixture_b'@'%' IDENTIFIED BY 'fixture-b'",
+        "GRANT SELECT ON run_fixture_a.* TO 'run_fixture_a'@'%'",
+        "GRANT SELECT ON run_fixture_b.* TO 'run_fixture_b'@'%'",
+        "CREATE TABLE run_fixture_a.records (id BIGINT PRIMARY KEY, marker VARCHAR(64) NOT NULL)",
+        "CREATE TABLE run_fixture_b.records (id BIGINT PRIMARY KEY, marker VARCHAR(64) NOT NULL)",
+        "INSERT INTO run_fixture_a.records VALUES (1, 'alpha')",
+        "INSERT INTO run_fixture_b.records VALUES (1, 'beta')",
+    ] {
+        admin.query(sql).unprepared().await?;
+    }
+    let a = endpoint
+        .clone()
+        .database("run_fixture_a")
+        .username("run_fixture_a")
+        .password("fixture-a");
+    let b = endpoint
+        .database("run_fixture_b")
+        .username("run_fixture_b")
+        .password("fixture-b");
+    let result = exercise_servers(
+        connection(a.clone()),
+        connection(b),
+        connection(a.database("missing_fixture")),
+        ("alpha", "beta"),
+    )
+    .await;
+    for sql in [
+        "DROP DATABASE run_fixture_a",
+        "DROP DATABASE run_fixture_b",
+        "DROP USER 'run_fixture_a'@'%'",
+        "DROP USER 'run_fixture_b'@'%'",
+    ] {
+        admin.query(sql).unprepared().await?;
+    }
+    admin.close().await;
+    result
+}
+
 fn calls(app: &Application) -> usize {
     app.config().section::<AtomicUsize>().load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn server_config_never_overrides_a_sqlite_binding_or_uses_a_url() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = fixture(root.path()).await?;
+    for name in ["a", "server-only"] {
+        let app = host_with_servers(
+            config.clone(),
+            ServerTenancy {
+                tenants: vec![(
+                    name.into(),
+                    ConnectionConfig::new("postgres://unused/fixture"),
+                )],
+            },
+        );
+        app.command("list").await.assert_successful();
+        app.command(RUN).await.assert_failed();
+        assert_eq!(calls(&app), 0);
+    }
+    Ok(())
 }
 
 const RUN: &str = "tenancy:run --tenant a -- school:report --label 'Morning report'";

@@ -10,6 +10,15 @@ on existing read-only SQLite files. The console provider supplies the authority,
 catalog and guarded connection. This path uses static configuration and has
 no dependency on the central installer or durable fleet registry.
 
+Issue #49 extends those reports to dedicated PostgreSQL, MySQL and MariaDB
+databases through the optional typed ServerTenancy section. Local synthetic
+verification on Rust 1.100.1 passed for SQLite, PostgreSQL 17.12, MySQL 9.7.4
+and MariaDB 11.8.9, including overlapping record IDs and unavailable/denied
+targets. The default configured-run and provider suites (11 tests),
+driver-free provider suite (5 tests), formatting and strict all-feature
+all-target Clippy passed. The server fixture versions differ from the earlier
+structural lab; no new hosted CI or production access was used.
+
 Issue #43 adds [console-only registration](../src/README.md#console-only-hosts)
 for installation and feature-enabled fleet commands. The HTTP provider retains
 its existing ingress and installation behavior. The host still owns authorization
