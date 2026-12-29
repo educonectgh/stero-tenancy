@@ -10,7 +10,7 @@
 
 **Trace:** TEN-01/03/04/05/07, CTX-02/03, SEC-02/05/11/12; no new sign-off.
 
-## Decision
+## Original step 1 decision
 
 The native central registry implements central identity and domain CRUD
 on the four engines available through Laravel Rust 0.7.0: SQLite,
@@ -115,6 +115,28 @@ prevents revision changes. Future receipts and contradictory lifecycle
 history fail closed. Only a trusted adapter can acknowledge an effect.
 The SQLite process guard cannot demonstrate that remote workers have
 stopped, so no native administrative release is available.
+
+## Follow-up after #68 (2026-12-29)
+
+V4 accepts identity-only shadow imports. Giving it runtime authority
+would allow a staging copy to serve the same tenant as the source.
+Reserve a distinct V5 marker only for empty, explicitly initialized
+stores. Reuse the five existing migration templates. No earlier version
+can be adopted or upgraded. The V4 importer rejects V5.
+
+The single-use grant and lexical execution scope retain one exact
+registry handle. A private enum dispatches lease operations to the two
+sealed implementations. Each guarded database operation requires that
+handle and its observed revision. Native admission supports dedicated
+SQLite tenant files in the experiment. Legacy-only resources require
+the SQLite variant before access, including checkpoint, offline
+maintenance and provisioning. Provider mode remains fail-closed.
+
+The four local central-driver fixtures verify the same scope and
+resource boundaries, including an abrupt process exit with an open
+transaction. Replacement work remains blocked even when SQLite rolled
+back the write. The cost is loss of availability until a separately
+reviewed recovery protocol can prove remote quiescence and outcomes.
 
 ## Roadmap increments (in dependency order)
 

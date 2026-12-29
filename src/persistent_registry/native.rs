@@ -1,7 +1,6 @@
 //! Experimental driver-independent **central identity and domain storage**.
-//! This uses a dedicated native Laravel connection. V2 implements private
-//! lease primitives, but is not yet a backend for DurableAuthority: fleet,
-//! receipts, recovery and runtime integration must be verified first.
+//! Only V5 supports the explicit admission experiment. Provider activation
+//! and remote reconciliation remain disabled.
 
 use super::{
     MAX_GENERATION_ATTEMPTS, Mutation, RegistryError, RegistryRecord, RegistryRevision,
@@ -23,6 +22,8 @@ const VERSION: i64 = 1;
 const LEASE_VERSION: i64 = 2;
 const FLEET_VERSION: i64 = 3;
 const RECEIPT_VERSION: i64 = 4;
+// V4 accepts shadow imports. Never allow those stores to issue grants.
+const ADMISSION_VERSION: i64 = 5;
 
 mod fleet;
 mod leases;
@@ -359,6 +360,20 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
 }
 
 impl NativeRegistry {
+    pub(crate) fn admission_verifier(&self) -> laravel::Result<&AuthorityVerifier> {
+        if self.version != ADMISSION_VERSION {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        Ok(&self.authority)
+    }
+
+    pub(crate) fn is_registry_file(&self, path: &std::path::Path) -> laravel::Result<bool> {
+        let Some(file) = &self.file else {
+            return Ok(false);
+        };
+        Ok(same_file::Handle::from_file(file.try_clone()?)? == same_file::Handle::from_path(path)?)
+    }
+
     /// Initialize only an empty, already migrated central schema. Native DDL
     /// remains an explicit Laravel migration operation and is never run here.
     pub async fn initialize(
@@ -400,6 +415,17 @@ impl NativeRegistry {
     ) -> laravel::Result<Self> {
         let attempt = authority.attempt(Action::Initialize, None, None);
         attempt.finish(Self::try_initialize(authority, central, tenants, RECEIPT_VERSION).await)
+    }
+
+    /// Initialize an empty, dedicated experimental V5 store. This uses the
+    /// five published migrations and never upgrades an existing marker.
+    pub async fn initialize_for_admission(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Initialize, None, None);
+        attempt.finish(Self::try_initialize(authority, central, tenants, ADMISSION_VERSION).await)
     }
 
     async fn try_initialize(
@@ -493,6 +519,16 @@ impl NativeRegistry {
     ) -> laravel::Result<Self> {
         let attempt = authority.attempt(Action::Open, None, None);
         attempt.finish(Self::try_open(authority, central, tenants, RECEIPT_VERSION).await)
+    }
+
+    /// Reopen a V5 admission store. Reject staging and imported registries.
+    pub async fn open_for_admission(
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<Self> {
+        let attempt = authority.attempt(Action::Open, None, None);
+        attempt.finish(Self::try_open(authority, central, tenants, ADMISSION_VERSION).await)
     }
 
     async fn try_open(

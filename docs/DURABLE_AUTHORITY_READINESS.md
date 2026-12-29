@@ -1,10 +1,11 @@
 # Driver-independent durable authority: review and readiness gates
 
 The seven roadmap increments are sequential review candidates, not seven
-production sign-offs. Existing SQLite durable authority remains the only
-protected runtime backend. Native V1–V4 are explicit experimental central
-stores. Do not configure multiple stores for the same tenants, rewrite a
-store marker, activate native runtime, or migrate production data.
+production sign-offs. Native V1–V4 are staging stores. The separate
+[V5 experiment](NATIVE_CENTRAL_REGISTRY.md#v5-admission-experiment)
+binds guarded SQLite tenant operations to each supported central driver.
+Do not configure multiple stores for the same tenants, rewrite a store
+marker, enable provider cutover or migrate production data.
 
 ## Review order
 
@@ -25,6 +26,11 @@ legacy schema upgrade, lease, fleet, receipt and shadow import tests
 passed. The import fixture verifies source preservation, refusal of
 additional columns after preview, stale snapshots, nonempty targets,
 history exclusion and distinct store revisions. Hosted checks were skipped.
+The V5 fixture also exercised abrupt worker exit during a tenant write,
+SQLite rollback, retained execution and operation leases, and refusal of
+replacement admission after rotation. This establishes quarantine across
+process exit. It does not establish safe release, machine failure durability,
+replica promotion safety or native authority for other resource strategies.
 The release hold below still applies.
 
 ## Explicit snapshot copy, not cutover

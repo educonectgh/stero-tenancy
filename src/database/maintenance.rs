@@ -312,12 +312,13 @@ impl TenantDatabases {
         operation: Operation,
         mode: Mode,
     ) -> laravel::Result<Vec<Report>> {
-        let registry = &self
+        let registry = self
             .fences
             .values()
             .next()
             .ok_or(ScopeError::Conflict)?
-            .registry;
+            .registry
+            .legacy()?;
         let attempt =
             registry
                 .verifier()
@@ -380,6 +381,7 @@ impl TenantDatabases {
         plan.require_apply()?;
         fence
             .registry
+            .legacy()?
             .record_database_operation(
                 expected,
                 id,
@@ -395,17 +397,15 @@ impl TenantDatabases {
     ) -> laravel::Result<(&ResourceFence, ConnectionConfig)> {
         let name = self.names.get(tenant).ok_or(ScopeError::Conflict)?;
         let fence = self.fences.get(name).ok_or(ScopeError::Conflict)?;
-        fence.registry.verifier().require_central()?;
+        let registry = fence.registry.legacy()?;
+        registry.verifier().require_central()?;
         self.verify_owned_file(name)?;
         let connection = self.manager.connection(name)?;
         let config = connection.configuration();
         let Source::Sqlite(options) = &config.source else {
             return Err(ScopeError::Conflict.into());
         };
-        if options.in_memory
-            || options.read_only
-            || fence.registry.is_registry_file(&options.filename)?
-        {
+        if options.in_memory || options.read_only || registry.is_registry_file(&options.filename)? {
             return Err(ScopeError::Conflict.into());
         }
         Ok((fence, config.clone()))
@@ -419,13 +419,13 @@ impl TenantDatabases {
         operation_id: Option<Uuid>,
     ) -> laravel::Result<Report> {
         let connection = self.manager.connect(config)?;
-        let result = fence
-            .registry
+        let registry = fence.registry.legacy()?;
+        let result = registry
             .while_drained(
                 &fence.revision,
                 true,
                 operation_id,
-                plan.execute(&fence.registry, fence.revision.tenant_id(), &connection),
+                plan.execute(registry, fence.revision.tenant_id(), &connection),
             )
             .await;
         connection.close().await;

@@ -1,5 +1,5 @@
-//! Native durable lease primitives for an explicitly initialized V2 store.
-//! They are not wired into the public durable runtime yet. No expiry or
+//! Native durable lease primitives for V2 and later. Only V5 supports
+//! explicit runtime admission. No expiry or
 //! automatic cleanup: an uncertain native effect may outlive its caller.
 
 use super::{FLEET_VERSION, LEASE_VERSION, NativeRegistry, RECEIPT_VERSION, key};

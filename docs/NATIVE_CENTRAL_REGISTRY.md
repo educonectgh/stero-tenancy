@@ -10,7 +10,8 @@ Both the native and legacy SQLite registries implement the sealed
 does not confer execution authority or select a storage backend.
 The separate private admission capability is now implemented experimentally
 for a versioned native V2 store as well as the legacy SQLite registry.
-Only legacy SQLite is wired into protected runtime execution.
+Only a fresh V5 native store or the legacy SQLite registry can back
+explicit protected execution. Provider activation remains disabled.
 See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
 
 The next lifecycle increment uses the same `with_observer` callback
@@ -22,8 +23,50 @@ Rollback does not publish committed notifications. These callbacks are
 not durable delivery, invalidation authority or a replacement for atomic
 revision checks. Denied and uncertain administrative attempts are recorded
 in the existing bounded issuer-local redacted audit, not in a durable log.
-Existing active/tombstone status remains unchanged; provisioning and admission
-remain separate runtime-integration increments.
+Existing active/tombstone status remains unchanged.
+
+## V5 admission experiment
+
+Use a new disposable central store, the five published migration templates
+and existing dedicated SQLite tenant files with stable, exclusive ownership.
+Do not use production data or an authoritative legacy tenant inventory.
+
+1. In matching central scope, call `NativeRegistry::initialize_for_admission`
+   once with the typed central configuration and trusted target inventory.
+   Use `open_for_admission` for subsequent opens. Both verify the native
+   schema. V5 reuses V4's tables with a distinct marker so an old staging
+   client cannot import shadow records or reopen it. Never change a marker.
+2. Hold the registry in an `Arc`. Bind `durable::NativeAdmission::new`
+   to that exact handle and its local issuer in central scope. Activate
+   the local tenant identities through trusted bootstrap. Build the
+   catalog with `TenantDatabases::sqlite_native` for reads or
+   `sqlite_native_writable` for writes. Rebuild after revision changes.
+3. Observe the tenant through the admission handle before checking
+   application policy. Only on approval call `authorize` on that handle
+   with the original candidate. Consume the grant with `run_durable_tenant`.
+   Use the catalog's guarded connection for each operation.
+4. If admission or settlement fails, inspect the central records, leases
+   and receipts. Stop affected work. No timeout, local lock or operator
+   override releases native leases. There is no in-place downgrade. To
+   end a lab run, stop its workers and retain its isolated store for
+   review. Legacy installations need no schema or configuration change.
+
+Run the [admission fixture](../src/persistent_registry/native/admission_tests.rs)
+with `cargo test --locked --all-features --lib native_sqlite_admission`.
+For each matching server use a fresh loopback `tenancy_native_admission`
+database and the account and port variables in Verification. Run each
+command separately against its own engine.
+
+```sh
+cargo test --locked --all-features --lib native_postgres_admission -- --ignored
+cargo test --locked --all-features --lib native_mysql_admission -- --ignored
+cargo test --locked --all-features --lib native_mariadb_admission -- --ignored
+```
+
+These tests use SQLite tenant resources on each central driver. Server
+tenant catalogs, provisioning, fleet execution, queues and HTTP integrations
+still require their existing authority. No automatic provider selection,
+production migration or distributed incident release is available.
 
 ## Native V2 lease experiment (roadmap step 3)
 
