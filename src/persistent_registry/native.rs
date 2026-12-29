@@ -14,7 +14,10 @@ use laravel::{
     str::Uuid,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, AtomicI64, Ordering},
+};
 
 const VERSION: i64 = 1;
 
@@ -111,6 +114,10 @@ pub struct NativeRegistry {
     connection: Connection,
     file: Option<std::fs::File>,
     store: String,
+    // This is an in-process lower bound from confirmed transactions, not a
+    // persisted checksum or an independent cross-process trust anchor.
+    observed_serial: AtomicI64,
+    integrity_failed: AtomicBool,
 }
 
 fn connect(
@@ -124,7 +131,7 @@ fn connect(
     ))
 }
 
-async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
+async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<Marker> {
     let mut markers = tx
         .query("SELECT singleton, store_id, schema_version, serial FROM tenancy_meta")
         .select_as::<Marker>()
@@ -132,7 +139,7 @@ async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
     if markers.len() != 1 {
         return Err(RegistryError::InvalidStore.into());
     }
-    let row = markers.pop().expect("one marker");
+    let row = markers.pop().ok_or(RegistryError::InvalidStore)?;
     let uuid = row
         .store_id
         .parse::<Uuid>()
@@ -144,7 +151,7 @@ async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
     {
         return Err(RegistryError::InvalidStore.into());
     }
-    Ok(row.store_id)
+    Ok(row)
 }
 
 // Check the shape before writing the initialization marker. An older
@@ -319,7 +326,10 @@ impl NativeRegistry {
                 _ => "INSERT INTO tenancy_meta(singleton, store_id, schema_version, serial) VALUES (1, ?, ?, 0)",
             })
                     .bind(store.as_str()).bind(VERSION).statement().await?;
-                if marker(tx).await? != store { return Err(RegistryError::InvalidStore.into()); }
+                let marker = marker(tx).await?;
+                if marker.store_id != store || marker.serial != 0 {
+                    return Err(RegistryError::InvalidStore.into());
+                }
                 authority.require_central()?;
                 Ok(())
             })).await
@@ -329,6 +339,8 @@ impl NativeRegistry {
             connection,
             file,
             store,
+            observed_serial: AtomicI64::new(0),
+            integrity_failed: AtomicBool::new(false),
         })
     }
 
@@ -341,7 +353,7 @@ impl NativeRegistry {
     ) -> laravel::Result<Self> {
         authority.require_central()?;
         let (connection, file) = connect(central, tenants)?;
-        let store = within_central(authority, async {
+        let marker = within_central(authority, async {
             Box::pin(connection.transaction(async |tx| {
                 crate::provider::central::verify_target(
                     tx,
@@ -350,9 +362,9 @@ impl NativeRegistry {
                 )
                 .await?;
                 verify_columns(tx).await?;
-                let store = marker(tx).await?;
+                let marker = marker(tx).await?;
                 authority.require_central()?;
-                Ok(store)
+                Ok(marker)
             }))
             .await
         })
@@ -361,12 +373,46 @@ impl NativeRegistry {
             authority: authority.clone(),
             connection,
             file,
-            store,
+            store: marker.store_id,
+            observed_serial: AtomicI64::new(marker.serial),
+            integrity_failed: AtomicBool::new(false),
         })
     }
 
     pub fn driver(&self) -> Driver {
         self.connection.driver()
+    }
+
+    fn require_integrity(&self) -> laravel::Result<()> {
+        if self.integrity_failed.load(Ordering::Acquire) {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        Ok(())
+    }
+
+    fn reject_integrity(&self, error: RegistryError) -> laravel::Error {
+        // Definitive metadata violations quarantine this handle. A caller
+        // cannot clear the flag or silently fall back to a different store.
+        self.integrity_failed.store(true, Ordering::Release);
+        error.into()
+    }
+
+    async fn checked_marker(&self, tx: &mut Transaction<'_>) -> laravel::Result<Marker> {
+        let row = match marker(tx).await {
+            Ok(row) => row,
+            Err(error) => {
+                if error.downcast_ref::<RegistryError>() == Some(&RegistryError::InvalidStore) {
+                    self.integrity_failed.store(true, Ordering::Release);
+                }
+                // Do not permanently quarantine on an ordinary I/O error
+                // such as a transient lock timeout, but deny this operation.
+                return Err(error);
+            }
+        };
+        if row.store_id != self.store {
+            return Err(self.reject_integrity(RegistryError::ForeignStore));
+        }
+        Ok(row)
     }
 
     fn check_revision(&self, expected: &RegistryRevision) -> laravel::Result<()> {
@@ -383,8 +429,14 @@ impl NativeRegistry {
         operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         self.authority.require_central()?;
-        within_central(&self.authority, Box::pin(self.connection.transaction(async |tx| {
+        self.require_integrity()?;
+        // Sample before the transaction begins. A concurrent read may
+        // legitimately complete after a newer write; comparing against a
+        // moving floor inside that older snapshot would be a false alarm.
+        let floor = self.observed_serial.load(Ordering::Acquire);
+        let (result, serial) = within_central(&self.authority, Box::pin(self.connection.transaction(async |tx| {
             crate::provider::central::verify_target(tx,self.connection.configuration(),self.file.as_ref()).await?;
+            self.require_integrity()?;
             if write {
                 // Write the fixed marker *before* any read. PostgreSQL/MySQL/
                 // MariaDB row locks and SQLite writer serialization provide
@@ -394,13 +446,34 @@ impl NativeRegistry {
                 _ => "UPDATE tenancy_meta SET serial = serial + 1 WHERE singleton = 1 AND store_id = ? AND schema_version = ? AND serial >= 0 AND serial < ?",
             })
                     .bind(self.store.as_str()).bind(VERSION).bind(i64::MAX).update().await?;
-                if count != 1 { return Err(RegistryError::ForeignStore.into()); }
+                if count != 1 {
+                    // Classify a missing, invalid or replaced marker before
+                    // quarantining for a failed guarded update (e.g. serial
+                    // exhaustion).
+                    self.checked_marker(tx).await?;
+                    return Err(self.reject_integrity(RegistryError::InvalidStore));
+                }
             }
-            if marker(tx).await? != self.store { return Err(RegistryError::ForeignStore.into()); }
+            let before = self.checked_marker(tx).await?.serial;
+            if before < floor || (write && before == floor) {
+                return Err(self.reject_integrity(RegistryError::InvalidStore));
+            }
             let result = operation(tx).await?;
+            let after = self.checked_marker(tx).await?.serial;
+            // One write transaction owns the marker lock, and none of its
+            // tenant/domain operations may change metadata again. Read-only
+            // transactions may observe a concurrent committed increment.
+            if after < before || (write && after != before) {
+                return Err(self.reject_integrity(RegistryError::InvalidStore));
+            }
+            self.require_integrity()?;
             self.authority.require_central()?;
-            Ok(result)
-        }))).await?
+            Ok((result, after))
+        }))).await??;
+        // Never remember a serial from an aborted/uncertain transaction.
+        self.observed_serial.fetch_max(serial, Ordering::AcqRel);
+        self.require_integrity()?;
+        Ok(result)
     }
 
     async fn read(

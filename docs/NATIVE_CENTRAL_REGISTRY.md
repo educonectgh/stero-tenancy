@@ -28,7 +28,43 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
   concurrent registry writers across pools. The UUID distinguishes revisions
   from different stores. The migration creates the table **empty**; only
   explicitly authorized `NativeRegistry::initialize` can mint the marker.
-  Do not delete/reseed this row, reset the serial or regenerate store identity.
+
+### Required, package-owned metadata — do not edit
+
+`tenancy_meta` is intentionally visible in the central schema, but it is
+**internal and required**. Application developers must never insert, update,
+delete, seed, truncate, rename, drop, or alter this table or its migration,
+reset the serial, regenerate the store identity, or map it to an application
+model. The package alone controls its lifecycle. Only authorized operators
+may inspect it read-only or preserve it in an approved backup. Package
+upgrades and recovery require explicitly reviewed migrations/procedures.
+
+The native registry validates the singleton, store identity, schema version
+and serial on open and during transactions. Each live handle remembers a
+lower bound from its own confirmed transactions. Observable serial
+regression and unexpected marker changes inside a write are rejected;
+legitimate committed increments from independent pools remain valid. On a
+definitive metadata integrity violation, the detecting handle is quarantined
+for its remaining lifetime; it refuses subsequent operations even if the
+row is changed back. An error is returned rather than panicking arbitrarily
+inside a request or risking partial commit. An application using the native
+registry must treat an open failure as fatal to registry startup and must
+not automatically reopen, reinitialize, retry through a new authority, or
+fall back after a detected violation. Stop traffic using that authority,
+investigate and reconcile in-flight transactions before an explicitly
+authorized restart. An operation concurrent with detection may already
+have committed; an error alone does not prove no change.
+
+This is integrity validation, not cryptographic proof of all writes. A
+privileged database owner can forge a valid higher serial (indistinguishable
+from legitimate concurrent increments), or restore/replace a well-formed
+marker before a fresh process opens it. Other handles are not automatically
+notified. Prevent direct application DML/DDL using separate credentials,
+restricted grants, and SQLite owner-only files in a separate OS account
+where applicable. An independently protected expected store identity and
+durable anti-rollback trust anchor would be needed for stronger restart/
+cross-process tamper detection. There is no such anchor or automatic
+provider startup integration in this experimental native registry.
 
 `tenancy:install` inside the application remains the independent authorized
 installation of `tenancy_fields`; it is not ordinary registry migration or
@@ -74,6 +110,13 @@ Run `cargo test --locked --all-features --test native_registry` for the local SQ
 - `cargo test --locked --all-features --test native_registry native_mariadb_registry -- --ignored --exact`
 
 Fixtures exercise explicit initialization, reopen, authority denial, typed identity separation, collisions, domain conflicts and atomic transfer, stale revisions, concurrent updates and tombstone retention. The server fixtures are explicitly ignored by default to avoid touching external databases.
+
+The fresh fixtures also attempt a serial rollback, schema-version change,
+extra singleton row, store ID replacement and marker removal using disposable data, checking
+denial/handle quarantine, rollback of the rejected write, and refusal to
+reinitialize a nonempty store. A SQLite fixture simulates an unauthorized
+trigger changing metadata during a tenant write and verifies transaction
+rollback. Never perform these test mutations on an application database.
 
 The same fixtures now also check concurrent duplicate creation and domain
 ownership, and deny tenant-scoped or foreign-issuer access. The default tests

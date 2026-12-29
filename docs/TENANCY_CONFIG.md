@@ -108,6 +108,10 @@ central files and excludes subdirectories. Run only against the explicitly
 reviewed central connection. The tables (`tenants`, `domains`, `tenancy_meta`)
 remain an experimental schema: migrating does not initialize or select a
 second authoritative registry or switch existing tenants to it.
+The visible `tenancy_meta` table is required and package-owned. Never
+configure it as an application model, edit its migration, seed, directly
+write, rename, or drop it. Treat detected integrity violations as fatal to
+the affected registry; do not reopen or fall back automatically.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
 The central install command can use the explicit adapter from the application

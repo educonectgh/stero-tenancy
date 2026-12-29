@@ -276,6 +276,83 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .is_none()
         );
         assert!(second.create(&a, &metadata).await.is_err());
+
+        // Explicit out-of-band SQL is prohibited in the application. These
+        // disposable fixtures simulate tampering on every supported driver.
+        // Both handles observe the committed serial before the rollback.
+        registry.verify_current(b1.revision()).await?;
+        second.verify_current(b1.revision()).await?;
+        let serial = connection
+            .query("SELECT serial FROM tenancy_meta")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+        assert!(serial > 0);
+        connection
+            .query("UPDATE tenancy_meta SET serial = serial - 1 WHERE singleton = 1")
+            .statement()
+            .await?;
+        // A write cannot hide a single-step rollback by incrementing the
+        // marker: its increment must exceed its known committed lower bound.
+        assert!(registry.rotate(b1.revision()).await.is_err());
+        assert!(second.get(&b).await.is_err());
+        assert_eq!(
+            connection
+                .query("SELECT serial FROM tenancy_meta")
+                .scalar::<i64>()
+                .await?,
+            Some(serial - 1)
+        );
+        // Simulate reviewed restoration only in this disposable test. The
+        // previously quarantined handles must not silently resume.
+        connection
+            .query("UPDATE tenancy_meta SET serial = serial + 1 WHERE singleton = 1")
+            .statement()
+            .await?;
+        assert!(registry.get(&b).await.is_err());
+        assert!(second.get(&b).await.is_err());
+        let inspected = NativeRegistry::open(&verifier, &config, &[]).await?;
+        inspected.verify_current(b1.revision()).await?;
+
+        connection
+            .query("UPDATE tenancy_meta SET schema_version = schema_version + 1 WHERE singleton = 1")
+            .statement()
+            .await?;
+        assert!(inspected.get(&b).await.is_err());
+        assert!(NativeRegistry::open(&verifier, &config, &[]).await.is_err());
+        connection
+            .query("UPDATE tenancy_meta SET schema_version = schema_version - 1 WHERE singleton = 1")
+            .statement()
+            .await?;
+        assert!(inspected.get(&b).await.is_err());
+
+        let inspected = NativeRegistry::open(&verifier, &config, &[]).await?;
+        connection
+            .query("INSERT INTO tenancy_meta (singleton, store_id, schema_version, serial) SELECT 2, store_id, schema_version, serial FROM tenancy_meta WHERE singleton = 1")
+            .statement()
+            .await?;
+        assert!(inspected.get(&b).await.is_err());
+        assert!(NativeRegistry::open(&verifier, &config, &[]).await.is_err());
+        connection
+            .query("DELETE FROM tenancy_meta WHERE singleton = 2")
+            .statement()
+            .await?;
+        assert!(inspected.get(&b).await.is_err());
+
+        let inspected = NativeRegistry::open(&verifier, &config, &[]).await?;
+        connection
+            .query("UPDATE tenancy_meta SET store_id = '00000000-0000-4000-8000-000000000001' WHERE singleton = 1")
+            .statement()
+            .await?;
+        assert!(inspected.get(&b).await.is_err());
+        assert!(inspected.rotate(b1.revision()).await.is_err());
+        connection
+            .query("DELETE FROM tenancy_meta")
+            .statement()
+            .await?;
+        assert!(NativeRegistry::open(&verifier, &config, &[]).await.is_err());
+        assert!(NativeRegistry::initialize(&verifier, &config, &[]).await.is_err());
+        assert!(connection.schema().has_table("tenancy_meta").await?);
         Ok::<_, laravel::Error>(())
     })
     .await??;
@@ -473,6 +550,36 @@ async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
         Ok::<_, laravel::Error>(())
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle()
+    -> laravel::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let config = private_sqlite(root.path().join("central.sqlite"))?;
+    let db = connect(config.clone())?;
+    let issuer = Authority::new();
+    let verifier = issuer.verifier();
+    run_central(issuer.grant_central()?, async {
+        tenants::migrate(&db).await?;
+        domains::migrate(&db).await?;
+        let registry = NativeRegistry::initialize(&verifier, &config, &[]).await?;
+        // Simulate an unauthorized schema change after a successful open.
+        db.query("CREATE TRIGGER unexpected AFTER INSERT ON tenants BEGIN UPDATE tenancy_meta SET serial = serial + 1; END")
+            .statement()
+            .await?;
+        let id: TenantId = "unexpected-write".parse()?;
+        assert!(registry.create(&id, &TenantMetadata::default()).await.is_err());
+        assert_eq!(db.query("SELECT COUNT(*) FROM tenants").scalar::<i64>().await?, Some(0));
+        assert_eq!(db.query("SELECT serial FROM tenancy_meta").scalar::<i64>().await?, Some(0));
+        // Removing the test-created trigger cannot reset the live quarantine.
+        db.query("DROP TRIGGER unexpected").statement().await?;
+        assert!(registry.get(&id).await.is_err());
+        assert!(registry.create(&id, &TenantMetadata::default()).await.is_err());
+        Ok::<_, laravel::Error>(())
+    }).await??;
     Ok(())
 }
 

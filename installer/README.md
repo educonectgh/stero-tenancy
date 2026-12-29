@@ -72,6 +72,13 @@ authorized tenant lifecycle execution. The central files create `tenancy_meta`,
 `tenants` and `domains` only. They do not create `tenancy_fields`, mint a store
 ID, or change the selected durable authority.
 
+**Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
+owned by the tenancy package. Do not edit its published migration, add an
+application model for it, seed it, write to it, rename it, or remove it.
+Restrict access to the dedicated registry identity; authorized operators may
+inspect read-only. The package rejects detectable metadata corruption; see
+the [metadata integrity and recovery contract](../docs/NATIVE_CENTRAL_REGISTRY.md#required-package-owned-metadata--do-not-edit).
+
 ## Existing installs
 
 The installer refuses the old `database/tenancy_migrations/` or

@@ -10,6 +10,13 @@ authorized `tenancy_fields` installation path are unchanged. Added focused
 installer, Laravel migration-discovery, PostgreSQL published-schema and
 native registry conflict regressions; runtime and real-engine checks remain
 pending. No production-readiness or phase sign-off is claimed.
+The follow-up documents `tenancy_meta` as visible, mandatory, and exclusively
+package-owned. Native registry transactions check marker integrity before
+and after operations, retain an in-process committed serial lower bound,
+and quarantine a handle on definitive metadata integrity violations.
+Synthetic tampering/rollback tests cover the four driver fixtures, plus a
+SQLite trigger during a write. No independent cross-process trust anchor,
+provider startup integration, or actual-driver execution is claimed.
 
 PR #59 proposes a unified typed configuration, ordered provider extension
 selection and installer publishing of application model/route/central schema
