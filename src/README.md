@@ -8,9 +8,13 @@ HTTP ingress or connecting to storage. Run `cargo run --locked --example console
 for `tenancy:install`. With `--features postgres` the list also includes
 `tenancy:fleet` and `tenancy:run` because PostgreSQL enables the SQLite feature.
 
-For installation, call `.with_schema(issuer.verifier(), central_store)` on the
-provider. For fleet operations, bind a `durable::console::FleetConsole` with
-the host's registry authority and operator in `with_services`. Commands fail
+For installation in a console-only host, call
+`.with_schema(issuer.verifier(), central_store)` on the provider. If the host
+already uses `TenancyProvider`, register the default console provider and let
+the HTTP provider supply the schema. `tenancy:install` rejects configurations
+where both providers supply a schema. For fleet operations, bind a
+`durable::console::FleetConsole` with the host's registry authority and
+operator in `with_services`. Commands fail
 without their services. Keep new package commands in this provider under
 their existing feature gates and update the expected list in `tests/provider.rs`.
 
@@ -75,7 +79,7 @@ Use the offline SQLite dump only for an unseeded, fully migrated schema. Treat d
 
 Register `IdQueue::on_exhausted` with a versioned operation for the second settled handler failure. It runs under the admitted scope. An unresolved child lease also prevents retry. Make the callback idempotent. Optional `workflow` retains up to 1024 revision-bound targets, runs one at a time and skips completed steps on resume. Use a durable job system for restart recovery.
 
-Register `durable::console::FleetCommand` and inject `FleetConsole` only in a trusted operator application. `tenancy:fleet list --all --status active` reads the registry. Attach one authorized pool with `with_pool` for pending listings and refill. `--tenant` accepts the IDs printed by `list`, including the `key:` form for typed or namespaced identities. `down`, `up` and `link` require one explicit tenant ID. Supply an `Operator` that rejects unknown commands and validates every argument after `--` against the authenticated operator’s permissions. It receives the original argument vector and returns an exit code and operator-safe stdout and stderr. The adapter prefixes each output line with its scope. `execute_selected` validates the entire selection before entering each scope in canonical byte order. Cancellation is observed between operations. Abrupt cancellation can require lease reconciliation.
+Use the [console provider setup](#console-only-hosts) and bind `FleetConsole` only in a trusted operator application. `tenancy:fleet list --all --status active` reads the registry. Attach one authorized pool with `with_pool` for pending listings and refill. `--tenant` accepts the IDs printed by `list`, including the `key:` form for typed or namespaced identities. `down`, `up` and `link` require one explicit tenant ID. Supply an `Operator` that rejects unknown commands and validates every argument after `--` against the authenticated operator’s permissions. It receives the original argument vector and returns an exit code and operator-safe stdout and stderr. The adapter prefixes each output line with its scope. `execute_selected` validates the entire selection before entering each scope in canonical byte order. Cancellation is observed between operations. Abrupt cancellation can require lease reconciliation.
 
 For offline SQLite use `preview_fleet` with explicit active IDs, review every report, then `confirm` with a limit of 1–32 and an application authorization decision per report. Stop applies between waves. Confirmation, schema load and compaction record durable receipts before tenant writes. Cancellation or a lost acknowledgement can leave a receipt unresolved even when a tenant commit survived. Inspect the affected ledgers and use `review_database_event` in a stopped-worker maintenance process before resuming affected tenants. Skipped work and acknowledged rollbacks may be previewed again. `preview_central_fresh` preserves tenant files. Additional cleanup requires `include_retired`, exact retired revisions and separate confirmation. Check `unresolved` and inspect physical state before retrying.
 

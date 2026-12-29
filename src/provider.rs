@@ -11,7 +11,7 @@ use crate::{
 };
 use laravel::{
     console::clap,
-    container::{Container, Inject, Registrar},
+    container::{Container, Registrar, resolve},
     foundation::ServiceProvider,
 };
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -90,6 +90,9 @@ type InstallFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>>;
 #[derive(Clone)]
 struct Installer(Arc<dyn Fn() -> InstallFuture + Send + Sync>);
 
+#[derive(Clone)]
+struct ConsoleInstaller(Installer);
+
 impl Installer {
     fn new(verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
         let store = Arc::new(schema);
@@ -105,6 +108,7 @@ impl Installer {
 /// section for read-only application reports. Supply a central schema
 /// to enable installation and bind an authorized FleetConsole separately
 /// for fleet operations on builds with SQLite support.
+/// When using the HTTP provider as well, leave the console schema unset.
 #[derive(Default)]
 pub struct TenancyConsoleProvider {
     installer: Option<Installer>,
@@ -121,7 +125,7 @@ impl TenancyConsoleProvider {
 impl ServiceProvider for TenancyConsoleProvider {
     fn register(&self, app: &mut Registrar) {
         if let Some(installer) = &self.installer {
-            app.instance(installer.clone());
+            app.instance(ConsoleInstaller(installer.clone()));
         }
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
@@ -141,7 +145,15 @@ struct Install;
 
 #[laravel::console::command]
 impl Install {
-    async fn handle(self, installer: Inject<Installer>) -> laravel::Result<()> {
+    async fn handle(self) -> laravel::Result<()> {
+        let http = resolve::<Installer>().await;
+        let console = resolve::<ConsoleInstaller>().await;
+        let installer = match (&http, &console) {
+            (Ok(http), Err(_)) => &**http,
+            (Err(_), Ok(console)) => &console.0,
+            (Ok(_), Ok(_)) => return Err(ScopeError::Conflict.into()),
+            (Err(_), Err(_)) => return Err(ScopeError::Unavailable.into()),
+        };
         (installer.0)()
             .await
             .map_err(|_| ScopeError::Unavailable.into())
