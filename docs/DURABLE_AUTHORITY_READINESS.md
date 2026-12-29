@@ -1,0 +1,90 @@
+# Driver-independent durable authority: review and readiness gates
+
+The seven roadmap increments are sequential review candidates, not seven
+production sign-offs. Existing SQLite durable authority remains the only
+protected runtime backend. Native V1–V4 are explicit experimental central
+stores. Do not configure multiple stores for the same tenants, rewrite a
+store marker, activate native runtime, or migrate production data.
+
+## Review order
+
+| Step | Candidate scope | Remaining gate |
+| --- | --- | --- |
+| 1 | Sealed persistence/admission contracts | Compile and regression evidence |
+| 2 | Native revision CAS, observers, redacted denial audit | Actual-driver concurrency and rollback evidence |
+| 3 | Native V2 private execution/operation leases | Real resource-bound runtime fencing, worker recovery and actual-engine tests |
+| 4 | Native V3 pending reservation and maintenance | Physical verified provisioning/activation, replenishment/pool/cleanup, one-use exception parity |
+| 5 | Native V4 durable receipts and quarantine | Integrate actual native physical effects; deployment-wide worker quiescence and independently reviewed reconciliation |
+| 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
+| 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
+
+No SQLite or server execution, Rust build, formatting or Clippy pass was
+established in the preparation workspace (Rust and database executables
+unavailable). The new tests are candidate evidence, not passed tests.
+Do not interpret a skipped workflow as a passing test.
+
+## Explicit snapshot copy, not cutover
+
+Use only isolated disposable staging copies in independent review.
+Initialize a separate empty V4 store with all five reviewed native Laravel
+migration templates. Under the same explicit central issuer and the
+legacy local exclusive worker guard, call
+`target.preview_legacy_import(&source)`. It checks the legacy schema
+and refuses leases, receipts (including completed ones), reconciliation,
+fleet/pending/pool, maintenance, exemptions, lifecycle history, and
+unknown schema objects. No data or credentials are returned; inspect
+counts and the length-delimited snapshot fingerprint. Existing source
+tables are never deleted, changed or silently dropped from the copy.
+
+`target.import_legacy_staging(&source, &preview)` reacquires the source
+exclusive guard and holds its SQLite transaction across the native
+target transaction. The source snapshot and target empty state are
+rechecked before writing. The target preserves complete canonical IDs,
+metadata, status/tombstones, revision numbers, primary and secondary
+domains, and verifies the inserted rows and totals before commit.
+It keeps its distinct store ID, so source revisions cannot confer
+authority in it. No observers are called for historical imports.
+
+There is no distributed atomic commit or authority transfer: the source
+may change after the copy. A lost target-commit response may leave a
+populated staging database; stop, inspect and reconcile instead of
+retrying or deleting anything. The importer refuses every nonempty
+target. Empty version upgrades, nonempty native V1–V3 stores and
+full legacy data migration with operational state are not implemented.
+
+Run the actual-engine synthetic fixtures with fresh disposable
+loopback server databases named `tenancy_native_import` and the isolated
+test account in [native verification](NATIVE_CENTRAL_REGISTRY.md#verification):
+
+```sh
+cargo test --locked --all-features --lib native_sqlite_legacy_shadow_import
+cargo test --locked --all-features --lib native_postgres_legacy_shadow_import -- --ignored
+cargo test --locked --all-features --lib native_mysql_legacy_shadow_import -- --ignored
+cargo test --locked --all-features --lib native_mariadb_legacy_shadow_import -- --ignored
+```
+
+## Release hold
+
+1. Pin each reviewed head and run formatting, strict Clippy, compilation,
+   all existing mandatory checks, configured provider and installer
+   tests, and the fresh/legacy native fixtures for each actual available
+   engine. SQLite, PostgreSQL, MySQL and MariaDB are the supported
+   drivers for the pinned framework; SQL Server is not.
+2. Prove transaction isolation, marker-lock behavior and cancellation,
+   physical central/tenant isolation and privilege boundaries on actual
+   engines; verify crash/restart and stale worker fencing with separate
+   processes, not only synthetic callback acknowledgement.
+3. Extend the existing physical provisioning/fleet and runtime APIs
+   without bypassing their registry/lease/receipt controls. Verify every
+   supported central/tenant engine pairing and all enabled strategies.
+4. Review a distributed worker/resource quiescence protocol. A local
+   filesystem lock or elapsed time alone cannot release uncertain remote
+   effects. Preserve reconciliation history and exact receipt semantics.
+5. Design and rehearse migration of **all** existing operational state
+   under an exclusive deployment-wide freeze, validating source and
+   destination, backup, rollback, one-authority cutover and stale-client
+   refusal. Review that plan separately with the owner.
+
+Until these gates pass, `CentralRegistryMode::NativeDurable` must deny
+boot. No hosted CI was requested, no production access, deployment,
+migration or cutover is authorized by this roadmap.

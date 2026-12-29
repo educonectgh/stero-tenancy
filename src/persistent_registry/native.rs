@@ -26,8 +26,10 @@ const RECEIPT_VERSION: i64 = 4;
 
 mod fleet;
 mod leases;
+mod migration;
 mod receipts;
 pub use fleet::{NativePending, NativePendingState};
+pub use migration::{LegacyImportError, LegacyImportPreview};
 
 /// Canonical identity hash indexes a compact, dialect-neutral key. Always
 /// compare the complete encoded identity as well; a digest is not identity.

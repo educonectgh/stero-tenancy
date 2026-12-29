@@ -1,5 +1,15 @@
 # Project status
 
+Durable roadmap step 7 (partial stacked proposal) adds a guarded,
+identity-only legacy SQLite shadow-import preflight and exact snapshot
+copy into a separate empty native V4 staging store on all four drivers.
+It refuses additional history/state, existing target data, changed
+snapshots and same-store copies. Revisions and tombstones are copied but
+the target retains a distinct store ID; no old grants or authority
+selection move. Complex existing fleet/receipt/reconciliation migration,
+native runtime and verified cutover remain blocked. All actual driver
+and regression gates are pending; **not production ready**.
+
 Durable roadmap step 6 (#66, based on merged #65) adds explicit
 host-owned/native-staging configuration selection, fail-closed rejection of
 native durable authority, and config-driven explicit staged registry
