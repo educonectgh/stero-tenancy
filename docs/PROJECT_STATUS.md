@@ -1,5 +1,16 @@
 # Project status
 
+Issue #67 aligns native registry publication with Laravel 0.7.0's standard
+central and tenant migration paths and names the native tables
+`tenants`, `domains`, and `tenancy_meta`. Migration identity names are
+unchanged. Legacy/conflicting source or schema layouts are refused rather
+than rewritten, adopted, or duplicated; applied layouts need a separately
+reviewed forward migration. Existing SQLite durable authority and the
+authorized `tenancy_fields` installation path are unchanged. Added focused
+installer, Laravel migration-discovery, PostgreSQL published-schema and
+native registry conflict regressions; runtime and real-engine checks remain
+pending. No production-readiness or phase sign-off is claimed.
+
 PR #59 proposes a unified typed configuration, ordered provider extension
 selection and installer publishing of application model/route/central schema
 templates. The existing configured report runtime consumes the unified

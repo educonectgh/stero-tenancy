@@ -1,11 +1,30 @@
 use laravel::db::Connection;
 
-// Staged central registry schema. Run only through an authorized native
-// central migration plan after selecting the native registry implementation.
-// Keep MySQL/MariaDB DDL outside transaction assumptions.
+// Central-only migration. Run Laravel migrate on the reviewed central
+// connection; this creates schema, not registry identity or authority.
+// MySQL/MariaDB DDL is not atomic: inspect any interrupted migration.
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
+    // Preflight before the first DDL statement. Never create a second set of
+    // registry tables or adopt application tables with conventional names.
+    for name in [
+        "tenancy_native_meta",
+        "tenancy_native_tenants",
+        "tenancy_native_domains",
+        "tenancy_registry_meta",
+        "tenancy_registry",
+        "tenancy_meta",
+        "tenants",
+        "domains",
+    ] {
+        if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
+            return Err(std::io::Error::other(
+                "central registry schema conflict: preserve existing tables and review migration history before retrying",
+            )
+            .into());
+        }
+    }
     db.schema()
-        .create("tenancy_native_meta", |table| {
+        .create("tenancy_meta", |table| {
             table.big_integer("singleton").primary();
             table.string("store_id").length(36);
             table.big_integer("schema_version");
@@ -13,7 +32,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         })
         .await?;
     db.schema()
-        .create("tenancy_native_tenants", |table| {
+        .create("tenants", |table| {
             table.string("identity_hash").length(64).primary();
             table.long_text("identity_hex");
             table.big_integer("revision");

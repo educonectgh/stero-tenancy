@@ -4,7 +4,11 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
 
 ## Setup and boundaries
 
-- Publish the central migration templates from the configured installer and review them before applying them with Laravel on the dedicated central connection. Do not apply them to tenant databases or adopt existing tables.
+- Publish the central migration templates directly in `database/migrations/`
+  and review them before applying them with Laravel's ordinary `migrate` on
+  the dedicated central connection. The `tenant/` subdirectory is excluded
+  by Laravel 0.7.0's nonrecursive migration discovery. Do not apply the central
+  set to tenant databases or adopt existing tables.
 - Under explicit central authority, use `NativeRegistry::initialize` once against empty migrated tables, and `NativeRegistry::open` to reopen. Neither operation runs DDL.
 - Pass `(&verifier, &central_config, &tenant_configs)` to either constructor. Supply the complete trusted tenant target inventory, using an empty slice only when there are no tenant targets. Rebuild the registry when the inventory changes. The registry opens its own pool and checks the actual target inside each transaction. Configuration cannot discover undeclared targets or revoke grants.
 - Provide distinct database names and logins for tenant and central stores. PostgreSQL requires ownership of the public registry tables. MySQL and MariaDB require InnoDB and direct database-wide TRIGGER visibility. Keep these privileges confined to the dedicated registry database.
@@ -12,27 +16,54 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
 - Restrict database credentials and writes to the registry owner. Do not directly mutate these tables. The marker is not a substitute for connection isolation or authorization.
 - This API is experimental and opt-in. It does **not** replace the existing SQLite durable authority, nor is it selected automatically by the provider. Durable leases, receipts, provisioning/fleet state, worker fencing, recovery and migration of existing authoritative data must be ported and verified before native central storage becomes a complete production backend. The installer and existing runtime continue to use their existing authority boundaries.
 
+## Public table names and registry identity
+
+- `tenants`: canonical typed identity encoding, indexed identity digest,
+  metadata, revision, and active/retired flag.
+- `domains`: unique normalized hostnames, owner foreign key to `tenants`,
+  and per-owner order.
+- `tenancy_meta`: singleton row (primary key 1), stable store UUID,
+  schema version, and monotonically increasing write serial. Each compliant
+  write locks/increments this row inside the same transaction, fencing
+  concurrent registry writers across pools. The UUID distinguishes revisions
+  from different stores. The migration creates the table **empty**; only
+  explicitly authorized `NativeRegistry::initialize` can mint the marker.
+  Do not delete/reseed this row, reset the serial or regenerate store identity.
+
+`tenancy:install` inside the application remains the independent authorized
+installation of `tenancy_fields`; it is not ordinary registry migration or
+registry initialization. Existing SQLite durable authority tables are not renamed.
+
 ## Compatibility with previously published migration files
 
-The PR #59 draft template for `0002_create_domains.rs` did not contain
-`domain_order`. The installer intentionally does not overwrite published
-files. Review the updated template against your application-owned copy before
-applying any native migrations. If it has not been applied, add the new
-column and unique `(identity_hash, domain_order)` index in the reviewed copy.
+Earlier native migrations used `tenancy_native_meta`,
+`tenancy_native_tenants`, and `tenancy_native_domains`. The installer
+preserves rather than overwrites prior files, and refuses the old paths or
+changed migration bodies. Migration basenames remain exactly
+`0001_create_tenants` and `0002_create_domains` so Laravel's filename-based
+ledger does not treat relocated files as new migrations. New templates reject
+existing legacy or overlapping registry tables before their DDL; opening or
+initializing a native registry rejects old or mixed layouts. There is no
+fallback to the old names and no automatic data migration.
 
-If the old template was already applied, do **not** edit migration history or
-drop/rebuild the tables manually. `initialize` and `open` now refuse missing
-columns before writing a store marker. Only for an explicitly inspected,
-empty, exclusively owned, uninitialized three-table native staging schema,
-prepare a new authorized Laravel migration using
-`schema().alter("tenancy_native_domains", |table| { table.big_integer("domain_order").default(0i64); table.unique(["identity_hash", "domain_order"]); })`.
-Confirm all three tables are empty and the original PK/FK and expected column
-shape are intact; stop if not. Run under an exclusive maintenance window,
-inspect the resulting shape and verify initialization. Server DDL may be
-nontransactional; if a step fails, inspect before retrying. The helper in the
-legacy regression fixture demonstrates the additive change, not an automatic
-production migration. Existing populated or initialized stores need a separate
-reviewed data migration; no automatic adoption or destructive upgrade.
+See [existing installs](../installer/README.md#existing-installs) for
+unapplied files. For any applied/uncertain installation, stop and inventory
+the original migration ledger, all three tables, constraints, rows,
+ownership and marker under exclusive maintenance. Preserve the originals,
+including the store UUID, version, serial, canonical identity/revision,
+domain ownership/order and tombstones. Any renaming of an initialized
+registry requires a new explicitly reviewed forward migration (including
+foreign key validation and recovery on the actual engine), not a fresh
+schema or an edit to previously applied migrations. MySQL/MariaDB DDL can
+partially commit; inspect any interrupted changes before proceeding.
+
+The earliest PR #59 draft also omitted `domain_order`. For an explicitly
+inspected, empty, exclusively owned, uninitialized **canonical-name** staging
+schema only, the legacy regression fixture demonstrates an additive
+`domain_order` column and unique `(identity_hash, domain_order)` index via
+Laravel. Incomplete columns/constraints fail before the marker is written.
+Populated schemas must use a separate reviewed data migration. Do not blindly
+apply this additive change to earlier native layouts.
 
 ## Verification
 

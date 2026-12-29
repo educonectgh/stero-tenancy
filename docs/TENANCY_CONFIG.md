@@ -101,19 +101,22 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 `src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
 contracts and are deliberately not unrestricted ORM writers. The installer
-publishes native Laravel migration templates under
-`database/tenancy_migrations/central/`, separately from Laravel's usual
-application migrations, and an empty `database/tenant_migrations/` directory.
-The native registry tables are staged for the independently reviewed
-driver-independent registry implementation. Do **not** register/run them as
-a second authoritative central registry or switch existing tenants to them.
+publishes native Laravel migration templates directly under
+`database/migrations/` and creates `database/migrations/tenant/` for tenant
+migrations. Laravel's ordinary registered migration set discovers the two
+central files and excludes subdirectories. Run only against the explicitly
+reviewed central connection. The tables (`tenants`, `domains`, `tenancy_meta`)
+remain an experimental schema: migrating does not initialize or select a
+second authoritative registry or switch existing tenants to it.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
 The central install command can use the explicit adapter from the application
 or the separate `CentralTenancy` connection and Unix operator UID allowlist.
 Named engine settings alone grant no schema permissions. The native installer
 checks unified reports and the named tenant template for overlap before DDL.
-Source publishing preserves existing files and custom edits.
+Source publishing preserves existing files and custom edits, reporting old
+migration locations or conflicting migration content before publishing. See
+the [installer's existing-install guidance](../installer/README.md#existing-installs).
 
 ## Legacy profile API
 
