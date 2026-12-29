@@ -13,14 +13,21 @@ use laravel::{
 
 pub(super) async fn verify_schema(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     use laravel::db::schema::ReferentialAction::{NoAction, Restrict};
-    let keys = tx.schema().foreign_keys("tenancy_native_maintenance").await?;
+    let keys = tx
+        .schema()
+        .foreign_keys("tenancy_native_maintenance")
+        .await?;
     if keys.len() != 1
         || !matches!(keys[0].on_delete, NoAction | Restrict)
         || !matches!(keys[0].on_update, NoAction | Restrict)
         || keys[0].columns != ["identity_hash"]
         || keys[0].foreign_table != "tenancy_native_tenants"
         || keys[0].foreign_columns != ["identity_hash"]
-        || !tx.schema().foreign_keys("tenancy_native_pending").await?.is_empty()
+        || !tx
+            .schema()
+            .foreign_keys("tenancy_native_pending")
+            .await?
+            .is_empty()
     {
         return Err(RegistryError::InvalidStore.into());
     }
@@ -85,10 +92,18 @@ pub struct NativePending {
 }
 
 impl NativePending {
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant }
-    pub fn request_id(&self) -> Uuid { self.request }
-    pub fn revision(&self) -> i64 { self.revision }
-    pub fn state(&self) -> NativePendingState { self.state }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant
+    }
+    pub fn request_id(&self) -> Uuid {
+        self.request
+    }
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+    pub fn state(&self) -> NativePendingState {
+        self.state
+    }
 }
 
 #[derive(FromRow)]
@@ -105,24 +120,36 @@ struct Row {
 impl Row {
     fn validate(self, store: &str) -> laravel::Result<NativePending> {
         let tenant = decode(&self.identity_hex)?;
-        let request = self.request_id.parse::<Uuid>().map_err(|_| RegistryError::CorruptRecord)?;
+        let request = self
+            .request_id
+            .parse::<Uuid>()
+            .map_err(|_| RegistryError::CorruptRecord)?;
         if key(&tenant) != self.identity_hash
-            || request.is_nil() || request.to_string() != self.request_id
-            || self.revision <= 0
+            || request.is_nil()
+            || request.to_string() != self.request_id
+            || self.binding.bytes().all(|byte| byte == b'0')
             || self.binding.len() != 64
-            || !self.binding.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !self
+                .binding
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(RegistryError::CorruptRecord.into());
         }
-        let state = match self.stage {
-            0 => NativePendingState::Reserved,
-            1 => NativePendingState::Cancelled,
+        let state = match (self.stage, self.revision) {
+            (0, 1) => NativePendingState::Reserved,
+            (1, 2) => NativePendingState::Cancelled,
             _ => return Err(RegistryError::CorruptRecord.into()),
         };
         Ok(NativePending {
-            store: store.to_owned(), tenant, request, binding: self.binding,
-            metadata: TenantMetadata::parse(&self.profile).map_err(|_| RegistryError::CorruptRecord)?,
-            revision: self.revision, state,
+            store: store.to_owned(),
+            tenant,
+            request,
+            binding: self.binding,
+            metadata: TenantMetadata::parse(&self.profile)
+                .map_err(|_| RegistryError::CorruptRecord)?,
+            revision: self.revision,
+            state,
         })
     }
 }
@@ -135,18 +162,32 @@ struct MaintenanceRow {
 
 impl NativeRegistry {
     fn require_fleet(&self) -> laravel::Result<()> {
-        if self.version < FLEET_VERSION { return Err(RegistryError::InvalidStore.into()); }
+        if self.version < FLEET_VERSION {
+            return Err(RegistryError::InvalidStore.into());
+        }
         Ok(())
     }
 
-    pub(super) async fn pending_by_id(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Option<NativePending>> {
+    pub(super) async fn pending_by_id(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+    ) -> laravel::Result<Option<NativePending>> {
         let rows = tx.query(match tx.driver() {
             Driver::Postgres => "SELECT identity_hash,identity_hex,request_id,binding,profile,revision,stage FROM tenancy_native_pending WHERE identity_hash=$1",
             _ => "SELECT identity_hash,identity_hex,request_id,binding,profile,revision,stage FROM tenancy_native_pending WHERE identity_hash=?",
         }).bind(key(id)).select_as::<Row>().await?;
-        if rows.len() > 1 { return Err(RegistryError::CorruptRecord.into()); }
-        let row = rows.into_iter().next().map(|row| row.validate(&self.store)).transpose()?;
-        if row.as_ref().is_some_and(|row| row.tenant_id() != id) { return Err(RegistryError::CorruptRecord.into()); }
+        if rows.len() > 1 {
+            return Err(RegistryError::CorruptRecord.into());
+        }
+        let row = rows
+            .into_iter()
+            .next()
+            .map(|row| row.validate(&self.store))
+            .transpose()?;
+        if row.as_ref().is_some_and(|row| row.tenant_id() != id) {
+            return Err(RegistryError::CorruptRecord.into());
+        }
         Ok(row)
     }
 
@@ -155,17 +196,32 @@ impl NativeRegistry {
     /// placement/strategy contract, not a credential. Replays require exact
     /// equality; cancellation keeps the reserved identity tombstoned.
     pub async fn reserve_pending(
-        &self, id: &TenantId, request: Uuid, binding: [u8; 32], metadata: &TenantMetadata,
+        &self,
+        id: &TenantId,
+        request: Uuid,
+        binding: [u8; 32],
+        metadata: &TenantMetadata,
     ) -> laravel::Result<NativePending> {
-        let attempt = self.authority.attempt(Action::DatabaseProvision, Some(id), None);
-        attempt.finish(self.try_reserve_pending(id, request, binding, metadata).await)
+        let attempt = self
+            .authority
+            .attempt(Action::DatabaseProvision, Some(id), None);
+        attempt.finish(
+            self.try_reserve_pending(id, request, binding, metadata)
+                .await,
+        )
     }
 
     async fn try_reserve_pending(
-        &self, id: &TenantId, request: Uuid, binding: [u8; 32], metadata: &TenantMetadata,
+        &self,
+        id: &TenantId,
+        request: Uuid,
+        binding: [u8; 32],
+        metadata: &TenantMetadata,
     ) -> laravel::Result<NativePending> {
         self.require_fleet()?;
-        if request.is_nil() || binding == [0; 32] { return Err(RegistryError::InvalidGenerator.into()); }
+        if request.is_nil() || binding == [0; 32] {
+            return Err(RegistryError::InvalidGenerator.into());
+        }
         let binding = hex(&binding);
         self.transact(true, async |tx| {
             if let Some(row) = self.pending_by_id(tx, id).await? {
@@ -210,13 +266,17 @@ impl NativeRegistry {
     /// Cancel only an exact reservation. Does not delete a physical
     /// allocation or permit reuse of its identity.
     pub async fn cancel_pending(&self, expected: &NativePending) -> laravel::Result<NativePending> {
-        let attempt = self.authority.attempt(Action::DatabaseProvision, Some(expected.tenant_id()), None);
+        let attempt =
+            self.authority
+                .attempt(Action::DatabaseProvision, Some(expected.tenant_id()), None);
         attempt.finish(self.try_cancel_pending(expected).await)
     }
 
     async fn try_cancel_pending(&self, expected: &NativePending) -> laravel::Result<NativePending> {
         self.require_fleet()?;
-        if expected.store != self.store { return Err(RegistryError::ForeignStore.into()); }
+        if expected.store != self.store {
+            return Err(RegistryError::ForeignStore.into());
+        }
         self.transact(true, async |tx| {
             let row = self.pending_by_id(tx, expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
             if &row != expected || row.state != NativePendingState::Reserved { return Err(RegistryError::StaleRevision.into()); }
@@ -235,7 +295,11 @@ impl NativeRegistry {
         }).await
     }
 
-    pub(super) async fn maintenance_enabled(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<bool> {
+    pub(super) async fn maintenance_enabled(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+    ) -> laravel::Result<bool> {
         let rows = tx.query(match tx.driver() {
             Driver::Postgres => "SELECT identity_hash,enabled FROM tenancy_native_maintenance WHERE identity_hash=$1",
             _ => "SELECT identity_hash,enabled FROM tenancy_native_maintenance WHERE identity_hash=?",
@@ -247,27 +311,47 @@ impl NativeRegistry {
         }
     }
 
-    pub(super) async fn clear_maintenance(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
+    pub(super) async fn clear_maintenance(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+    ) -> laravel::Result<()> {
         tx.query(match tx.driver() {
             Driver::Postgres => "DELETE FROM tenancy_native_maintenance WHERE identity_hash=$1",
             _ => "DELETE FROM tenancy_native_maintenance WHERE identity_hash=?",
-        }).bind(key(id)).delete().await?;
+        })
+        .bind(key(id))
+        .delete()
+        .await?;
         Ok(())
     }
 
     pub async fn in_maintenance(&self, id: &TenantId) -> laravel::Result<bool> {
         self.require_fleet()?;
-        self.transact(false, async |tx| self.maintenance_enabled(tx, id).await).await
+        self.transact(false, async |tx| self.maintenance_enabled(tx, id).await)
+            .await
     }
 
     /// Maintenance transitions invalidate prior revisions. No bypass is
     /// available on this staging backend; never silently accept one.
-    pub async fn set_maintenance(&self, expected: &RegistryRevision, on: bool) -> laravel::Result<RegistryRecord> {
-        let attempt = self.authority.attempt(Action::DatabaseMaintenance, Some(expected.tenant_id()), None);
+    pub async fn set_maintenance(
+        &self,
+        expected: &RegistryRevision,
+        on: bool,
+    ) -> laravel::Result<RegistryRecord> {
+        let attempt = self.authority.attempt(
+            Action::DatabaseMaintenance,
+            Some(expected.tenant_id()),
+            None,
+        );
         attempt.finish(self.try_set_maintenance(expected, on).await)
     }
 
-    async fn try_set_maintenance(&self, expected: &RegistryRevision, on: bool) -> laravel::Result<RegistryRecord> {
+    async fn try_set_maintenance(
+        &self,
+        expected: &RegistryRevision,
+        on: bool,
+    ) -> laravel::Result<RegistryRecord> {
         self.require_fleet()?;
         self.check_revision(expected)?;
         self.transact(true, async |tx| {
@@ -278,9 +362,16 @@ impl NativeRegistry {
             let changed = self.change(tx, expected, None, false).await?;
             if on {
                 tx.query(match tx.driver() {
-                    Driver::Postgres => "INSERT INTO tenancy_native_maintenance(identity_hash,enabled) VALUES($1,1)",
-                    _ => "INSERT INTO tenancy_native_maintenance(identity_hash,enabled) VALUES(?,1)",
-                }).bind(key(expected.tenant_id())).statement().await?;
+                    Driver::Postgres => {
+                        "INSERT INTO tenancy_native_maintenance(identity_hash,enabled) VALUES($1,1)"
+                    }
+                    _ => {
+                        "INSERT INTO tenancy_native_maintenance(identity_hash,enabled) VALUES(?,1)"
+                    }
+                })
+                .bind(key(expected.tenant_id()))
+                .statement()
+                .await?;
             } else {
                 self.clear_maintenance(tx, expected.tenant_id()).await?;
             }
@@ -288,7 +379,8 @@ impl NativeRegistry {
                 return Err(RegistryError::CorruptRecord.into());
             }
             Ok(changed)
-        }).await
+        })
+        .await
     }
 }
 

@@ -182,7 +182,9 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
                 ("schema_version", 0),
                 ("serial", 0),
             ],
-            "tenancy_native_domains" => &[("domain", 253), ("identity_hash", 64), ("domain_order", 0)],
+            "tenancy_native_domains" => {
+                &[("domain", 253), ("identity_hash", 64), ("domain_order", 0)]
+            }
             "tenancy_native_leases" => &[
                 ("lease_id", 36),
                 ("identity_hash", 64),
@@ -234,7 +236,11 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
         }
         let indexes = tx.schema().indexes(table).await?;
         if indexes.iter().filter(|index| index.unique).count()
-            != if table == "tenancy_native_domains" || table == "tenancy_native_pending" { 2 } else { 1 }
+            != if table == "tenancy_native_domains" || table == "tenancy_native_pending" {
+                2
+            } else {
+                1
+            }
             || !indexes
                 .iter()
                 .any(|index| index.primary && index.unique && index.columns == [primary])
@@ -245,9 +251,11 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
         {
             return Err(RegistryError::InvalidStore.into());
         }
-        if table == "tenancy_native_pending" && !indexes.iter().any(|index| {
-            index.unique && index.columns == ["request_id"]
-        }) {
+        if table == "tenancy_native_pending"
+            && !indexes
+                .iter()
+                .any(|index| index.unique && index.columns == ["request_id"])
+        {
             return Err(RegistryError::InvalidStore.into());
         }
     }
@@ -589,12 +597,15 @@ impl NativeRegistry {
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
         self.transact(true, async |tx| {
-            if self.read(tx, id).await?.is_some() { return Err(RegistryError::DuplicateIdentity.into()); }
+            if self.read(tx, id).await?.is_some() {
+                return Err(RegistryError::DuplicateIdentity.into());
+            }
             if self.version >= FLEET_VERSION && self.pending_by_id(tx, id).await?.is_some() {
                 return Err(RegistryError::DuplicateIdentity.into());
             }
             self.insert_tenant(tx, id, metadata).await
-        }).await
+        })
+        .await
     }
 
     async fn insert_tenant(
@@ -603,19 +614,29 @@ impl NativeRegistry {
         id: &TenantId,
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
-            lifecycle::notify(self.observer.as_ref(), tx, vec![Mutation::Tenant {
-                tenant: id.clone(), revision: 1, kind: TenantMutation::Created,
-            }]).await?;
-            tx.query(match tx.driver() {
+        lifecycle::notify(
+            self.observer.as_ref(),
+            tx,
+            vec![Mutation::Tenant {
+                tenant: id.clone(),
+                revision: 1,
+                kind: TenantMutation::Created,
+            }],
+        )
+        .await?;
+        tx.query(match tx.driver() {
                 Driver::Postgres => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES ($1, $2, 1, 1, $3)",
                 _ => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES (?, ?, 1, 1, ?)",
             })
                 .bind(key(id)).bind(hex(&id.canonical_bytes())).bind(metadata.encode()?).statement().await?;
-            let record = self.read(tx, id).await?.ok_or(RegistryError::CorruptRecord)?;
-            if !record.is_active() || record.revision().number() != 1 || record.metadata() != metadata {
-                return Err(RegistryError::CorruptRecord.into());
-            }
-            Ok(record)
+        let record = self
+            .read(tx, id)
+            .await?
+            .ok_or(RegistryError::CorruptRecord)?;
+        if !record.is_active() || record.revision().number() != 1 || record.metadata() != metadata {
+            return Err(RegistryError::CorruptRecord.into());
+        }
+        Ok(record)
     }
 
     pub async fn create_generated<G: TenantIdGenerator>(
