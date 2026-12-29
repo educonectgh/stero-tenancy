@@ -1,4 +1,5 @@
 //! Configured, read-only console work on existing tenant databases.
+use super::{DatabaseAdapter, TenancyProfile};
 use crate::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
@@ -23,7 +24,7 @@ impl Deref for ConfiguredTenantConnection {
     }
 }
 
-/// Laravel config section. Each text ID owns one distinct absolute SQLite path.
+/// Laravel config section. Each canonical ID owns one distinct absolute SQLite path.
 #[derive(Clone)]
 pub struct Tenancy {
     pub tenants: Vec<(String, PathBuf)>,
@@ -83,6 +84,7 @@ impl RunPermission {
 
 struct Runtime {
     authority: Authority,
+    profile: Option<TenancyProfile>,
     databases: TenantDatabases,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     servers: TenantDatabases,
@@ -90,12 +92,37 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn build(config: &Tenancy, servers: Option<&ServerTenancy>) -> Result<Self> {
+    fn parse_id(profile: Option<&TenancyProfile>, value: &str) -> Result<TenantId> {
+        Ok(match profile {
+            Some(profile) => profile.parse_id(value)?,
+            None => value.parse()?,
+        })
+    }
+
+    fn build(
+        config: &Tenancy,
+        servers: Option<&ServerTenancy>,
+        profile: Option<&TenancyProfile>,
+    ) -> Result<Self> {
+        // Legacy hosts without this section keep their explicit per-tenant
+        // bindings. New hosts must select an adapter before admitting work.
+        if let Some(profile) = profile {
+            let adapter = profile.database_adapter()?;
+            if adapter != DatabaseAdapter::Sqlite && !config.tenants.is_empty() {
+                return Err(ScopeError::Conflict.into());
+            }
+            for (_, connection) in servers.into_iter().flat_map(|s| &s.tenants) {
+                if adapter == DatabaseAdapter::Sqlite {
+                    return Err(ScopeError::Conflict.into());
+                }
+                adapter.validate_connection(connection)?;
+            }
+        }
         let authority = Authority::new();
         let mut files = Vec::new();
         let mut ids = HashSet::new();
         for (name, path) in &config.tenants {
-            let id = name.parse::<TenantId>()?;
+            let id = Self::parse_id(profile, name)?;
             if !path.is_absolute() || !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
             }
@@ -104,7 +131,7 @@ impl Runtime {
         }
         let mut server_ids = HashSet::new();
         for (name, _) in servers.into_iter().flat_map(|s| &s.tenants) {
-            let id = name.parse::<TenantId>()?;
+            let id = Self::parse_id(profile, name)?;
             if !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
             }
@@ -121,7 +148,7 @@ impl Runtime {
         let verifier = authority.verifier();
         let mut seen = HashSet::new();
         for rule in &config.permissions {
-            verifier.snapshot_tenant(&rule.tenant.parse()?)?;
+            verifier.snapshot_tenant(&Self::parse_id(profile, &rule.tenant)?)?;
             if !rule.supported || !seen.insert((rule.uid, &rule.tenant, &rule.argv)) {
                 return Err(ScopeError::Conflict.into());
             }
@@ -135,12 +162,13 @@ impl Runtime {
                     .into_iter()
                     .flat_map(|s| &s.tenants)
                     .map(|(name, config)| {
-                        Ok((name.parse::<TenantId>()?, name.clone(), config.clone()))
+                        Ok((Self::parse_id(profile, name)?, name.clone(), config.clone()))
                     })
                     .collect::<Result<Vec<_>>>()?,
             )?,
             server_ids,
             authority,
+            profile: profile.cloned(),
         })
     }
 
@@ -159,7 +187,8 @@ pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
         let servers = app.config().get::<ServerTenancy>();
-        Runtime::build(config, servers).map_err(|_| {
+        let profile = app.config().get::<TenancyProfile>();
+        Runtime::build(config, servers, profile).map_err(|_| {
             std::io::Error::other("invalid tenancy configuration, unavailable driver (enable postgres or mysql), or unavailable database").into()
         })
     });
@@ -176,7 +205,7 @@ pub(super) fn bind(app: &mut Registrar) {
 #[derive(clap::Parser)]
 #[command(name = "tenancy:run")]
 pub(super) struct Run {
-    /// One configured text tenant ID.
+    /// One configured canonical tenant ID.
     #[arg(long)]
     tenant: String,
     /// Exact command name and its arguments, following --.
@@ -207,7 +236,7 @@ impl Run {
         let owner = runtime
             .authority
             .verifier()
-            .snapshot_tenant(&self.tenant.parse()?)?;
+            .snapshot_tenant(&Runtime::parse_id(runtime.profile.as_ref(), &self.tenant)?)?;
         let grant = runtime.authority.grant_tenant(owner)?;
         run_tenant(grant, async {
             runtime

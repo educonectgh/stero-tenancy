@@ -123,6 +123,11 @@ pub fn configure() -> ApplicationBuilder {
             .unwrap()
             .contains("permissions: vec![]")
     );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("TenancyProfile::default()")
+    );
 
     for pass in 0..2 {
         if pass == 1 {

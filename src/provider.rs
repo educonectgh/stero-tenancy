@@ -3,6 +3,10 @@
 mod run;
 #[cfg(feature = "sqlite")]
 pub use run::{ConfiguredTenantConnection, RunPermission, ServerTenancy, Tenancy};
+#[cfg(feature = "sqlite")]
+mod profile;
+#[cfg(feature = "sqlite")]
+pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, TenancyProfile};
 
 use crate::{
     AuthorityVerifier, CentralGrant, ScopeError, current_tenant,

@@ -13,9 +13,11 @@ use laravel::{
 };
 use rust_tenancy_lab::{
     Authority, ScopeError, current_tenant,
+    TenantDomain, TenantKeyKind, TenantModel,
     database::TenantConnection,
     provider::{
-        ConfiguredTenantConnection, RunPermission, ServerTenancy, Tenancy, TenancyConsoleProvider,
+        ConfiguredTenantConnection, DatabaseAdapter, IdGeneration, RunPermission, ServerTenancy,
+        Tenancy, TenancyConsoleProvider, TenancyProfile,
     },
     run_central,
 };
@@ -62,6 +64,10 @@ fn host(config: Tenancy) -> Application {
 }
 
 fn host_with_servers(config: Tenancy, servers: ServerTenancy) -> Application {
+    host_with_profile(config, servers, None)
+}
+
+fn host_with_profile(config: Tenancy, servers: ServerTenancy, profile: Option<TenancyProfile>) -> Application {
     Application::configure()
         .replace_env(Env::default())
         .with_providers(|providers| {
@@ -70,13 +76,66 @@ fn host_with_servers(config: Tenancy, servers: ServerTenancy) -> Application {
         .with_config(move |app, _| {
             app.set(config);
             app.set(servers);
+            if let Some(profile) = profile {
+                app.set(profile);
+            }
             app.set(AtomicUsize::new(0));
         })
         .create()
 }
 
+struct School(String);
+struct SchoolDomain(String);
+
+impl TenantModel for School {
+    type Key = String;
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+}
+
+impl TenantDomain for SchoolDomain {
+    type Key = String;
+    fn domain(&self) -> &str {
+        "school.example.test"
+    }
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+}
+
+fn text_profile(adapter: DatabaseAdapter) -> TenancyProfile {
+    TenancyProfile::new::<School, SchoolDomain>(adapter, TenantKeyKind::Text, IdGeneration::ModelAssigned)
+}
+
+#[tokio::test]
+async fn selected_adapter_is_enforced_before_dispatch() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = fixture(root.path()).await?;
+    let valid = host_with_profile(config.clone(), ServerTenancy::default(), Some(text_profile(DatabaseAdapter::Sqlite)));
+    valid.command(RUN).await.assert_successful();
+    assert_eq!(calls(&valid), 1);
+    for profile in [
+        TenancyProfile::default(),
+        text_profile(DatabaseAdapter::Postgres),
+        text_profile(DatabaseAdapter::MySql),
+        text_profile(DatabaseAdapter::MariaDb),
+    ] {
+        let app = host_with_profile(config.clone(), ServerTenancy::default(), Some(profile));
+        app.command(RUN).await.assert_failed();
+        assert_eq!(calls(&app), 0);
+    }
+    let app = host_with_profile(config, ServerTenancy {
+        tenants: vec![("server".into(), ConnectionConfig::new("postgres://unused/fixture"))],
+    }, Some(text_profile(DatabaseAdapter::Sqlite)));
+    app.command(RUN).await.assert_failed();
+    assert_eq!(calls(&app), 0);
+    Ok(())
+}
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn exercise_servers(
+    adapter: DatabaseAdapter,
     a: ConnectionConfig,
     b: ConnectionConfig,
     absent: ConnectionConfig,
@@ -84,12 +143,13 @@ async fn exercise_servers(
 ) -> laravel::Result<()> {
     let uid = rustix::process::getuid().as_raw();
     let host = |bindings: Vec<(String, ConnectionConfig)>| {
-        host_with_servers(
+        host_with_profile(
             Tenancy {
                 tenants: vec![],
                 permissions: vec![allow(uid, "a", "Morning report"), allow(uid, "b", "fail")],
             },
             ServerTenancy { tenants: bindings },
+            Some(text_profile(adapter)),
         )
     };
     let app = host(vec![("a".into(), a.clone()), ("b".into(), b.clone())]);
@@ -147,6 +207,7 @@ async fn configured_postgres_reports() -> laravel::Result<()> {
         .username("tenancy_b_user")
         .password("fixture-b");
     exercise_servers(
+        DatabaseAdapter::Postgres,
         ConnectionConfig::postgres(a.clone()),
         ConnectionConfig::postgres(b),
         ConnectionConfig::postgres(a.database("missing_fixture")),
@@ -197,6 +258,11 @@ async fn configured_mysql_reports() -> laravel::Result<()> {
         .username("run_fixture_b")
         .password("fixture-b");
     let result = exercise_servers(
+        match flavor.as_str() {
+            "mysql" => DatabaseAdapter::MySql,
+            "mariadb" => DatabaseAdapter::MariaDb,
+            _ => unreachable!(),
+        },
         connection(a.clone()),
         connection(b),
         connection(a.database("missing_fixture")),
