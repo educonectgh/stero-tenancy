@@ -73,6 +73,50 @@ ticks, long-running commands and `tenancy:*` commands are unsupported.
 This workflow does not provision databases, run migrations or provide
 durable admission for a changing fleet.
 
+#### Server databases
+
+Enable `postgres` for PostgreSQL, or `mysql` for both MySQL and MariaDB.
+Keep the existing `Tenancy` section for exact permissions and optional SQLite
+files. Add a `provider::ServerTenancy` section with typed Laravel connection
+options (one distinct database and restricted account per tenant):
+
+```rust
+use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
+use rust_tenancy_lab::provider::ServerTenancy;
+
+// Inside the application's config callback (with the postgres feature).
+config.set(ServerTenancy {
+    tenants: vec![(
+        "school-a".into(),
+        ConnectionConfig::postgres(PostgresOptions::new()
+            .host("schools.example.test")
+            .database("school_a")
+            .username("school_a_reports")
+            .password(env.get::<String>("SCHOOL_A_REPORT_PASSWORD").expect("report password"))
+            .ssl_mode(SslMode::VerifyFull)),
+    )],
+});
+```
+
+For MySQL use `ConnectionConfig::mysql(MySqlOptions::new()...)`; for MariaDB
+use `ConnectionConfig::mariadb(MySqlOptions::new()...)`. Grant each report
+account only read privileges on its assigned database; never supply a central
+or administrative login. Keep database/account mappings stable and unique
+and use verified TLS (plaintext is restricted to disposable loopback labs).
+The runner establishes read-only sessions and checks the database, account
+and MySQL-compatible dialect before dispatch. URL sources, endpoint overrides,
+custom init SQL and unsupported driver configurations are rejected. The
+server catalog uses one native connection per configured tenant, with a
+five-second acquire timeout. Credentials are not accepted on the command line.
+The command syntax and injected connection type do not change.
+
+The server acceptance tests use synthetic fixture databases:
+`cargo test --locked --features postgres --test configured_run configured_postgres_reports -- --ignored`
+with the PostgreSQL fixture port, and
+`cargo test --locked --features mysql --test configured_run configured_mysql_reports -- --ignored`
+with the disposable server's `TENANCY_MYSQL_PORT` and
+`TENANCY_MYSQL_FLAVOR=mysql` or `mariadb`.
+
 ## Phase 5B review boundaries
 
 Use `dispatch_batch` for authorized exact groups and `unique_until_expiry` for bounded duplicate suppression at reservation. Server `dump_schema`, `load_schema` and `compact_schema` require offline operation, compatible versions and the trusted original migration manifest. See the maintenance guide for interrupted commits and limits.

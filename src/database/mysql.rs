@@ -93,7 +93,7 @@ impl TenantDatabases {
     }
 }
 
-fn valid_options(options: &MySqlOptions, database: &str) -> bool {
+pub(super) fn valid_options(options: &MySqlOptions, database: &str) -> bool {
     let tls = match options.ssl_mode {
         SslMode::VerifyFull => true,
         SslMode::Disable => {

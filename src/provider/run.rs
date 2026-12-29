@@ -1,4 +1,4 @@
-//! Configured, read-only console work on existing tenant SQLite databases.
+//! Configured, read-only console work on existing tenant databases.
 use crate::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
@@ -6,7 +6,7 @@ use crate::{
 };
 use laravel::{
     Result,
-    config::Section,
+    config::{Section, database::ConnectionConfig},
     console::{Command, Console, clap},
     container::Registrar,
 };
@@ -28,6 +28,14 @@ impl Deref for ConfiguredTenantConnection {
 pub struct Tenancy {
     pub tenants: Vec<(String, PathBuf)>,
     pub permissions: Vec<RunPermission>,
+}
+
+/// Optional server database bindings. Keep permissions in `Tenancy` and
+/// leave its SQLite list empty for server-only applications. Use typed
+/// Laravel PostgreSQL, MySQL or MariaDB connection options, not URLs.
+#[derive(Clone, Default)]
+pub struct ServerTenancy {
+    pub tenants: Vec<(String, ConnectionConfig)>,
 }
 
 type Dispatch = for<'a> fn(
@@ -76,19 +84,39 @@ impl RunPermission {
 struct Runtime {
     authority: Authority,
     databases: TenantDatabases,
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    servers: TenantDatabases,
+    server_ids: HashSet<TenantId>,
 }
 
 impl Runtime {
-    fn build(config: &Tenancy) -> Result<Self> {
+    fn build(config: &Tenancy, servers: Option<&ServerTenancy>) -> Result<Self> {
         let authority = Authority::new();
         let mut files = Vec::new();
+        let mut ids = HashSet::new();
         for (name, path) in &config.tenants {
             let id = name.parse::<TenantId>()?;
-            if !path.is_absolute() {
+            if !path.is_absolute() || !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
             }
             authority.activate(&id)?;
             files.push((id, name.clone(), path.clone()));
+        }
+        let mut server_ids = HashSet::new();
+        for (name, _) in servers.into_iter().flat_map(|s| &s.tenants) {
+            let id = name.parse::<TenantId>()?;
+            if !ids.insert(id.clone()) {
+                return Err(ScopeError::Conflict.into());
+            }
+            authority.activate(&id)?;
+            server_ids.insert(id);
+        }
+        #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+        if !server_ids.is_empty() {
+            return Err(std::io::Error::other(
+                "server database driver unavailable: enable postgres or mysql",
+            )
+            .into());
         }
         let verifier = authority.verifier();
         let mut seen = HashSet::new();
@@ -100,16 +128,39 @@ impl Runtime {
         }
         Ok(Self {
             databases: TenantDatabases::sqlite(&verifier, files)?,
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            servers: TenantDatabases::configured_servers(
+                &verifier,
+                servers
+                    .into_iter()
+                    .flat_map(|s| &s.tenants)
+                    .map(|(name, config)| {
+                        Ok((name.parse::<TenantId>()?, name.clone(), config.clone()))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )?,
+            server_ids,
             authority,
         })
+    }
+
+    fn current(&self) -> Result<TenantConnection> {
+        if self.server_ids.contains(&current_tenant()?) {
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            return self.servers.current();
+            #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+            return Err(ScopeError::Unavailable.into());
+        }
+        self.databases.current()
     }
 }
 
 pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
-        Runtime::build(config).map_err(|_| {
-            std::io::Error::other("invalid tenancy configuration or unavailable database").into()
+        let servers = app.config().get::<ServerTenancy>();
+        Runtime::build(config, servers).map_err(|_| {
+            std::io::Error::other("invalid tenancy configuration, unavailable driver (enable postgres or mysql), or unavailable database").into()
         })
     });
     // Resolve afresh for each injection. A singleton connection could retain
@@ -117,7 +168,7 @@ pub(super) fn bind(app: &mut Registrar) {
     app.bind(|app| async move {
         current_tenant()?;
         let runtime = app.resolve::<Runtime>().await?;
-        Ok(ConfiguredTenantConnection(runtime.databases.current()?))
+        Ok(ConfiguredTenantConnection(runtime.current()?))
     });
 }
 
@@ -160,9 +211,8 @@ impl Run {
         let grant = runtime.authority.grant_tenant(owner)?;
         run_tenant(grant, async {
             runtime
-                .databases
                 .current()?
-                .verify_sqlite()
+                .verify_configured()
                 .await
                 .map_err(|_| std::io::Error::other("tenant database unavailable"))?;
             (rule.dispatch)(&self.argv, console).await
