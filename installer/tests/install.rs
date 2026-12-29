@@ -1,0 +1,200 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+const MAIN: &str = r#"use laravel::Application;
+
+fn main() -> std::process::ExitCode {
+    // Application::configure() in a comment must stay intact.
+    Application::configure().create().run()
+}
+"#;
+
+fn fixture() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "tenancy-install-fixture"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+laravel-rust = {{ version = "=0.7.0", default-features = false }}
+rust-tenancy-lab = {{ path = {package:?} }}
+"#
+        ),
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), MAIN).unwrap();
+    dir
+}
+
+fn install(root: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rust-tenancy"))
+        .arg("tenancy:install")
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn cargo(root: &Path, args: &[&str]) -> String {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    success(
+        Command::new(env!("CARGO"))
+            .args(args)
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", target)
+            .output()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn fresh_laravel_builder_lists_commands_and_preserves_edits_on_retry() {
+    let dir = fixture();
+    let root = dir.path();
+    let app = root.join("src/app.rs");
+    let config = root.join("src/config/tenancy.rs");
+    fs::create_dir(root.join("src/config")).unwrap();
+    fs::write(root.join("src/config/mod.rs"), "// other config\n").unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod app; pub mod config; pub use app::configure;",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() -> std::process::ExitCode { tenancy_install_fixture::configure().run() }",
+    )
+    .unwrap();
+    fs::write(
+        &app,
+        r#"use laravel::{Application, foundation::ApplicationBuilder};
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_routing(|routing, _| { routing.health("/up"); })
+}
+"#,
+    )
+    .unwrap();
+    cargo(root, &["generate-lockfile"]);
+    let lock = fs::read(root.join("Cargo.lock")).unwrap();
+    success(install(root));
+    let registered = fs::read_to_string(&app).unwrap();
+    assert_eq!(registered.matches("TenancyConsoleProvider").count(), 1);
+    assert!(registered.contains("routing.health"));
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("permissions: vec![]")
+    );
+
+    for pass in 0..2 {
+        if pass == 1 {
+            let edited = fs::read_to_string(&config).unwrap().replace(
+                "config.set(Tenancy",
+                "println!(\"edited config loaded\");\n    config.set(Tenancy",
+            );
+            fs::write(&config, &edited).unwrap();
+            success(install(root));
+            assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+            assert_eq!(fs::read_to_string(&app).unwrap(), registered);
+        }
+        let list = cargo(root, &["run", "--locked", "--", "list"]);
+        assert_eq!(list.matches("edited config loaded").count(), pass);
+        let mut commands: Vec<_> = list
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|name| name.starts_with("tenancy:"))
+            .collect();
+        commands.sort_unstable();
+        assert_eq!(
+            commands,
+            ["tenancy:fleet", "tenancy:install", "tenancy:run"]
+        );
+    }
+    assert_eq!(fs::read(root.join("Cargo.lock")).unwrap(), lock);
+}
+
+#[test]
+fn minimal_host_keeps_existing_config_and_source_comments() {
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir(root.join("src/config")).unwrap();
+    let config = root.join("src/config/tenancy.rs");
+    let custom = "pub fn configure(_: &mut laravel::config::Config, _: &laravel::config::Env) {}";
+    fs::write(&config, custom).unwrap();
+    let source = MAIN.replace("Application::configure().create()", "Application::configure()
+        .with_providers(|p| { p.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); })
+        .create()");
+    fs::write(root.join("src/main.rs"), source).unwrap();
+    success(install(root));
+    success(install(root));
+    assert_eq!(fs::read_to_string(&config).unwrap(), custom);
+    let source = fs::read_to_string(root.join("src/main.rs")).unwrap();
+    assert!(source.contains("// Application::configure() in a comment must stay intact."));
+    assert_eq!(source.matches("TenancyConsoleProvider").count(), 1);
+    assert_eq!(source.matches(".with_config(").count(), 1);
+}
+
+#[test]
+fn incompatible_config_is_preserved_and_reported_before_editing_the_app() {
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir(root.join("src/config")).unwrap();
+    let config = root.join("src/config/tenancy.rs");
+    fs::write(&config, "// custom config").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("tenancy.rs"));
+    assert_eq!(fs::read_to_string(config).unwrap(), "// custom config");
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_write_through_a_config_directory_symlink() {
+    let dir = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::os::unix::fs::symlink(outside.path(), root.join("src/config")).unwrap();
+    assert!(!install(root).status.success());
+    assert!(!outside.path().join("tenancy.rs").exists());
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+}
+
+#[test]
+fn rejects_unknown_layout_and_obstructed_paths_without_changing_source() {
+    let dir = fixture();
+    let root = dir.path();
+    let main = root.join("src/main.rs");
+    fs::write(&main, "fn main() { /* Application::configure() */ }").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported layout"));
+    assert!(!root.join("src/config").exists());
+    fs::write(&main, MAIN).unwrap();
+    fs::write(root.join("src/config"), "keep").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("src/config"));
+    assert_eq!(fs::read_to_string(main).unwrap(), MAIN);
+    assert_eq!(fs::read_to_string(root.join("src/config")).unwrap(), "keep");
+}

@@ -1,0 +1,180 @@
+//! Run independently of the host, including before its first provider boot.
+mod source;
+
+use serde_json::Value;
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+use tempfile::NamedTempFile;
+
+const CONFIG: &str = include_str!("../templates/tenancy.rs");
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let command = args.next();
+    let root = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
+    if command.as_deref() != Some("tenancy:install".as_ref()) || args.next().is_some() {
+        eprintln!("usage: rust-tenancy tenancy:install [HOST_DIRECTORY]");
+        return ExitCode::from(2);
+    }
+    match install(&root) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("tenancy:install failed in {}: {error}", root.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn check_manifest(root: &Path) -> io::Result<()> {
+    let manifest = root.join("Cargo.toml");
+    let result = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "Cargo.toml",
+        ])
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        ));
+    }
+    let metadata: Value = serde_json::from_slice(&result.stdout)?;
+    let package = metadata["packages"]
+        .as_array()
+        .and_then(|packages| {
+            packages
+                .iter()
+                .find(|p| p["manifest_path"] == manifest.to_string_lossy().as_ref())
+        })
+        .ok_or_else(|| {
+            io::Error::other("unsupported layout: select the application package directory")
+        })?;
+    for name in ["laravel-rust", "rust-tenancy-lab"] {
+        let declared = package["dependencies"].as_array().and_then(|deps| {
+            deps.iter().find(|d| {
+                d["name"] == name
+                    && d["kind"].is_null()
+                    && d["optional"] == false
+                    && d["target"].is_null()
+                    && (d["rename"].is_null()
+                        || (name == "laravel-rust" && d["rename"] == "laravel"))
+            })
+        });
+        let Some(dep) = declared else {
+            return Err(io::Error::other(format!(
+                "Cargo.toml needs a direct dependency on {name}"
+            )));
+        };
+        if name == "rust-tenancy-lab"
+            && dep["uses_default_features"] == false
+            && !dep["features"].as_array().is_some_and(|features| {
+                features.iter().any(|feature| {
+                    matches!(
+                        feature.as_str(),
+                        Some("default" | "sqlite" | "postgres" | "mysql" | "inertia" | "redis")
+                    )
+                })
+            })
+        {
+            return Err(io::Error::other(
+                "enable the rust-tenancy-lab sqlite feature for the Tenancy config section",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Reject existing symlinks in the managed source paths.
+fn exists(path: &Path, directory: bool) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(m) if (directory && m.is_dir()) || (!directory && m.is_file()) => Ok(true),
+        Ok(_) => Err(io::Error::other(format!(
+            "unsupported layout at {} (wrong type or symlink)",
+            path.display()
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+fn stage(path: &Path, contents: &str) -> io::Result<NamedTempFile> {
+    let mut temp = NamedTempFile::new_in(path.parent().unwrap())?;
+    temp.write_all(contents.as_bytes())?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!("{}: {error}", path.display()))
+}
+
+fn install(root: &Path) -> io::Result<()> {
+    let root = root.canonicalize()?;
+    check_manifest(&root)?;
+    let src = root.join("src");
+    if !exists(&src, true)? {
+        return Err(io::Error::other(
+            "unsupported layout: missing src directory",
+        ));
+    }
+    let app = src.join("app.rs");
+    let (entry, function) = if exists(&app, false)? {
+        (app, "configure")
+    } else {
+        (src.join("main.rs"), "main")
+    };
+    if !exists(&entry, false)? {
+        return Err(io::Error::other(
+            "unsupported layout: expected src/app.rs or src/main.rs",
+        ));
+    }
+    let original = fs::read_to_string(&entry).map_err(|e| at(&entry, e))?;
+    let updated = source::register(&original, function)
+        .map_err(|e| io::Error::other(format!("unsupported layout in {}: {e}", entry.display())))?;
+    let dir = src.join("config");
+    let config = dir.join("tenancy.rs");
+    let present = exists(&dir, true)? && exists(&config, false)?;
+    if present {
+        let existing = fs::read_to_string(&config).map_err(|e| at(&config, e))?;
+        source::check_config(&existing).map_err(|e| at(&config, e))?;
+    }
+
+    // Publish the config first. If updating the builder fails, it is safe to
+    // retry with that config present. Never overwrite an existing config.
+    if !present {
+        fs::create_dir_all(&dir).map_err(|e| at(&dir, e))?;
+        stage(&config, CONFIG)
+            .map_err(|e| at(&config, e))?
+            .persist_noclobber(&config)
+            .map_err(|e| at(&config, e))?;
+        println!("Created {}", config.display());
+    } else {
+        println!("Preserved {}", config.display());
+    }
+    if updated != original {
+        let temp = stage(&entry, &updated).map_err(|e| at(&entry, e))?;
+        temp.as_file()
+            .set_permissions(entry.metadata()?.permissions())
+            .map_err(|e| at(&entry, e))?;
+        if fs::read_to_string(&entry).map_err(|e| at(&entry, e))? != original {
+            return Err(io::Error::other(format!(
+                "{} changed during installation, retry",
+                entry.display()
+            )));
+        }
+        temp.persist(&entry).map_err(|e| at(&entry, e))?;
+        println!("Updated {}", entry.display());
+    } else {
+        println!("Tenancy already registered in {}", entry.display());
+    }
+    Ok(())
+}

@@ -1,5 +1,10 @@
 # Project status
 
+Issue #47 adds a [standalone installer](../installer/README.md) for Laravel
+for Rust 0.7.0. It wires the console provider and default configuration in
+the host source before the application boots. Central schema installation
+remains an independent, authorized operation.
+
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,
 catalog and guarded connection. This path uses static configuration and has
