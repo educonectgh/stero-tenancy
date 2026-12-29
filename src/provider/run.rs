@@ -1,6 +1,8 @@
 //! Configured, read-only console work on existing tenant SQLite databases.
 use crate::{
-    Authority, ScopeError, TenantId, current_tenant, database::TenantDatabases, run_tenant,
+    Authority, ScopeError, TenantId, current_tenant,
+    database::{TenantConnection, TenantDatabases},
+    run_tenant,
 };
 use laravel::{
     Result,
@@ -8,7 +10,18 @@ use laravel::{
     console::{Command, Console, clap},
     container::Registrar,
 };
-use std::{collections::HashSet, path::PathBuf, pin::Pin};
+use std::{collections::HashSet, ops::Deref, path::PathBuf, pin::Pin};
+
+/// Guarded read-only connection for the tenant admitted by `tenancy:run`.
+pub struct ConfiguredTenantConnection(TenantConnection);
+
+impl Deref for ConfiguredTenantConnection {
+    type Target = TenantConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 /// Laravel config section. Each text ID owns one distinct absolute SQLite path.
 #[derive(Clone)]
@@ -103,7 +116,8 @@ pub(super) fn bind(app: &mut Registrar) {
     // the first command's owner across subsequent calls in the same host.
     app.bind(|app| async move {
         current_tenant()?;
-        app.resolve::<Runtime>().await?.databases.current()
+        let runtime = app.resolve::<Runtime>().await?;
+        Ok(ConfiguredTenantConnection(runtime.databases.current()?))
     });
 }
 

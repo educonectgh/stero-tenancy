@@ -2,7 +2,7 @@
 #[cfg(feature = "sqlite")]
 mod run;
 #[cfg(feature = "sqlite")]
-pub use run::{RunPermission, Tenancy};
+pub use run::{ConfiguredTenantConnection, RunPermission, Tenancy};
 
 use crate::{
     AuthorityVerifier, CentralGrant, ScopeError, current_tenant,

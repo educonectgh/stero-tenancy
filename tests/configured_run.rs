@@ -14,7 +14,7 @@ use laravel::{
 use rust_tenancy_lab::{
     Authority, ScopeError, current_tenant,
     database::TenantConnection,
-    provider::{RunPermission, Tenancy, TenancyConsoleProvider},
+    provider::{ConfiguredTenantConnection, RunPermission, Tenancy, TenancyConsoleProvider},
     run_central,
 };
 use std::{
@@ -39,7 +39,7 @@ struct Report {
 impl Report {
     async fn handle(
         self,
-        db: Inject<TenantConnection>,
+        db: Inject<ConfiguredTenantConnection>,
         calls: Section<AtomicUsize>,
         console: &mut Console,
     ) -> laravel::Result<u8> {
@@ -142,10 +142,48 @@ async fn provider_and_config_admit_only_the_exact_operator_tenant_and_argv() -> 
     assert_eq!(calls(&app), 1);
     assert_eq!(current_tenant(), Err(ScopeError::Missing));
     app.scope(async || {
-        assert!(laravel::resolve::<TenantConnection>().await.is_err());
+        assert!(
+            laravel::resolve::<ConfiguredTenantConnection>()
+                .await
+                .is_err()
+        );
     })
     .await;
     assert_eq!(before, (fs::read(a)?, fs::read(b)?));
+    Ok(())
+}
+
+#[tokio::test]
+async fn configured_report_coexists_with_a_host_connection_binding() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = fixture(root.path()).await?;
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(TenancyConsoleProvider::default());
+        })
+        .with_config(move |app, _| {
+            app.set(config);
+            app.set(AtomicUsize::new(0));
+        })
+        .with_services(|services| {
+            services.bind(|_| async {
+                Err::<TenantConnection, _>(std::io::Error::other("host connection binding").into())
+            });
+        })
+        .create();
+
+    app.command(RUN)
+        .await
+        .assert_successful()
+        .assert_output_contains("a alpha");
+    app.scope(async || {
+        let Err(error) = laravel::resolve::<TenantConnection>().await else {
+            panic!("the host connection binding should return its error");
+        };
+        assert!(error.to_string().contains("host connection binding"));
+    })
+    .await;
     Ok(())
 }
 

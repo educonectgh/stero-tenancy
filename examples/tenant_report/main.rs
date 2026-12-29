@@ -4,7 +4,8 @@ use laravel::{
     container::Inject,
 };
 use rust_tenancy_lab::{
-    current_tenant, database::TenantConnection, provider::TenancyConsoleProvider,
+    current_tenant,
+    provider::{ConfiguredTenantConnection, TenancyConsoleProvider},
 };
 
 #[path = "config/tenancy.rs"]
@@ -26,7 +27,7 @@ struct Report {
 impl Report {
     async fn handle(
         self,
-        db: Inject<TenantConnection>,
+        db: Inject<ConfiguredTenantConnection>,
         console: &mut Console,
     ) -> laravel::Result<()> {
         let record = db

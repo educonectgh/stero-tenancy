@@ -32,6 +32,9 @@ to supply a `rust_tenancy_lab::provider::Tenancy` section.
   `SCHOOL_B_DB` from `Env`. Keep these paths and their parent directories
   under trusted control, separate from the central database and stable for
   the host's lifetime. Restart the process after changing the mapping.
+  For a WAL-mode database, SQLite needs usable `-wal` and `-shm` sidecar files
+  or permission to create them in the parent directory. For a read-only
+  directory, prepare a report copy in rollback journal mode before deployment.
 - `permissions: Vec<RunPermission>` grants exact invocations.
   `RunPermission::new::<Report>(1000, "school-a", &["--label", "Morning report"])`
   authorizes only the specified command type, tenant and ordered arguments.
@@ -60,7 +63,8 @@ Unknown tenants, extra arguments, missing permissions and unavailable
 databases fail before the handler runs. The handler's exit code is preserved.
 
 Only allow trusted, short-lived Laravel `Command` types that use
-`Inject<TenantConnection>` for tenant data. The provider resolves that
+`Inject<ConfiguredTenantConnection>` from `rust_tenancy_lab::provider` for
+tenant data. The provider resolves that
 connection inside the admitted scope and checks the selected SQLite database
 before dispatch. It never switches Laravel's default connection or redirects
 ordinary `laravel::db` calls. The command type is invoked directly, so it
