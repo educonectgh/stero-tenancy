@@ -40,6 +40,11 @@ required-features = ["sqlite"]
 name = "deployment_lab"
 required-features = ["postgres", "redis"]
 
+[[example]]
+name = "postgres_fleet_fixture"
+path = "tests/support/postgres_fleet_fixture.rs"
+required-features = ["postgres"]
+
 [[test]]
 name = "database_isolation"
 required-features = ["sqlite"]

@@ -13,11 +13,36 @@ use tempfile::NamedTempFile;
 const CONFIG: &str = include_str!("../templates/tenancy.rs");
 const PROVIDER: &str = include_str!("../templates/tenant_service_provider.rs");
 const PUBLISH: &[(&str, &str, &str, bool)] = &[
-    ("src/models/tenant.rs", include_str!("../templates/tenant.rs"), "Tenant", true),
-    ("src/models/domain.rs", include_str!("../templates/domain.rs"), "Domain", true),
-    ("src/routes/tenant.rs", include_str!("../templates/tenant_routes.rs"), "routes", false),
-    ("database/tenancy_migrations/central/0001_create_tenants.rs", include_str!("../templates/create_tenants.rs"), "migrate", false),
-    ("database/tenancy_migrations/central/0002_create_domains.rs", include_str!("../templates/create_domains.rs"), "migrate", false),
+    (
+        "src/models/tenant.rs",
+        include_str!("../templates/tenant.rs"),
+        "Tenant",
+        true,
+    ),
+    (
+        "src/models/domain.rs",
+        include_str!("../templates/domain.rs"),
+        "Domain",
+        true,
+    ),
+    (
+        "src/routes/tenant.rs",
+        include_str!("../templates/tenant_routes.rs"),
+        "routes",
+        false,
+    ),
+    (
+        "database/tenancy_migrations/central/0001_create_tenants.rs",
+        include_str!("../templates/create_tenants.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/tenancy_migrations/central/0002_create_domains.rs",
+        include_str!("../templates/create_domains.rs"),
+        "migrate",
+        false,
+    ),
 ];
 
 fn main() -> ExitCode {
@@ -132,7 +157,9 @@ fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(Pat
     let mut segments = Path::new(relative).components().peekable();
     while let Some(segment) = segments.next() {
         parent.push(segment.as_os_str());
-        if segments.peek().is_some() { exists(&parent, true)?; }
+        if segments.peek().is_some() {
+            exists(&parent, true)?;
+        }
     }
     let present = exists(&path, directory)?;
     Ok((path, present))
@@ -144,8 +171,10 @@ fn publish(path: &Path, contents: &str, present: bool) -> io::Result<()> {
     } else {
         let parent = path.parent().ok_or_else(|| at(path, "missing parent"))?;
         fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
-        stage(path, contents).map_err(|e| at(path, e))?
-            .persist_noclobber(path).map_err(|e| at(path, e))?;
+        stage(path, contents)
+            .map_err(|e| at(path, e))?
+            .persist_noclobber(path)
+            .map_err(|e| at(path, e))?;
         println!("Created {}", path.display());
     }
     Ok(())
@@ -196,8 +225,12 @@ fn install(root: &Path) -> io::Result<()> {
     for (relative, contents, symbol, model) in PUBLISH {
         let (path, present) = checked_path(&root, relative, false)?;
         if present {
-            source::check_published(&fs::read_to_string(&path).map_err(|e| at(&path, e))?, symbol, *model)
-                .map_err(|e| at(&path, e))?;
+            source::check_published(
+                &fs::read_to_string(&path).map_err(|e| at(&path, e))?,
+                symbol,
+                *model,
+            )
+            .map_err(|e| at(&path, e))?;
         }
         plan.push((path, *contents, present));
     }

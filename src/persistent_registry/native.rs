@@ -3,8 +3,10 @@
 //! for DurableAuthority: leases, receipts, pending pools and recovery must be
 //! ported before replacing SqliteRegistry in any protected execution path.
 
-use super::{RegistryError, RegistryRecord, RegistryRevision, TenantMetadata, TenantIdGenerator,
-    domains, generation, MAX_GENERATION_ATTEMPTS};
+use super::{
+    MAX_GENERATION_ATTEMPTS, RegistryError, RegistryRecord, RegistryRevision, TenantIdGenerator,
+    TenantMetadata, domains, generation,
+};
 use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
 use laravel::{
     config::database::Source,
@@ -21,20 +23,30 @@ const VERSION: i64 = 1;
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut result = String::with_capacity(bytes.len() * 2);
-    for byte in bytes { write!(&mut result, "{byte:02x}").expect("write to String"); }
+    for byte in bytes {
+        write!(&mut result, "{byte:02x}").expect("write to String");
+    }
     result
 }
 
-fn key(id: &TenantId) -> String { hex(&Sha256::digest(id.canonical_bytes())) }
+fn key(id: &TenantId) -> String {
+    hex(&Sha256::digest(id.canonical_bytes()))
+}
 
 fn decode(value: &str) -> laravel::Result<TenantId> {
-    if value.len() > 798 || value.len() % 2 != 0 || !value.is_ascii() {
+    if value.len() > 798 || !value.len().is_multiple_of(2) || !value.is_ascii() {
         return Err(RegistryError::CorruptRecord.into());
     }
-    let bytes = (0..value.len()).step_by(2).map(|offset| {
-        u8::from_str_radix(&value[offset..offset + 2], 16).map_err(|_| RegistryError::CorruptRecord)
-    }).collect::<Result<Vec<_>, _>>()?;
-    if hex(&bytes) != value { return Err(RegistryError::CorruptRecord.into()); }
+    let bytes = (0..value.len())
+        .step_by(2)
+        .map(|offset| {
+            u8::from_str_radix(&value[offset..offset + 2], 16)
+                .map_err(|_| RegistryError::CorruptRecord)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if hex(&bytes) != value {
+        return Err(RegistryError::CorruptRecord.into());
+    }
     TenantId::from_canonical_bytes(&bytes).map_err(|_| RegistryError::CorruptRecord.into())
 }
 
@@ -62,15 +74,24 @@ impl Row {
             return Err(RegistryError::CorruptRecord.into());
         }
         Ok(RegistryRecord {
-            version: RegistryRevision { registry_id: store.to_owned(), id, revision: self.revision },
+            version: RegistryRevision {
+                registry_id: store.to_owned(),
+                id,
+                revision: self.revision,
+            },
             active: self.active == 1,
-            metadata: TenantMetadata::parse(&self.metadata).map_err(|_| RegistryError::CorruptRecord)?,
+            metadata: TenantMetadata::parse(&self.metadata)
+                .map_err(|_| RegistryError::CorruptRecord)?,
         })
     }
 }
 
 #[derive(FromRow)]
-struct DomainRow { domain: String, identity_hash: String, domain_order: i64 }
+struct DomainRow {
+    domain: String,
+    identity_hash: String,
+    domain_order: i64,
+}
 
 #[derive(FromRow)]
 struct DomainMatch {
@@ -102,7 +123,9 @@ fn driver(connection: &Connection) -> laravel::Result<Driver> {
         Source::MariaDb(_) => Driver::MariaDb,
         _ => return Err(RegistryError::InvalidStore.into()),
     };
-    if connection.driver() != selected { return Err(RegistryError::InvalidStore.into()); }
+    if connection.driver() != selected {
+        return Err(RegistryError::InvalidStore.into());
+    }
     Ok(selected)
 }
 
@@ -110,7 +133,10 @@ async fn check_dialect(connection: &Connection) -> laravel::Result<()> {
     let selected = driver(connection)?;
     #[cfg(feature = "mysql")]
     if matches!(selected, Driver::MySql | Driver::MariaDb) {
-        let version = connection.query("SELECT VERSION()").scalar::<String>().await?
+        let version = connection
+            .query("SELECT VERSION()")
+            .scalar::<String>()
+            .await?
             .ok_or(RegistryError::InvalidStore)?;
         if version.contains("MariaDB") != (selected == Driver::MariaDb) {
             return Err(RegistryError::InvalidStore.into());
@@ -121,12 +147,23 @@ async fn check_dialect(connection: &Connection) -> laravel::Result<()> {
 }
 
 async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
-    let mut markers = tx.query("SELECT singleton, store_id, schema_version, serial FROM tenancy_native_meta")
-        .select_as::<Marker>().await?;
-    if markers.len() != 1 { return Err(RegistryError::InvalidStore.into()); }
+    let mut markers = tx
+        .query("SELECT singleton, store_id, schema_version, serial FROM tenancy_native_meta")
+        .select_as::<Marker>()
+        .await?;
+    if markers.len() != 1 {
+        return Err(RegistryError::InvalidStore.into());
+    }
     let row = markers.pop().expect("one marker");
-    let uuid = row.store_id.parse::<Uuid>().map_err(|_| RegistryError::InvalidStore)?;
-    if row.singleton != 1 || row.schema_version != VERSION || row.serial < 0 || uuid.to_string() != row.store_id {
+    let uuid = row
+        .store_id
+        .parse::<Uuid>()
+        .map_err(|_| RegistryError::InvalidStore)?;
+    if row.singleton != 1
+        || row.schema_version != VERSION
+        || row.serial < 0
+        || uuid.to_string() != row.store_id
+    {
         return Err(RegistryError::InvalidStore.into());
     }
     Ok(row.store_id)
@@ -136,19 +173,58 @@ async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
 // published 0002 template lacks domain_order; never partially initialize
 // that layout or silently overwrite the application's migration files.
 async fn verify_columns(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    tx.query("SELECT singleton, store_id, schema_version, serial FROM tenancy_native_meta WHERE 1 = 0")
-        .select_as::<Marker>().await.map_err(|_| RegistryError::InvalidStore)?;
+    for (table, primary) in [
+        ("tenancy_native_meta", "singleton"),
+        ("tenancy_native_tenants", "identity_hash"),
+        ("tenancy_native_domains", "domain"),
+    ] {
+        let indexes = tx.schema().indexes(table).await?;
+        if !indexes
+            .iter()
+            .any(|index| index.primary && index.unique && index.columns == [primary])
+            || (table == "tenancy_native_domains"
+                && !indexes.iter().any(|index| {
+                    index.unique && index.columns == ["identity_hash", "domain_order"]
+                }))
+        {
+            return Err(RegistryError::InvalidStore.into());
+        }
+    }
+    let keys = tx.schema().foreign_keys("tenancy_native_domains").await?;
+    if keys.len() != 1
+        || keys[0].columns != ["identity_hash"]
+        || keys[0].foreign_table != "tenancy_native_tenants"
+        || keys[0].foreign_columns != ["identity_hash"]
+    {
+        return Err(RegistryError::InvalidStore.into());
+    }
+    if matches!(tx.driver(), Driver::MySql | Driver::MariaDb)
+        && tx.query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains') AND engine = 'InnoDB'").scalar::<i64>().await? != Some(3)
+    {
+        return Err(RegistryError::InvalidStore.into());
+    }
+    tx.query(
+        "SELECT singleton, store_id, schema_version, serial FROM tenancy_native_meta WHERE 1 = 0",
+    )
+    .select_as::<Marker>()
+    .await
+    .map_err(|_| RegistryError::InvalidStore)?;
     tx.query("SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE 1 = 0")
         .select_as::<Row>().await.map_err(|_| RegistryError::InvalidStore)?;
     tx.query("SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE 1 = 0")
-        .select_as::<DomainRow>().await.map_err(|_| RegistryError::InvalidStore)?;
+        .select_as::<DomainRow>()
+        .await
+        .map_err(|_| RegistryError::InvalidStore)?;
     Ok(())
 }
 
 impl NativeRegistry {
     /// Initialize only an empty, already migrated central schema. Native DDL
     /// remains an explicit Laravel migration operation and is never run here.
-    pub async fn initialize(authority: &AuthorityVerifier, connection: Connection) -> laravel::Result<Self> {
+    pub async fn initialize(
+        authority: &AuthorityVerifier,
+        connection: Connection,
+    ) -> laravel::Result<Self> {
         authority.require_central()?;
         let store = generation::new_registry_id()?;
         within_central(authority, async {
@@ -164,19 +240,29 @@ impl NativeRegistry {
                         return Err(RegistryError::InvalidStore.into());
                     }
                 }
-                tx.query("INSERT INTO tenancy_native_meta(singleton, store_id, schema_version, serial) VALUES (1, ?, ?, 0)")
+                tx.query(match tx.driver() {
+                Driver::Postgres => "INSERT INTO tenancy_native_meta(singleton, store_id, schema_version, serial) VALUES (1, $1, $2, 0)",
+                _ => "INSERT INTO tenancy_native_meta(singleton, store_id, schema_version, serial) VALUES (1, ?, ?, 0)",
+            })
                     .bind(store.as_str()).bind(VERSION).statement().await?;
                 if marker(tx).await? != store { return Err(RegistryError::InvalidStore.into()); }
                 authority.require_central()?;
                 Ok(())
             })).await
         }).await??;
-        Ok(Self { authority: authority.clone(), connection, store })
+        Ok(Self {
+            authority: authority.clone(),
+            connection,
+            store,
+        })
     }
 
     /// Reopen without DDL, adoption or implicit initialization. Never select
     /// this experimental store automatically in the durable runtime.
-    pub async fn open(authority: &AuthorityVerifier, connection: Connection) -> laravel::Result<Self> {
+    pub async fn open(
+        authority: &AuthorityVerifier,
+        connection: Connection,
+    ) -> laravel::Result<Self> {
         authority.require_central()?;
         let store = within_central(authority, async {
             check_dialect(&connection).await?;
@@ -185,27 +271,44 @@ impl NativeRegistry {
                 let store = marker(tx).await?;
                 authority.require_central()?;
                 Ok(store)
-            })).await
-        }).await??;
-        Ok(Self { authority: authority.clone(), connection, store })
+            }))
+            .await
+        })
+        .await??;
+        Ok(Self {
+            authority: authority.clone(),
+            connection,
+            store,
+        })
     }
 
-    pub fn driver(&self) -> Driver { self.connection.driver() }
+    pub fn driver(&self) -> Driver {
+        self.connection.driver()
+    }
 
     fn check_revision(&self, expected: &RegistryRevision) -> laravel::Result<()> {
         self.authority.require_central()?;
-        if expected.registry_id != self.store { return Err(RegistryError::ForeignStore.into()); }
+        if expected.registry_id != self.store {
+            return Err(RegistryError::ForeignStore.into());
+        }
         Ok(())
     }
 
-    async fn transact<T>(&self, write: bool, operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>) -> laravel::Result<T> {
+    async fn transact<T>(
+        &self,
+        write: bool,
+        operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
+    ) -> laravel::Result<T> {
         self.authority.require_central()?;
         within_central(&self.authority, Box::pin(self.connection.transaction(async |tx| {
             if write {
                 // Write the fixed marker *before* any read. PostgreSQL/MySQL/
                 // MariaDB row locks and SQLite writer serialization provide
                 // one linearization point for all compliant registry writers.
-                let count = tx.query("UPDATE tenancy_native_meta SET serial = serial + 1 WHERE singleton = 1 AND store_id = ? AND schema_version = ? AND serial >= 0 AND serial < ?")
+                let count = tx.query(match tx.driver() {
+                Driver::Postgres => "UPDATE tenancy_native_meta SET serial = serial + 1 WHERE singleton = 1 AND store_id = $1 AND schema_version = $2 AND serial >= 0 AND serial < $3",
+                _ => "UPDATE tenancy_native_meta SET serial = serial + 1 WHERE singleton = 1 AND store_id = ? AND schema_version = ? AND serial >= 0 AND serial < ?",
+            })
                     .bind(self.store.as_str()).bind(VERSION).bind(i64::MAX).update().await?;
                 if count != 1 { return Err(RegistryError::ForeignStore.into()); }
             }
@@ -216,44 +319,83 @@ impl NativeRegistry {
         }))).await?
     }
 
-    async fn read(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Option<RegistryRecord>> {
-        let rows = tx.query("SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE identity_hash = ?")
+    async fn read(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+    ) -> laravel::Result<Option<RegistryRecord>> {
+        let rows = tx.query(match tx.driver() {
+                Driver::Postgres => "SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE identity_hash = $1",
+                _ => "SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE identity_hash = ?",
+            })
             .bind(key(id)).select_as::<Row>().await?;
-        if rows.len() > 1 { return Err(RegistryError::CorruptRecord.into()); }
-        let record = rows.into_iter().next().map(|row| row.validate(&self.store)).transpose()?;
-        if record.as_ref().is_some_and(|row| row.tenant_id() != id) { return Err(RegistryError::CorruptRecord.into()); }
+        if rows.len() > 1 {
+            return Err(RegistryError::CorruptRecord.into());
+        }
+        let record = rows
+            .into_iter()
+            .next()
+            .map(|row| row.validate(&self.store))
+            .transpose()?;
+        if record.as_ref().is_some_and(|row| row.tenant_id() != id) {
+            return Err(RegistryError::CorruptRecord.into());
+        }
         Ok(record)
     }
 
-    async fn current(&self, tx: &mut Transaction<'_>, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
+    async fn current(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &RegistryRevision,
+    ) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        self.read(tx, expected.tenant_id()).await?
+        self.read(tx, expected.tenant_id())
+            .await?
             .filter(|record| record.is_active() && record.revision() == expected)
             .ok_or_else(|| RegistryError::StaleRevision.into())
     }
 
-    pub async fn create(&self, id: &TenantId, metadata: &TenantMetadata) -> laravel::Result<RegistryRecord> {
+    pub async fn create(
+        &self,
+        id: &TenantId,
+        metadata: &TenantMetadata,
+    ) -> laravel::Result<RegistryRecord> {
         self.transact(true, async |tx| {
             if self.read(tx, id).await?.is_some() { return Err(RegistryError::DuplicateIdentity.into()); }
-            tx.query("INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES (?, ?, 1, 1, ?)")
+            tx.query(match tx.driver() {
+                Driver::Postgres => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES ($1, $2, 1, 1, $3)",
+                _ => "INSERT INTO tenancy_native_tenants(identity_hash, identity_hex, revision, active, metadata) VALUES (?, ?, 1, 1, ?)",
+            })
                 .bind(key(id)).bind(hex(&id.canonical_bytes())).bind(metadata.encode()?).statement().await?;
             self.read(tx, id).await?.ok_or_else(|| RegistryError::CorruptRecord.into())
         }).await
     }
 
-    pub async fn create_generated<G: TenantIdGenerator>(&self, generator: &G, namespace: Option<&TenantNamespace>, metadata: &TenantMetadata, attempts: u8) -> laravel::Result<RegistryRecord> {
+    pub async fn create_generated<G: TenantIdGenerator>(
+        &self,
+        generator: &G,
+        namespace: Option<&TenantNamespace>,
+        metadata: &TenantMetadata,
+        attempts: u8,
+    ) -> laravel::Result<RegistryRecord> {
         self.authority.require_central()?;
-        if !(1..=MAX_GENERATION_ATTEMPTS).contains(&attempts) { return Err(RegistryError::InvalidGenerator.into()); }
+        if !(1..=MAX_GENERATION_ATTEMPTS).contains(&attempts) {
+            return Err(RegistryError::InvalidGenerator.into());
+        }
         for _ in 0..attempts {
             self.authority.require_central()?;
             let id = generator.generate()?;
             let id = match namespace {
-                Some(namespace) => id.with_namespace(namespace).map_err(|_| RegistryError::InvalidIdentity)?,
+                Some(namespace) => id
+                    .with_namespace(namespace)
+                    .map_err(|_| RegistryError::InvalidIdentity)?,
                 None if id.namespace().is_none() => id,
                 None => return Err(RegistryError::InvalidIdentity.into()),
             };
             match self.create(&id, metadata).await {
-                Err(error) if error.downcast_ref::<RegistryError>() == Some(&RegistryError::DuplicateIdentity) => {},
+                Err(error)
+                    if error.downcast_ref::<RegistryError>()
+                        == Some(&RegistryError::DuplicateIdentity) => {}
                 result => return result,
             }
         }
@@ -261,7 +403,8 @@ impl NativeRegistry {
     }
 
     pub async fn get(&self, id: &TenantId) -> laravel::Result<Option<RegistryRecord>> {
-        self.transact(false, async |tx| self.read(tx, id).await).await
+        self.transact(false, async |tx| self.read(tx, id).await)
+            .await
     }
 
     pub async fn list(&self) -> laravel::Result<Vec<RegistryRecord>> {
@@ -282,52 +425,97 @@ impl NativeRegistry {
 
     pub async fn verify_current(&self, expected: &RegistryRevision) -> laravel::Result<()> {
         self.check_revision(expected)?;
-        self.transact(false, async |tx| { self.current(tx, expected).await?; Ok(()) }).await
+        self.transact(false, async |tx| {
+            self.current(tx, expected).await?;
+            Ok(())
+        })
+        .await
     }
 
-    async fn change(&self, tx: &mut Transaction<'_>, expected: &RegistryRevision, metadata: Option<&TenantMetadata>, retire: bool) -> laravel::Result<RegistryRecord> {
+    async fn change(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &RegistryRevision,
+        metadata: Option<&TenantMetadata>,
+        retire: bool,
+    ) -> laravel::Result<RegistryRecord> {
         let record = self.current(tx, expected).await?;
-        if expected.number() == i64::MAX { return Err(RegistryError::RevisionExhausted.into()); }
-        let updated = tx.query("UPDATE tenancy_native_tenants SET revision = revision + 1, active = ?, metadata = ? WHERE identity_hash = ? AND revision = ? AND active = 1")
+        if expected.number() == i64::MAX {
+            return Err(RegistryError::RevisionExhausted.into());
+        }
+        let updated = tx.query(match tx.driver() {
+                Driver::Postgres => "UPDATE tenancy_native_tenants SET revision = revision + 1, active = $1, metadata = $2 WHERE identity_hash = $3 AND revision = $4 AND active = 1",
+                _ => "UPDATE tenancy_native_tenants SET revision = revision + 1, active = ?, metadata = ? WHERE identity_hash = ? AND revision = ? AND active = 1",
+            })
             .bind(if retire {0i64} else {1i64}).bind(metadata.unwrap_or(record.metadata()).encode()?)
             .bind(key(expected.tenant_id())).bind(expected.number()).update().await?;
-        if updated != 1 { return Err(RegistryError::StaleRevision.into()); }
-        if retire { self.clear_domains(tx, expected.tenant_id()).await?; }
-        let updated = self.read(tx, expected.tenant_id()).await?.ok_or(RegistryError::CorruptRecord)?;
+        if updated != 1 {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        if retire {
+            self.clear_domains(tx, expected.tenant_id()).await?;
+        }
+        let updated = self
+            .read(tx, expected.tenant_id())
+            .await?
+            .ok_or(RegistryError::CorruptRecord)?;
         if updated.revision().number() != expected.number() + 1 || updated.is_active() == retire {
             return Err(RegistryError::CorruptRecord.into());
         }
         Ok(updated)
     }
 
-    pub async fn replace_metadata(&self, expected: &RegistryRevision, metadata: &TenantMetadata) -> laravel::Result<RegistryRecord> {
+    pub async fn replace_metadata(
+        &self,
+        expected: &RegistryRevision,
+        metadata: &TenantMetadata,
+    ) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        self.transact(true, async |tx| self.change(tx, expected, Some(metadata), false).await).await
+        self.transact(true, async |tx| {
+            self.change(tx, expected, Some(metadata), false).await
+        })
+        .await
     }
 
     pub async fn rotate(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        self.transact(true, async |tx| self.change(tx, expected, None, false).await).await
+        self.transact(true, async |tx| {
+            self.change(tx, expected, None, false).await
+        })
+        .await
     }
 
     pub async fn retire(&self, expected: &RegistryRevision) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        self.transact(true, async |tx| self.change(tx, expected, None, true).await).await
+        self.transact(true, async |tx| self.change(tx, expected, None, true).await)
+            .await
     }
 
     async fn clear_domains(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
-        tx.query("DELETE FROM tenancy_native_domains WHERE identity_hash = ?").bind(key(id)).delete().await?;
+        tx.query(match tx.driver() {
+            Driver::Postgres => "DELETE FROM tenancy_native_domains WHERE identity_hash = $1",
+            _ => "DELETE FROM tenancy_native_domains WHERE identity_hash = ?",
+        })
+        .bind(key(id))
+        .delete()
+        .await?;
         Ok(())
     }
 
     async fn names(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Vec<String>> {
         let identity = key(id);
-        let rows = tx.query("SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE identity_hash = ? ORDER BY domain_order")
+        let rows = tx.query(match tx.driver() {
+                Driver::Postgres => "SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE identity_hash = $1 ORDER BY domain_order",
+                _ => "SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE identity_hash = ? ORDER BY domain_order",
+            })
             .bind(identity.as_str()).select_as::<DomainRow>().await?;
         let mut domains = Vec::new();
         for (index, row) in rows.into_iter().enumerate() {
-            if row.identity_hash != identity || i64::try_from(index).ok() != Some(row.domain_order)
-                || domains::normalize(&row.domain)? != row.domain || domains.contains(&row.domain) {
+            if row.identity_hash != identity
+                || i64::try_from(index).ok() != Some(row.domain_order)
+                || domains::normalize(&row.domain)? != row.domain
+                || domains.contains(&row.domain)
+            {
                 return Err(RegistryError::CorruptRecord.into());
             }
             domains.push(row.domain);
@@ -335,12 +523,31 @@ impl NativeRegistry {
         Ok(domains)
     }
 
-    async fn write_names(&self, tx: &mut Transaction<'_>, id: &TenantId, names: &[String]) -> laravel::Result<()> {
+    async fn write_names(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+        names: &[String],
+    ) -> laravel::Result<()> {
         for (index, name) in names.iter().enumerate() {
-            if tx.query("SELECT COUNT(*) FROM tenancy_native_domains WHERE domain = ?").bind(name.as_str()).scalar::<i64>().await? != Some(0) {
+            if tx
+                .query(match tx.driver() {
+                    Driver::Postgres => {
+                        "SELECT COUNT(*) FROM tenancy_native_domains WHERE domain = $1"
+                    }
+                    _ => "SELECT COUNT(*) FROM tenancy_native_domains WHERE domain = ?",
+                })
+                .bind(name.as_str())
+                .scalar::<i64>()
+                .await?
+                != Some(0)
+            {
                 return Err(RegistryError::DomainConflict.into());
             }
-            tx.query("INSERT INTO tenancy_native_domains(domain, identity_hash, domain_order) VALUES (?, ?, ?)")
+            tx.query(match tx.driver() {
+                Driver::Postgres => "INSERT INTO tenancy_native_domains(domain, identity_hash, domain_order) VALUES ($1, $2, $3)",
+                _ => "INSERT INTO tenancy_native_domains(domain, identity_hash, domain_order) VALUES (?, ?, ?)",
+            })
                 .bind(name.as_str()).bind(key(id)).bind(i64::try_from(index).map_err(|_| RegistryError::InvalidDomain)?)
                 .statement().await?;
         }
@@ -349,27 +556,48 @@ impl NativeRegistry {
 
     pub async fn domains(&self, expected: &RegistryRevision) -> laravel::Result<Vec<String>> {
         self.check_revision(expected)?;
-        self.transact(false, async |tx| { self.current(tx, expected).await?; let names = self.names(tx, expected.tenant_id()).await?; self.current(tx, expected).await?; Ok(names) }).await
+        self.transact(false, async |tx| {
+            self.current(tx, expected).await?;
+            let names = self.names(tx, expected.tenant_id()).await?;
+            self.current(tx, expected).await?;
+            Ok(names)
+        })
+        .await
     }
 
-    pub async fn replace_domains(&self, expected: &RegistryRevision, hosts: &[&str]) -> laravel::Result<RegistryRecord> {
+    pub async fn replace_domains(
+        &self,
+        expected: &RegistryRevision,
+        hosts: &[&str],
+    ) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        let mut names = hosts.iter().map(|host| domains::normalize(host)).collect::<Result<Vec<_>, _>>()?;
-        if names.iter().collect::<HashSet<_>>().len() != names.len() { return Err(RegistryError::DomainConflict.into()); }
-        if names.len() > 1 { names[1..].sort(); }
+        let mut names = hosts
+            .iter()
+            .map(|host| domains::normalize(host))
+            .collect::<Result<Vec<_>, _>>()?;
+        if names.iter().collect::<HashSet<_>>().len() != names.len() {
+            return Err(RegistryError::DomainConflict.into());
+        }
+        if names.len() > 1 {
+            names[1..].sort();
+        }
         self.transact(true, async |tx| {
             self.current(tx, expected).await?;
             self.clear_domains(tx, expected.tenant_id()).await?;
             self.write_names(tx, expected.tenant_id(), &names).await?;
             self.change(tx, expected, None, false).await
-        }).await
+        })
+        .await
     }
 
     pub async fn resolve_domain(&self, host: &str) -> laravel::Result<Option<RegistryRecord>> {
         self.authority.require_central()?;
         let name = domains::normalize(host)?;
         self.transact(false, async |tx| {
-            let rows = tx.query("SELECT d.domain, r.identity_hash, r.identity_hex, r.revision, r.active, r.metadata FROM tenancy_native_domains d JOIN tenancy_native_tenants r ON r.identity_hash = d.identity_hash WHERE d.domain = ?")
+            let rows = tx.query(match tx.driver() {
+                Driver::Postgres => "SELECT d.domain, r.identity_hash, r.identity_hex, r.revision, r.active, r.metadata FROM tenancy_native_domains d JOIN tenancy_native_tenants r ON r.identity_hash = d.identity_hash WHERE d.domain = $1",
+                _ => "SELECT d.domain, r.identity_hash, r.identity_hex, r.revision, r.active, r.metadata FROM tenancy_native_domains d JOIN tenancy_native_tenants r ON r.identity_hash = d.identity_hash WHERE d.domain = ?",
+            })
                 .bind(name.as_str()).select_as::<DomainMatch>().await?;
             if rows.len() > 1 { return Err(RegistryError::DomainConflict.into()); }
             let owner = rows.into_iter().next().map(|row| {
@@ -381,21 +609,35 @@ impl NativeRegistry {
         }).await
     }
 
-    pub async fn transfer_domain(&self, host: &str, source: &RegistryRevision, target: &RegistryRevision) -> laravel::Result<(RegistryRecord, RegistryRecord)> {
+    pub async fn transfer_domain(
+        &self,
+        host: &str,
+        source: &RegistryRevision,
+        target: &RegistryRevision,
+    ) -> laravel::Result<(RegistryRecord, RegistryRecord)> {
         self.check_revision(source)?;
         self.check_revision(target)?;
         let name = domains::normalize(host)?;
-        if source.tenant_id() == target.tenant_id() { return Err(RegistryError::DomainConflict.into()); }
+        if source.tenant_id() == target.tenant_id() {
+            return Err(RegistryError::DomainConflict.into());
+        }
         self.transact(true, async |tx| {
             self.current(tx, source).await?;
             self.current(tx, target).await?;
             let mut from = self.names(tx, source.tenant_id()).await?;
             let mut to = self.names(tx, target.tenant_id()).await?;
-            let position = from.iter().position(|value| *value == name).ok_or(RegistryError::DomainConflict)?;
-            if to.contains(&name) { return Err(RegistryError::DomainConflict.into()); }
+            let position = from
+                .iter()
+                .position(|value| *value == name)
+                .ok_or(RegistryError::DomainConflict)?;
+            if to.contains(&name) {
+                return Err(RegistryError::DomainConflict.into());
+            }
             from.remove(position);
             to.push(name);
-            if to.len() > 1 { to[1..].sort(); }
+            if to.len() > 1 {
+                to[1..].sort();
+            }
             self.clear_domains(tx, source.tenant_id()).await?;
             self.clear_domains(tx, target.tenant_id()).await?;
             self.write_names(tx, source.tenant_id(), &from).await?;
@@ -403,13 +645,18 @@ impl NativeRegistry {
             let left = self.change(tx, source, None, false).await?;
             let right = self.change(tx, target, None, false).await?;
             Ok((left, right))
-        }).await
+        })
+        .await
     }
 }
 
 impl TenantRegistry for NativeRegistry {
     type Error = laravel::Error;
     async fn find(&self, id: &TenantId) -> laravel::Result<Option<TenantId>> {
-        Ok(self.get(id).await?.filter(RegistryRecord::is_active).map(|row| row.version.id))
+        Ok(self
+            .get(id)
+            .await?
+            .filter(RegistryRecord::is_active)
+            .map(|row| row.version.id))
     }
 }

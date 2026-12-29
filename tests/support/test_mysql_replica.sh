@@ -127,3 +127,4 @@ TENANCY_MYSQL_PORT=$("$engine" port "$writer" 3306/tcp | sed 's/.*://')
 TENANCY_MYSQL_REPLICA_PORT=$("$engine" port "$reader" 3306/tcp | sed 's/.*://')
 export TENANCY_MYSQL_FLAVOR TENANCY_MYSQL_PORT TENANCY_MYSQL_REPLICA_PORT
 cargo test --locked --features mysql --test mysql_isolation --test mysql_replica -- --nocapture
+cargo test --locked --features mysql --test configured_install configured_mysql_install -- --ignored

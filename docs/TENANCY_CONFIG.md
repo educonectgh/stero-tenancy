@@ -22,8 +22,13 @@ remains the one selected in `TenancyProfile`. The provider checks named typed
 Laravel database definitions against each engine independently before invoking
 any factory. Mixed central/tenant driver pairs are permitted. Missing features,
 missing names, ambiguous URL-only definitions and engine mismatches fail boot.
-Distinct connection names are not proof of physical isolation: authorized
-integration factories must reject aliases to the same physical database.
+Named connections require a direct source without read/write endpoint overrides
+or initialization SQL. Named SQLite paths must be absolute and use the default VFS.
+When both sides use SQLite, the provider requires distinct existing files
+whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it conservatively rejects
+overlapping database names even when endpoints differ. Application factories
+still own physical identity verification after connection and must reject
+aliases, remapped endpoints and overlapping tenant allocations.
 Use `identification::Config` for exact central/entry hosts, suffixes, origins,
 headers, query inputs, allowed columns, relations, timeout and route modes.
 `ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
@@ -55,6 +60,19 @@ This is an extension-selection and validation boundary, not a claim that every
 listed facility has an automatic package factory or production-ready backend.
 No new resource backend or unguarded native global helper is implied.
 
+### Stancl configuration and provider coverage
+
+| Stancl v3/v4 capability | Laravel Rust 0.7.0 behavior |
+| --- | --- |
+| Tenant/domain model and ID-generator bindings | Rust types and generated-ID policy are checked by `TenancyProfile`. Applications supply the query source and invoke authorized creation. |
+| Central and tenant template connections, database managers and naming | Named connections are independently validated. The built-in report runtime selects dedicated tenant connections. Provisioners and schema/shared-row strategies require explicit application bindings. |
+| Identification middleware, resolvers and tenant routes | Explicit ingress builds the authority-bound gateway. The application supplies directory, policy and pipeline and mounts its admitted route plan. |
+| Lifecycle listeners, bootstrappers and provisioning pipelines | Applications register their implementations and configure the existing execution pipeline. Selecting a label does not install a listener or provision a database. |
+| Cache, filesystem, queue, Redis, sessions, optional features and v4 resource syncing | Named factory selections provide extension points. They require application bindings and do not reproduce Stancl's automatic service rebinding. |
+| Install publishing, migrations, seeders and command setup | The source installer publishes the scaffold. The provider registers commands. Schema writes require explicit operator authorization. Staged registry migration templates require a reviewed registry integration. |
+
+See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/assets/config.php), [v3 provider](https://github.com/archtechx/tenancy/blob/v3.10.1/src/TenancyServiceProvider.php), [v4 config](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/assets/config.php) and [v4 provider](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/TenancyServiceProvider.php).
+
 ### Independent review acceptance criteria
 
 - Exercise default, SQLite-only, PostgreSQL, MySQL/MariaDB and all-feature
@@ -77,7 +95,7 @@ No new resource backend or unguarded native global helper is implied.
   `--features postgres`, `--features mysql` and `--all-features`,
   `cargo test --locked --no-default-features --test provider`,
   `cargo test --locked --manifest-path installer/Cargo.toml`, and formatting.
-  Tests have not been executed in the Cargo-less review environment.
+  Run the ignored database fixtures separately on disposable servers.
 
 ## Published schema/model boundary
 
@@ -91,8 +109,11 @@ driver-independent registry implementation. Do **not** register/run them as
 a second authoritative central registry or switch existing tenants to them.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
-The central install command and configured central schema authorization are
-separate from source publishing. Existing files and custom edits are preserved.
+The central install command can use the explicit adapter from the application
+or the separate `CentralTenancy` connection and Unix operator UID allowlist.
+Named engine settings alone grant no schema permissions. The native installer
+checks unified reports and the named tenant template for overlap before DDL.
+Source publishing preserves existing files and custom edits.
 
 ## Legacy profile API
 

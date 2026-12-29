@@ -26,27 +26,41 @@ mod tenancy_config;
 /// in either supported entry point. Never replace an existing declaration.
 pub fn register_published_modules(source: &str) -> Result<String, &'static str> {
     let file = syn::parse_file(source).map_err(|_| "cannot parse application source")?;
-    let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut updated = source.to_owned();
     for (name, path) in [
         ("tenancy_tenant_model", "models/tenant.rs"),
         ("tenancy_domain_model", "models/domain.rs"),
         ("tenant_routes", "routes/tenant.rs"),
     ] {
-        let modules = file.items.iter().filter_map(|item| match item {
-            Item::Mod(module) if module.ident == name => Some(module),
-            _ => None,
-        }).collect::<Vec<_>>();
+        let modules = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Mod(module) if module.ident == name => Some(module),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         match modules.as_slice() {
             [] => {
-                if !updated.ends_with('\n') { updated.push_str(newline); }
-                updated.push_str(&format!("#[path = \"{path}\"]{newline}pub mod {name};{newline}"));
+                if !updated.ends_with('\n') {
+                    updated.push_str(newline);
+                }
+                updated.push_str(&format!(
+                    "#[path = \"{path}\"]{newline}pub mod {name};{newline}"
+                ));
             }
-            [module] if module.content.is_none() && module.attrs.len() == 1
-                && module.attrs[0].path().is_ident("path")
-                && matches!(&module.attrs[0].meta, Meta::NameValue(value)
+            [module]
+                if module.content.is_none()
+                    && module.attrs.len() == 1
+                    && module.attrs[0].path().is_ident("path")
+                    && matches!(&module.attrs[0].meta, Meta::NameValue(value)
                     if matches!(&value.value, Expr::Lit(lit)
-                        if matches!(&lit.lit, Lit::Str(value) if value.value() == path))) => {},
+                        if matches!(&lit.lit, Lit::Str(value) if value.value() == path))) => {}
             _ => return Err("ambiguous existing tenant model or route module, left unchanged"),
         }
     }
@@ -63,7 +77,11 @@ pub fn check_published(source: &str, symbol: &str, model: bool) -> Result<(), &'
             matches!(item, Item::Fn(item) if item.sig.ident == symbol && matches!(item.vis, syn::Visibility::Public(_)))
         }
     }).count();
-    if matching != 1 { return Err("existing file does not expose the expected symbol; preserve and adopt manually"); }
+    if matching != 1 {
+        return Err(
+            "existing file does not expose the expected symbol; preserve and adopt manually",
+        );
+    }
     Ok(())
 }
 

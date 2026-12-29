@@ -1,12 +1,21 @@
 #![cfg(feature = "sqlite")]
 
-use laravel::{config::database::{ConnectionConfig, Database, SqliteOptions}, db::{Connection, DatabaseManager, Driver}};
-use rust_tenancy_lab::{Authority, TenantId, TenantRegistry, persistent_registry::{RegistryError, TenantIdGenerator, TenantMetadata, native::NativeRegistry}, run_central, run_tenant};
+use laravel::{
+    config::database::{ConnectionConfig, Database, SqliteOptions},
+    db::{Connection, DatabaseManager, Driver},
+};
+use rust_tenancy_lab::{
+    Authority, TenantId, TenantRegistry,
+    persistent_registry::{
+        RegistryError, TenantIdGenerator, TenantMetadata, native::NativeRegistry,
+    },
+    run_central, run_tenant,
+};
 
-#[path = "../installer/templates/create_tenants.rs"]
-mod tenants;
 #[path = "../installer/templates/create_domains.rs"]
 mod domains;
+#[path = "../installer/templates/create_tenants.rs"]
+mod tenants;
 
 fn connect(config: ConnectionConfig) -> laravel::Result<Connection> {
     DatabaseManager::new(&Database::default(), ".").connect(config)
@@ -14,7 +23,9 @@ fn connect(config: ConnectionConfig) -> laravel::Result<Connection> {
 
 struct Fixed(TenantId);
 impl TenantIdGenerator for Fixed {
-    fn generate(&self) -> Result<TenantId, RegistryError> { Ok(self.0.clone()) }
+    fn generate(&self) -> Result<TenantId, RegistryError> {
+        Ok(self.0.clone())
+    }
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
@@ -26,40 +37,117 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     let (registry, second) = run_central(issuer.grant_central()?, async {
         tenants::migrate(&connection).await?;
         domains::migrate(&connection).await?;
-        let registry = NativeRegistry::initialize(&verifier, connection.clone()).await?;
+        let (first, other) = tokio::join!(
+            NativeRegistry::initialize(&verifier, connection.clone()),
+            NativeRegistry::initialize(&verifier, connect(config.clone())?),
+        );
+        assert_ne!(
+            first.is_ok(),
+            other.is_ok(),
+            "one initialization must win: {:?}, {:?}",
+            first.as_ref().err(),
+            other.as_ref().err()
+        );
+        let registry = first.or(other)?;
         assert_eq!(registry.driver(), driver);
-        assert!(NativeRegistry::initialize(&verifier, connection.clone()).await.is_err());
+        assert!(
+            NativeRegistry::initialize(&verifier, connection.clone())
+                .await
+                .is_err()
+        );
         let second = NativeRegistry::open(&verifier, connect(config)?).await?;
         Ok::<_, laravel::Error>((registry, second))
-    }).await??;
+    })
+    .await??;
     let a: TenantId = "42".parse()?;
     let b = TenantId::from_key(&42_i64)?;
     assert_ne!(a, b);
     assert!(registry.get(&a).await.is_err());
-    assert!(registry.create(&a, &TenantMetadata::default()).await.is_err());
+    assert!(
+        registry
+            .create(&a, &TenantMetadata::default())
+            .await
+            .is_err()
+    );
 
     // Neither a tenant grant of the correct issuer nor a central grant of
     // another issuer is sufficient to read or mutate this central registry.
     issuer.activate(&a)?;
     run_tenant(issuer.grant_tenant(verifier.snapshot_tenant(&a)?)?, async {
         assert!(registry.get(&a).await.is_err());
-        assert!(registry.create(&a, &TenantMetadata::default()).await.is_err());
+        assert!(
+            registry
+                .create(&a, &TenantMetadata::default())
+                .await
+                .is_err()
+        );
         assert!(registry.resolve_domain("a.example.test").await.is_err());
-    }).await?;
+    })
+    .await?;
     let foreign = Authority::new();
     run_central(foreign.grant_central()?, async {
         assert!(registry.get(&a).await.is_err());
-        assert!(registry.create(&a, &TenantMetadata::default()).await.is_err());
-    }).await?;
+        assert!(
+            registry
+                .create(&a, &TenantMetadata::default())
+                .await
+                .is_err()
+        );
+    })
+    .await?;
 
     run_central(issuer.grant_central()?, async {
-        let metadata = TenantMetadata::default();
+        let metadata = TenantMetadata::parse(r#"{"label":"東京","nested":{"count":2}}"#)?;
         let a0 = registry.create(&a, &metadata).await?;
+        assert_eq!(second.get(&a).await?.unwrap().metadata(), &metadata);
+        // Same canonical ID and revision number, independently minted store.
+        let root = tempfile::tempdir()?;
+        let other = connect(ConnectionConfig::sqlite(
+            SqliteOptions::new()
+                .filename(root.path().join("foreign.sqlite"))
+                .create_if_missing(true),
+        ))?;
+        tenants::migrate(&other).await?;
+        domains::migrate(&other).await?;
+        let foreign = NativeRegistry::initialize(&verifier, other).await?;
+        let replay = foreign.create(&a, &metadata).await?;
+        assert_eq!(
+            registry
+                .rotate(replay.revision())
+                .await
+                .unwrap_err()
+                .downcast_ref::<RegistryError>(),
+            Some(&RegistryError::ForeignStore)
+        );
+
+        // Hold the actual marker lock in another pool while dropping a writer.
+        connection
+            .transaction(async |tx| {
+                tx.query("UPDATE tenancy_native_meta SET serial = serial + 1 WHERE singleton = 1")
+                    .update()
+                    .await?;
+                let blocked = tokio::time::timeout(
+                    std::time::Duration::from_millis(100),
+                    second.rotate(a0.revision()),
+                )
+                .await;
+                assert!(blocked.is_err(), "writer must wait until cancellation");
+                Ok(())
+            })
+            .await?;
+        second.verify_current(a0.revision()).await?;
         let b0 = second.create(&b, &metadata).await?;
         assert_eq!(registry.list().await?.len(), 2);
         let concurrent: TenantId = "concurrent".parse()?;
-        let (left, right) = tokio::join!(registry.create(&concurrent, &metadata), second.create(&concurrent, &metadata));
-        assert_ne!(left.is_ok(), right.is_ok(), "exactly one concurrent tenant creation must succeed");
+        let (left, right) = tokio::join!(
+            registry.create(&concurrent, &metadata),
+            second.create(&concurrent, &metadata)
+        );
+        assert_ne!(
+            left.is_ok(),
+            right.is_ok(),
+            "exactly one concurrent tenant creation must succeed"
+        );
         let created = registry.get(&concurrent).await?.unwrap();
         let another: TenantId = "another".parse()?;
         let another = second.create(&another, &metadata).await?;
@@ -68,30 +156,92 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             second.replace_domains(another.revision(), &["contested.example.test"]),
         );
         assert_ne!(left.is_ok(), right.is_ok(), "one domain owner only");
-        let owner = registry.resolve_domain("contested.example.test").await?.unwrap();
-        assert_eq!(owner.tenant_id(), if left.is_ok() { created.tenant_id() } else { another.tenant_id() });
+        let owner = registry
+            .resolve_domain("contested.example.test")
+            .await?
+            .unwrap();
+        assert_eq!(
+            owner.tenant_id(),
+            if left.is_ok() {
+                created.tenant_id()
+            } else {
+                another.tenant_id()
+            }
+        );
         assert_eq!(second.find(&a).await?, Some(a.clone()));
-        assert_eq!(registry.create_generated(&Fixed(a.clone()), None, &metadata, 2).await.unwrap_err().downcast_ref::<RegistryError>(), Some(&RegistryError::CollisionLimit));
-        let a1 = registry.replace_domains(a0.revision(), &["A.Example.test", "alias.example.test"]).await?;
-        assert_eq!(second.resolve_domain("a.example.test").await?.unwrap().tenant_id(), &a);
+        assert_eq!(
+            registry
+                .create_generated(&Fixed(a.clone()), None, &metadata, 2)
+                .await
+                .unwrap_err()
+                .downcast_ref::<RegistryError>(),
+            Some(&RegistryError::CollisionLimit)
+        );
+        let a1 = registry
+            .replace_domains(a0.revision(), &["A.Example.test", "alias.example.test"])
+            .await?;
+        assert_eq!(
+            second
+                .resolve_domain("a.example.test")
+                .await?
+                .unwrap()
+                .tenant_id(),
+            &a
+        );
         assert!(second.verify_current(a0.revision()).await.is_err());
-        assert!(second.replace_domains(b0.revision(), &["a.example.test"]).await.is_err());
+        assert!(
+            second
+                .replace_domains(b0.revision(), &["partial.example.test", "a.example.test"])
+                .await
+                .is_err()
+        );
         assert_eq!(second.domains(b0.revision()).await?, Vec::<String>::new());
-        assert_eq!(second.domains(a1.revision()).await?, vec!["a.example.test", "alias.example.test"]);
-        let (a2, b1) = second.transfer_domain("a.example.test", a1.revision(), b0.revision()).await?;
-        assert_eq!(registry.domains(a2.revision()).await?, vec!["alias.example.test"]);
-        assert_eq!(registry.resolve_domain("a.example.test").await?.unwrap().tenant_id(), &b);
-        assert_eq!(registry.domains(b1.revision()).await?, vec!["a.example.test"]);
-        let (first, next) = tokio::join!(registry.rotate(a2.revision()), second.rotate(a2.revision()));
+        assert!(
+            registry
+                .resolve_domain("partial.example.test")
+                .await?
+                .is_none()
+        );
+        assert_eq!(
+            second.domains(a1.revision()).await?,
+            vec!["a.example.test", "alias.example.test"]
+        );
+        let (a2, b1) = second
+            .transfer_domain("a.example.test", a1.revision(), b0.revision())
+            .await?;
+        assert_eq!(
+            registry.domains(a2.revision()).await?,
+            vec!["alias.example.test"]
+        );
+        assert_eq!(
+            registry
+                .resolve_domain("a.example.test")
+                .await?
+                .unwrap()
+                .tenant_id(),
+            &b
+        );
+        assert_eq!(
+            registry.domains(b1.revision()).await?,
+            vec!["a.example.test"]
+        );
+        let (first, next) =
+            tokio::join!(registry.rotate(a2.revision()), second.rotate(a2.revision()));
         assert_ne!(first.is_ok(), next.is_ok());
         let current = registry.get(&a).await?.unwrap();
         let removed = registry.retire(current.revision()).await?;
         assert!(!removed.is_active());
         assert!(registry.find(&a).await?.is_none());
-        assert!(registry.resolve_domain("alias.example.test").await?.is_none());
+        assert!(
+            registry
+                .resolve_domain("alias.example.test")
+                .await?
+                .is_none()
+        );
         assert!(second.create(&a, &metadata).await.is_err());
         Ok::<_, laravel::Error>(())
-    }).await??;
+    })
+    .await??;
     Ok(())
 }
 
@@ -103,12 +253,21 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
     let connection = connect(config)?;
     run_central(issuer.grant_central()?, async {
         tenants::migrate(&connection).await?;
-        connection.schema().create("tenancy_native_domains", |table| {
-            table.string("domain").length(253).primary();
-            table.string("identity_hash").length(64);
-            table.foreign("identity_hash").references("tenancy_native_tenants", "identity_hash");
-        }).await?;
-        assert!(NativeRegistry::initialize(&verifier, connection.clone()).await.is_err());
+        connection
+            .schema()
+            .create("tenancy_native_domains", |table| {
+                table.string("domain").length(253).primary();
+                table.string("identity_hash").length(64);
+                table
+                    .foreign("identity_hash")
+                    .references("tenancy_native_tenants", "identity_hash");
+            })
+            .await?;
+        assert!(
+            NativeRegistry::initialize(&verifier, connection.clone())
+                .await
+                .is_err()
+        );
         for sql in [
             "SELECT COUNT(*) FROM tenancy_native_meta",
             "SELECT COUNT(*) FROM tenancy_native_tenants",
@@ -118,31 +277,62 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         }
         // Test fixture owns the database exclusively; do not run this on
         // populated/active stores, or retry blindly after partial DDL.
-        connection.schema().alter("tenancy_native_domains", |table| {
-            table.big_integer("domain_order").default(0i64);
-            table.unique(["identity_hash", "domain_order"]);
-        }).await?;
+        connection
+            .schema()
+            .alter("tenancy_native_domains", |table| {
+                table.big_integer("domain_order").default(0i64);
+            })
+            .await?;
+        // Interrupted upgrade: columns exist but the unique index is absent.
+        assert!(
+            NativeRegistry::initialize(&verifier, connection.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            connection
+                .query("SELECT COUNT(*) FROM tenancy_native_meta")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        connection
+            .schema()
+            .alter("tenancy_native_domains", |table| {
+                table.unique(["identity_hash", "domain_order"]);
+            })
+            .await?;
         let registry = NativeRegistry::initialize(&verifier, connection.clone()).await?;
         let tenant: TenantId = "legacy-upgrade".parse()?;
         let item = registry.create(&tenant, &TenantMetadata::default()).await?;
-        let updated = registry.replace_domains(item.revision(), &["legacy.example.test", "alias.example.test"]).await?;
+        let updated = registry
+            .replace_domains(
+                item.revision(),
+                &["legacy.example.test", "alias.example.test"],
+            )
+            .await?;
         assert_eq!(registry.domains(updated.revision()).await?.len(), 2);
         Ok::<_, laravel::Error>(())
-    }).await??;
+    })
+    .await??;
     Ok(())
 }
 
 #[tokio::test]
 async fn native_sqlite_registry() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
-    let options = SqliteOptions::new().filename(root.path().join("native.sqlite")).create_if_missing(true);
+    let options = SqliteOptions::new()
+        .filename(root.path().join("native.sqlite"))
+        .create_if_missing(true);
     exercise(ConnectionConfig::sqlite(options), Driver::Sqlite).await
 }
 
 #[tokio::test]
 async fn native_sqlite_legacy_upgrade() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
-    let options = SqliteOptions::new().filename(root.path().join("legacy.sqlite")).create_if_missing(true);
+    let options = SqliteOptions::new()
+        .filename(root.path().join("legacy.sqlite"))
+        .create_if_missing(true);
     exercise_legacy(ConnectionConfig::sqlite(options)).await
 }
 
@@ -150,58 +340,86 @@ async fn native_sqlite_legacy_upgrade() -> laravel::Result<()> {
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL tenancy_native_registry database on loopback"]
 async fn native_postgres_registry() -> laravel::Result<()> {
-    exercise(ConnectionConfig::postgres(postgres_options("tenancy_native_registry")?), Driver::Postgres).await
+    exercise(
+        ConnectionConfig::postgres(postgres_options("tenancy_native_registry")?),
+        Driver::Postgres,
+    )
+    .await
 }
 
 #[cfg(feature = "postgres")]
 fn postgres_options(database: &str) -> laravel::Result<laravel::config::database::PostgresOptions> {
     use laravel::config::database::{PostgresOptions, SslMode};
     let port = std::env::var("TENANCY_NATIVE_POSTGRES_PORT")?.parse()?;
-    Ok(PostgresOptions::new().host("127.0.0.1").port(port)
-        .database(database).username("tenancy_native")
-        .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?).ssl_mode(SslMode::Disable))
+    Ok(PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .database(database)
+        .username("tenancy_native")
+        .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?)
+        .ssl_mode(SslMode::Disable))
 }
 
 #[cfg(feature = "mysql")]
 fn mysql_options(database: &str) -> laravel::Result<laravel::config::database::MySqlOptions> {
     use laravel::config::database::{MySqlOptions, SslMode};
-    Ok(MySqlOptions::new().host("127.0.0.1")
+    Ok(MySqlOptions::new()
+        .host("127.0.0.1")
         .port(std::env::var("TENANCY_NATIVE_MYSQL_PORT")?.parse()?)
-        .database(database).username("tenancy_native")
-        .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?).ssl_mode(SslMode::Disable))
+        .database(database)
+        .username("tenancy_native")
+        .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?)
+        .ssl_mode(SslMode::Disable))
 }
 
 #[cfg(feature = "mysql")]
 #[tokio::test]
 #[ignore = "requires an empty disposable MySQL tenancy_native_registry database on loopback"]
 async fn native_mysql_registry() -> laravel::Result<()> {
-    exercise(ConnectionConfig::mysql(mysql_options("tenancy_native_registry")?), Driver::MySql).await
+    exercise(
+        ConnectionConfig::mysql(mysql_options("tenancy_native_registry")?),
+        Driver::MySql,
+    )
+    .await
 }
 
 #[cfg(feature = "mysql")]
 #[tokio::test]
 #[ignore = "requires an empty disposable MariaDB tenancy_native_registry database on loopback"]
 async fn native_mariadb_registry() -> laravel::Result<()> {
-    exercise(ConnectionConfig::mariadb(mysql_options("tenancy_native_registry")?), Driver::MariaDb).await
+    exercise(
+        ConnectionConfig::mariadb(mysql_options("tenancy_native_registry")?),
+        Driver::MariaDb,
+    )
+    .await
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[ignore = "requires a new empty disposable PostgreSQL tenancy_native_registry_legacy database"]
 async fn native_postgres_legacy_upgrade() -> laravel::Result<()> {
-    exercise_legacy(ConnectionConfig::postgres(postgres_options("tenancy_native_registry_legacy")?)).await
+    exercise_legacy(ConnectionConfig::postgres(postgres_options(
+        "tenancy_native_registry_legacy",
+    )?))
+    .await
 }
 
 #[cfg(feature = "mysql")]
 #[tokio::test]
 #[ignore = "requires a new empty disposable MySQL tenancy_native_registry_legacy database"]
 async fn native_mysql_legacy_upgrade() -> laravel::Result<()> {
-    exercise_legacy(ConnectionConfig::mysql(mysql_options("tenancy_native_registry_legacy")?)).await
+    exercise_legacy(ConnectionConfig::mysql(mysql_options(
+        "tenancy_native_registry_legacy",
+    )?))
+    .await
 }
 
 #[cfg(feature = "mysql")]
 #[tokio::test]
 #[ignore = "requires a new empty disposable MariaDB tenancy_native_registry_legacy database"]
 async fn native_mariadb_legacy_upgrade() -> laravel::Result<()> {
-    exercise_legacy(ConnectionConfig::mariadb(mysql_options("tenancy_native_registry_legacy")?)).await
+    exercise_legacy(ConnectionConfig::mariadb(mysql_options(
+        "tenancy_native_registry_legacy",
+    )?))
+    .await
 }

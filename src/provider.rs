@@ -10,7 +10,14 @@ pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, Tenanc
 #[cfg(feature = "sqlite")]
 mod configured;
 #[cfg(feature = "sqlite")]
-pub use configured::{ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection, TenancyConfig};
+pub use configured::{
+    ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection,
+    TenancyConfig,
+};
+#[cfg(feature = "sqlite")]
+mod central;
+#[cfg(feature = "sqlite")]
+pub use central::CentralTenancy;
 
 use crate::{
     AuthorityVerifier, CentralGrant, ScopeError, current_tenant,
@@ -98,8 +105,8 @@ type InstallFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>>;
 #[derive(Clone)]
 struct Installer(Arc<dyn Fn() -> InstallFuture + Send + Sync>);
 
-#[derive(Clone)]
-struct ConsoleInstaller(Installer);
+#[derive(Default)]
+struct SchemaAdapters(Vec<Installer>);
 
 impl Installer {
     fn new(verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
@@ -113,8 +120,8 @@ impl Installer {
 }
 
 /// Registers the package CLI without HTTP ingress. Configure the Tenancy
-/// section for read-only application reports. Supply a central schema
-/// to enable installation and bind an authorized FleetConsole separately
+/// section for read-only application reports. Configure CentralTenancy
+/// or supply a custom central schema to enable installation. Bind an authorized FleetConsole separately
 /// for fleet operations on builds with SQLite support.
 /// When using the HTTP provider as well, leave the console schema unset.
 #[derive(Clone, Default)]
@@ -133,7 +140,7 @@ impl TenancyConsoleProvider {
 impl ServiceProvider for TenancyConsoleProvider {
     fn register(&self, app: &mut Registrar) {
         if let Some(installer) = &self.installer {
-            app.instance(ConsoleInstaller(installer.clone()));
+            app.builder::<SchemaAdapters>().0.push(installer.clone());
         }
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
@@ -142,6 +149,7 @@ impl ServiceProvider for TenancyConsoleProvider {
                 .add::<crate::durable::console::FleetCommand>()
                 .add::<run::Run>();
             run::bind(app);
+            central::bind(app);
         }
     }
 }
@@ -154,13 +162,36 @@ struct Install;
 #[laravel::console::command]
 impl Install {
     async fn handle(self) -> laravel::Result<()> {
-        let http = resolve::<Installer>().await;
-        let console = resolve::<ConsoleInstaller>().await;
-        let installer = match (&http, &console) {
-            (Ok(http), Err(_)) => &**http,
-            (Err(_), Ok(console)) => &console.0,
-            (Ok(_), Ok(_)) => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
-            (Err(_), Err(_)) => return Err(std::io::Error::other("tenancy:install has no authorized central schema adapter; source publishing does not grant central schema access; configure the application tenancy provider").into()),
+        let adapters = resolve::<SchemaAdapters>().await.ok();
+        let adapters = adapters
+            .as_deref()
+            .map_or(&[][..], |adapters| adapters.0.as_slice());
+        #[cfg(feature = "sqlite")]
+        let configured = resolve::<central::ConfiguredInstaller>().await.ok();
+        #[cfg(feature = "sqlite")]
+        if !adapters.is_empty()
+            && configured
+                .as_ref()
+                .is_some_and(|installer| installer.is_configured())
+        {
+            return Err(central::InstallError::Ambiguous.into());
+        }
+        let installer = match adapters {
+            [installer] => installer,
+            [_, _, ..] => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
+            [] => {
+                #[cfg(feature = "sqlite")]
+                {
+                    return configured
+                        .ok_or(central::InstallError::Missing)?
+                        .run()
+                        .await;
+                }
+                #[cfg(not(feature = "sqlite"))]
+                return Err(std::io::Error::other(
+                    "tenancy:install requires an authorized schema adapter or an enabled database driver",
+                ).into());
+            }
         };
         (installer.0)()
             .await
@@ -207,7 +238,9 @@ impl<D: Directory, P: Policy> TenancyProvider<D, P> {
 impl<D: Directory, P: Policy> ServiceProvider for TenancyProvider<D, P> {
     fn register(&self, app: &mut Registrar) {
         app.middleware().prepend(Ingress(self.gateway.clone()));
-        app.instance(self.installer.clone());
+        app.builder::<SchemaAdapters>()
+            .0
+            .push(self.installer.clone());
         app.commands().add::<Install>();
     }
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

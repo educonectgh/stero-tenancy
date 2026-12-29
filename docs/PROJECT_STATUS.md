@@ -6,13 +6,25 @@ templates. The existing configured report runtime consumes the unified
 settings. Privileged lifecycle/resource implementations require explicit
 trusted factories; the generated host does not automatically provision or
 authorize tenants. The native central schema templates are staged pending the
-separate central registry work. New regression tests are supplied but not
-executed in the Cargo-less review environment; no new parity gate is claimed.
+separate central registry work. The initial proposal supplied regressions
+without executing them. No new parity gate is claimed.
 The independent review follow-up adds separate central/tenant engine policy,
 typed named-connection validation, explicit schema adapter delegation, safer
 install diagnostics and configuration intersection tests for all enabled
-drivers. Runtime mixed-engine integration and real engine tests still require
-the local review gates in the configuration guide.
+drivers. The reconciliation with PRs #57 and #58 preserves the authorized
+native schema command and extends its collision checks to unified mappings.
+
+Issue #55 adds server fleet console adapters for dedicated PostgreSQL,
+MySQL and MariaDB allocations, with unchanged SQLite pool support. The
+adapters use the existing provisioners, full-selection authorization, exact
+registry revisions and durable maintenance receipts, with native
+driver-specific failure settlement. The shared console-provider acceptance
+fixture covers preview, denied and duplicate selections, destructive
+confirmation, rollback, fresh, seed-once, failure recovery and isolation from
+the other tenant and central database. The PostgreSQL 18.7 fixture passed
+locally on Rust 1.100.1, including the application CLI subprocess. Mixed
+SQLite and server registrations reject lifecycle operations regardless of
+registration order. No new phase sign-off or parity claim is made.
 
 Issue #47 adds a [standalone installer](../installer/README.md) for Laravel
 for Rust 0.7.0. It wires the console provider and default configuration in
@@ -25,6 +37,18 @@ only the recognized legacy installer registration. All eight installer tests
 passed locally on Rust 1.100.1, including real Laravel Rust 0.7.0 fixture
 command listings, a health route, reinstall and edited-provider preservation.
 Installer formatting and strict Clippy passed; no hosted CI was used.
+
+Issue #56 adds an opt-in package-owned central schema installer on
+the generated console provider, using `CentralTenancy` connection and UID
+configuration. SQLite, PostgreSQL, MySQL and MariaDB use the native Laravel
+schema builder and driver-specific installation locks. The configured
+provider and real scaffolded PostgreSQL CLI fixtures cover explicit
+authorization, fresh and repeat installs, V1 data preservation and
+central/tenant isolation. Local fixtures passed on Rust 1.100.1 for SQLite,
+PostgreSQL 18.7, MySQL 9.7.4.1 and MariaDB 12.3.4, including the freshly
+scaffolded PostgreSQL application. Server regression cases reject rewrite
+rules, prefix primary keys and insufficient trigger metadata privileges.
+No new phase or production approval is claimed.
 
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,

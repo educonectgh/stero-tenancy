@@ -185,6 +185,8 @@ impl Runtime {
 
 pub(super) fn bind(app: &mut Registrar) {
     app.singleton(|app| async move {
+        let central = app.config().get::<super::CentralTenancy>()
+            .and_then(|central| central.connection.as_ref());
         if let Some(config) = app.config().get::<TenancyConfig>() {
             if app.config().get::<Tenancy>().is_some()
                 || app.config().get::<ServerTenancy>().is_some()
@@ -192,12 +194,18 @@ pub(super) fn bind(app: &mut Registrar) {
             {
                 return Err(ScopeError::Conflict.into());
             }
-            config.validate()?;
+            config.validate_host_database(app.config().get::<laravel::config::database::Database>())?;
+            if let Some(central) = central {
+                super::configured::reject_report_overlap(central, &config.reports, Some(&config.servers))?;
+            }
             return Runtime::build(&config.reports, Some(&config.servers), Some(&config.identity))
                 .map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
         }
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
         let servers = app.config().get::<ServerTenancy>();
+        if let Some(central) = central {
+            super::configured::reject_report_overlap(central, config, servers)?;
+        }
         let profile = app.config().get::<TenancyProfile>();
         Runtime::build(config, servers, profile).map_err(|_| {
             std::io::Error::other("invalid tenancy configuration, unavailable driver (enable postgres or mysql), or unavailable database").into()

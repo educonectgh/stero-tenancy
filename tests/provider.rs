@@ -150,6 +150,50 @@ fn gateway(issuer: Authority) -> Gateway<Catalog, Catalog> {
     Gateway::new(issuer, Catalog, Catalog, config, pipeline).unwrap()
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn explicit_console_cannot_shadow_configured_schema() {
+    for console_first in [true, false] {
+        for conflicting in [true, false] {
+            let issuer = Authority::new();
+            let primary = memory(&issuer);
+            let other = memory(&issuer);
+            let configured = ConfiguredTenancyProvider::default()
+                .with_schema(issuer.verifier(), primary.clone());
+            let mut console = TenancyConsoleProvider::default();
+            if conflicting {
+                console = console.with_schema(issuer.verifier(), other.clone());
+            }
+            let app = Application::configure()
+                .replace_env(Env::default())
+                .with_providers(move |providers| {
+                    if console_first {
+                        providers.add(console).add(configured);
+                    } else {
+                        providers.add(configured).add(console);
+                    }
+                })
+                .create();
+            app.boot().await.unwrap();
+            assert!(primary.steps.lock().unwrap().is_empty());
+            let result = app.command("tenancy:install").await;
+            if conflicting {
+                result.assert_failed();
+                assert!(
+                    result
+                        .error_output()
+                        .contains("multiple central schema adapters")
+                );
+                assert!(primary.steps.lock().unwrap().is_empty());
+            } else {
+                result.assert_successful();
+                assert_eq!(primary.steps.lock().unwrap().len(), 2);
+            }
+            assert!(other.steps.lock().unwrap().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn mixed_providers_only_install_with_one_schema() {
     for console_first in [true, false] {

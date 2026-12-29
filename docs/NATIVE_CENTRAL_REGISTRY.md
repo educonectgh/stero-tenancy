@@ -65,5 +65,7 @@ with the same isolated test account, then run the matching legacy test:
 - Separately evaluate performance and availability of the serialized write
   lock, schema/constraint validation, database privilege requirements,
   and durable authority/fleet integration before production readiness.
-- Compilation, Rust formatting and all new runtime checks are pending; no
-  hosted CI is requested. Do not infer runtime support from source inspection.
+- Initialization and reopen require primary keys, the owner/order unique
+  index, the ownership foreign key and InnoDB on MySQL/MariaDB. These checks
+  do not validate every column constraint, collation or database privilege.
+  Review the physical layout and grants independently before use.
