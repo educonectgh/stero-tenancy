@@ -74,6 +74,7 @@ pub struct FleetConsole {
     purge: Option<ExpiryService>,
     migrations: Option<TenantMaintenance>,
     central_steps: Option<Vec<Migration>>,
+    lifecycle_conflict: bool,
     refill: Option<Box<dyn Fn() -> Task<u32> + Send + Sync>>,
     link: Option<Box<dyn Fn(TenantId) -> Task<()> + Send + Sync>>,
     issuer: DurableAuthority,
@@ -89,6 +90,7 @@ impl FleetConsole {
             purge: None,
             migrations: None,
             central_steps: None,
+            lifecycle_conflict: false,
             issuer,
             operator,
             pending: None,
@@ -128,6 +130,7 @@ impl FleetConsole {
         self.with_lifecycle(pool, tenant, vec![], central)
     }
     /// Register the pool's trusted offline maintenance manifests.
+    /// Mixing SQLite and server adapters disables lifecycle commands.
     pub fn with_lifecycle<T: SqliteTemplate>(
         mut self,
         pool: Arc<Pool<SqliteFiles<T>>>,
@@ -135,6 +138,10 @@ impl FleetConsole {
         seeders: Vec<Seeder>,
         central: Vec<Migration>,
     ) -> Self {
+        if self.migrations.is_some() && self.central_steps.is_none() {
+            self.lifecycle_conflict = true;
+            return self;
+        }
         self.central_steps = Some(central);
         let steps = Arc::new(tenant);
         let seeders = Arc::new(seeders);
@@ -214,7 +221,8 @@ impl FleetConsole {
         tenant: Vec<Migration>,
         seeders: Vec<Seeder>,
     ) -> Result<Self> {
-        if self.migrations.is_some() || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry()) {
+        if self.migrations.is_some() || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry())
+        {
             return Err(ScopeError::Conflict.into());
         }
         let steps = Arc::new(tenant);
@@ -489,6 +497,9 @@ impl FleetCommand {
             self.command.as_str(),
             "migrate" | "rollback" | "fresh" | "seed"
         ) {
+            if service.lifecycle_conflict {
+                return Err(ScopeError::Conflict.into());
+            }
             let operation = match self.command.as_str() {
                 "migrate" => Operation::Migrate,
                 "rollback" => Operation::RollbackLast,

@@ -18,11 +18,7 @@ mod fleet_lifecycle;
 
 #[tokio::test]
 async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Result<()> {
-    use laravel::str::Uuid;
-    use rust_tenancy_lab::{
-        database::{PostgresProvisioner, ServerAllocation},
-        durable::console::FleetConsole,
-    };
+    use rust_tenancy_lab::durable::console::FleetConsole;
 
     let options = PostgresOptions::new()
         .host("127.0.0.1")
@@ -56,25 +52,9 @@ async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Res
         registry
             .create(&"unmapped".parse()?, &TenantMetadata::default())
             .await?;
-        let provisioner = Arc::new(PostgresProvisioner::new(
+        let provisioner = Arc::new(fleet_lifecycle::postgres_provisioner(
             registry.clone(),
             central,
-            "fleet55_",
-            "_db",
-            [
-                ServerAllocation {
-                    tenant: a,
-                    database_component: "a".into(),
-                    runtime_role: "fleet55_a".into(),
-                    allocation_id: Uuid::from_u128(551),
-                },
-                ServerAllocation {
-                    tenant: b,
-                    database_component: "b".into(),
-                    runtime_role: "fleet55_b".into(),
-                    allocation_id: Uuid::from_u128(552),
-                },
-            ],
         )?);
         for record in [&a_record, &b_record] {
             provisioner.prepare_runtime_login(record.revision()).await?;
@@ -96,7 +76,14 @@ async fn postgres_fleet_lifecycle_uses_actual_console_provider() -> laravel::Res
         |name| native(options.clone().database(name)),
         true,
     )
-    .await
+    .await?;
+    if let Some(executable) = std::env::var_os("TENANCY_POSTGRES_FLEET_CLI") {
+        fleet_lifecycle::exercise_postgres_cli(&executable, directory.path(), |name| {
+            native(options.clone().database(name))
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[derive(db::FromRow)]

@@ -1,6 +1,4 @@
-use laravel::{
-    Application, Result, config::Env, db::Connection, testing::MakesConsoleRequests,
-};
+use laravel::{Application, Result, config::Env, db::Connection, testing::MakesConsoleRequests};
 use rust_tenancy_lab::{
     Authority, TenantId,
     database::maintenance::{Migration, Seeder},
@@ -16,6 +14,23 @@ use std::{
 
 static FAIL_SEED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "postgres")]
+pub fn postgres_provisioner(
+    registry: std::sync::Arc<SqliteRegistry>,
+    options: laravel::config::database::PostgresOptions,
+) -> Result<rust_tenancy_lab::database::PostgresProvisioner> {
+    use laravel::str::Uuid;
+    use rust_tenancy_lab::database::{PostgresProvisioner, ServerAllocation};
+
+    let allocations = [("a", 551), ("b", 552)].map(|(id, token)| ServerAllocation {
+        tenant: id.parse().unwrap(),
+        database_component: id.into(),
+        runtime_role: format!("fleet55_{id}"),
+        allocation_id: Uuid::from_u128(token),
+    });
+    PostgresProvisioner::new(registry, options, "fleet55_", "_db", allocations)
+}
+
 pub struct Admin;
 
 impl Operator for Admin {
@@ -24,9 +39,7 @@ impl Operator for Admin {
             ("migrate", Some("a" | "b")) | ("seed", Some("a")) => {
                 args.is_empty() || args == ["--preview"]
             }
-            ("rollback" | "fresh", Some("a")) => {
-                args == ["--preview"] || args == ["--confirm"]
-            }
+            ("rollback" | "fresh", Some("a")) => args == ["--preview"] || args == ["--confirm"],
             _ => false,
         }
     }
@@ -264,5 +277,72 @@ pub async fn exercise(
     assert_eq!(inspect(connect("fleet55_b_db")?).await?, before_b);
     assert_eq!(inspect(connect("fleet55_central")?).await?, central_before);
     assert_eq!(receipts(&b).await?, b_receipts);
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn exercise_postgres_cli(
+    executable: &std::ffi::OsStr,
+    directory: &std::path::Path,
+    connect: impl Fn(&str) -> Result<Connection>,
+) -> Result<()> {
+    let run = |command: &str, expected: Option<&str>| -> Result<()> {
+        let output = std::process::Command::new(executable)
+            .args(command.split_whitespace())
+            .env(
+                "TENANCY_FLEET_FIXTURE_REGISTRY",
+                directory.join("registry.db"),
+            )
+            .current_dir(directory)
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.success(),
+            expected.is_some(),
+            "{command}: {stdout}{stderr}"
+        );
+        if let Some(expected) = expected {
+            assert!(stdout.contains(expected), "{command}: {stdout}{stderr}");
+        }
+        Ok(())
+    };
+    let a = || connect("fleet55_a_db");
+    let before_a = inspect(a()?).await?;
+    let before_b = inspect(connect("fleet55_b_db")?).await?;
+    let before_central = inspect(connect("fleet55_central")?).await?;
+    run(
+        "tenancy:fleet fresh --tenant a -- --confirm",
+        Some("a fresh applied"),
+    )?;
+    let fresh_a = inspect(a()?).await?;
+    run("tenancy:fleet rollback --tenant a", None)?;
+    run("tenancy:fleet fresh --tenant b -- --confirm", None)?;
+    run(
+        "tenancy:fleet fresh --tenant a -- --preview",
+        Some("a fresh preview"),
+    )?;
+    assert_eq!(inspect(a()?).await?, fresh_a);
+    run(
+        "tenancy:fleet rollback --tenant a -- --confirm",
+        Some("a rollback applied"),
+    )?;
+    assert_eq!(inspect(a()?).await?.records, None);
+    run(
+        "tenancy:fleet fresh --tenant a -- --confirm",
+        Some("a fresh applied"),
+    )?;
+    assert_eq!(inspect(a()?).await?.records, Some(1));
+    run(
+        "tenancy:fleet seed --tenant a",
+        Some("a seed applied 1 changes"),
+    )?;
+    run(
+        "tenancy:fleet seed --tenant a",
+        Some("a seed applied 0 changes"),
+    )?;
+    assert_eq!(inspect(a()?).await?, before_a);
+    assert_eq!(inspect(connect("fleet55_b_db")?).await?, before_b);
+    assert_eq!(inspect(connect("fleet55_central")?).await?, before_central);
     Ok(())
 }

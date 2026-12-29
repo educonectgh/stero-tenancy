@@ -14,6 +14,10 @@ use rust_tenancy_lab::{
 use tokio::sync::oneshot;
 
 #[path = "support/fleet_lifecycle.rs"]
+#[cfg_attr(
+    feature = "postgres",
+    allow(dead_code, reason = "shared PostgreSQL CLI fixture")
+)]
 mod fleet_lifecycle;
 
 #[tokio::test]
