@@ -1,5 +1,19 @@
 # Package source
 
+## Console-only hosts
+
+Register `provider::TenancyConsoleProvider::default()` once in `with_providers`.
+The [example host](../examples/console_host.rs) lists commands without adding
+HTTP ingress or connecting to storage. Run `cargo run --locked --example console_host --no-default-features -- list`
+for `tenancy:install`. With `--features postgres` the list also includes
+`tenancy:fleet` because PostgreSQL enables the SQLite registry feature.
+
+For installation, call `.with_schema(issuer.verifier(), central_store)` on the
+provider. For fleet operations, bind a `durable::console::FleetConsole` with
+the host's registry authority and operator in `with_services`. Commands fail
+without their services. Keep new package commands in this provider under
+their existing feature gates and update the expected list in `tests/provider.rs`.
+
 ## Phase 5B review boundaries
 
 Use `dispatch_batch` for authorized exact groups and `unique_until_expiry` for bounded duplicate suppression at reservation. Server `dump_schema`, `load_schema` and `compact_schema` require offline operation, compatible versions and the trusted original migration manifest. See the maintenance guide for interrupted commits and limits.

@@ -85,6 +85,45 @@ type InstallFuture = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>>;
 #[derive(Clone)]
 struct Installer(Arc<dyn Fn() -> InstallFuture + Send + Sync>);
 
+impl Installer {
+    fn new(verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
+        let store = Arc::new(schema);
+        Self(Arc::new(move || {
+            let store = store.clone();
+            let verifier = verifier.clone();
+            Box::pin(async move { migrate(store.as_ref(), &verifier).await })
+        }))
+    }
+}
+
+/// Registers the package CLI without HTTP ingress. Supply a central schema
+/// to enable installation and bind an authorized FleetConsole separately
+/// for fleet operations on builds with SQLite support.
+#[derive(Default)]
+pub struct TenancyConsoleProvider {
+    installer: Option<Installer>,
+}
+
+impl TenancyConsoleProvider {
+    #[must_use]
+    pub fn with_schema(mut self, verifier: AuthorityVerifier, schema: impl CentralSchema) -> Self {
+        self.installer = Some(Installer::new(verifier, schema));
+        self
+    }
+}
+
+impl ServiceProvider for TenancyConsoleProvider {
+    fn register(&self, app: &mut Registrar) {
+        if let Some(installer) = &self.installer {
+            app.instance(installer.clone());
+        }
+        app.commands().add::<Install>();
+        #[cfg(feature = "sqlite")]
+        app.commands()
+            .add::<crate::durable::console::FleetCommand>();
+    }
+}
+
 /// Create or upgrade the package's protected fields in central storage.
 #[derive(clap::Parser)]
 #[command(name = "tenancy:install")]
@@ -114,16 +153,10 @@ pub struct TenancyProvider<D, P> {
 }
 impl<D: Directory, P: Policy> TenancyProvider<D, P> {
     pub fn new(gateway: Gateway<D, P>, schema: impl CentralSchema) -> Self {
-        let store = Arc::new(schema);
-        let verifier = gateway.verifier();
         Self {
+            installer: Installer::new(gateway.verifier(), schema),
             gateway: Arc::new(gateway),
             features: vec![],
-            installer: Installer(Arc::new(move || {
-                let store = store.clone();
-                let verifier = verifier.clone();
-                Box::pin(async move { migrate(store.as_ref(), &verifier).await })
-            })),
         }
     }
     #[must_use]
