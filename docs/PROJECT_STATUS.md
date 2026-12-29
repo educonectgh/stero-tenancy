@@ -1,13 +1,16 @@
 # Project status
 
-Durable roadmap step 6 (partial stacked proposal) adds explicit
+Durable roadmap step 6 (#66, based on merged #65) adds explicit
 host-owned/native-staging configuration selection, fail-closed rejection of
 native durable authority, and config-driven explicit staged registry
 opening across independent central/tenant adapters. The installer publishes
 the three additional staged migrations without overwriting existing files;
 configured ID generation delegates to either central registry contract.
 Native physical resource/provider admission wiring remains disabled
-pending earlier gates. Configuration and installer tests are pending.
+pending earlier gates. Local review verified configured staging on all
+four drivers, fresh installer publication and preservation of host edits.
+Console boot checks all registered schema adapters, including adapters
+supplied separately from the configured provider.
 
 Durable roadmap step 5 (#65, based on merged #64) adds native V4 receipt
 reservation and exact replay, atomic exclusion of admission and lifecycle

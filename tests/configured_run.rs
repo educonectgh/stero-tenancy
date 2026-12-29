@@ -15,9 +15,9 @@ use rust_tenancy_lab::{
     Authority, ScopeError, TenantDomain, TenantKeyKind, TenantModel, current_tenant,
     database::TenantConnection,
     provider::{
-        CentralRegistryMode, CentralTenancy, ConfiguredTenancyProvider, ConfiguredTenantConnection, DatabaseAdapter,
-        Facility, IdGeneration, RunPermission, Selection, ServerTenancy, Tenancy, TenancyConfig,
-        TenancyConsoleProvider, TenancyProfile,
+        CentralRegistryMode, CentralTenancy, ConfiguredTenancyProvider, ConfiguredTenantConnection,
+        DatabaseAdapter, Facility, IdGeneration, RunPermission, Selection, ServerTenancy, Tenancy,
+        TenancyConfig, TenancyConsoleProvider, TenancyProfile,
     },
     run_central,
 };
@@ -263,7 +263,9 @@ fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel:
             staging.database.central_registry = CentralRegistryMode::NativeDurable;
             assert!(staging.validate_database_connections(&native).is_err());
             staging.database.central_registry = CentralRegistryMode::NativeStaging;
-            staging.extensions.push(Selection::new(Facility::Database, "test"));
+            staging
+                .extensions
+                .push(Selection::new(Facility::Database, "test"));
             assert!(staging.validate_database_connections(&native).is_err());
             settings.database.central_adapter = None;
             assert!(settings.validate_database_connections(&native).is_err());
@@ -285,23 +287,79 @@ fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel:
 }
 
 #[tokio::test]
+async fn staging_rejects_a_separately_registered_console_installer() {
+    use rust_tenancy_lab::provider::{CentralSchema, Layout, Migration};
+    struct Unexpected;
+    impl CentralSchema for Unexpected {
+        async fn authorize(&self) -> laravel::Result<rust_tenancy_lab::CentralGrant> {
+            unreachable!()
+        }
+        async fn inspect(&self) -> laravel::Result<Layout> {
+            unreachable!()
+        }
+        async fn apply(&self, _: Migration) -> laravel::Result<()> {
+            unreachable!()
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    for installer in [false, true] {
+        let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+        settings.database.central_registry = CentralRegistryMode::NativeStaging;
+        settings.database.central_connection = Some("central".into());
+        settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+        let mut db = Database::default();
+        db.connections.insert(
+            "central".into(),
+            ConnectionConfig::sqlite(
+                SqliteOptions::new().filename(root.path().join("central.sqlite")),
+            ),
+        );
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_providers(move |providers| {
+                if installer {
+                    providers.add(
+                        TenancyConsoleProvider::default()
+                            .with_schema(Authority::new().verifier(), Unexpected),
+                    );
+                }
+                providers.add(ConfiguredTenancyProvider::default());
+            })
+            .with_config(move |config, _| {
+                config.set(settings);
+                config.set(db);
+            })
+            .create();
+        assert_eq!(app.boot().await.is_err(), installer);
+    }
+}
+
+#[tokio::test]
 async fn native_durable_selection_refuses_boot_before_factory_registration() {
     use std::sync::Arc;
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
     settings.database.central_registry = CentralRegistryMode::NativeDurable;
-    settings.extensions.push(Selection::new(Facility::CentralRegistry, "native"));
+    settings
+        .extensions
+        .push(Selection::new(Facility::CentralRegistry, "native"));
     let provider = ConfiguredTenancyProvider::default().extension(
-        Facility::CentralRegistry, "native", move |_, _| {
+        Facility::CentralRegistry,
+        "native",
+        move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
     );
     let app = Application::configure()
         .replace_env(Env::default())
-        .with_providers(move |providers| { providers.add(provider); })
-        .with_config(move |config, _| { config.set(settings); })
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_config(move |config, _| {
+            config.set(settings);
+        })
         .create();
     assert!(app.boot().await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 0);

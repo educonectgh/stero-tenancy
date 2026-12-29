@@ -155,7 +155,9 @@ impl TenancyConfig {
         match self.database.central_registry {
             CentralRegistryMode::HostOwned => {}
             CentralRegistryMode::NativeDurable => {
-                return Err(invalid("native durable tenancy authority is not available; complete the resource and recovery verification gates before activation"));
+                return Err(invalid(
+                    "native durable tenancy authority is not available; complete the resource and recovery verification gates before activation",
+                ));
             }
             CentralRegistryMode::NativeStaging => {
                 if self.database.central_adapter.is_none()
@@ -167,7 +169,9 @@ impl TenancyConfig {
                     || !self.reports.permissions.is_empty()
                     || !self.servers.tenants.is_empty()
                 {
-                    return Err(invalid("native staging requires an isolated dedicated central connection and no tenancy runtime selections"));
+                    return Err(invalid(
+                        "native staging requires an isolated dedicated central connection and no tenancy runtime selections",
+                    ));
                 }
             }
         }
@@ -328,13 +332,28 @@ impl TenancyConfig {
         authority.require_central()?;
         self.validate_database_connections(database)?;
         if self.database.central_registry != CentralRegistryMode::NativeStaging {
-            return Err(invalid("select native staging explicitly; no central registry fallback"));
+            return Err(invalid(
+                "select native staging explicitly; no central registry fallback",
+            ));
         }
-        let name = self.database.central_connection.as_ref().ok_or_else(|| invalid("missing central connection"))?;
-        let central = database.connections.get(name).ok_or_else(|| invalid("missing central connection"))?;
+        let name = self
+            .database
+            .central_connection
+            .as_ref()
+            .ok_or_else(|| invalid("missing central connection"))?;
+        let central = database
+            .connections
+            .get(name)
+            .ok_or_else(|| invalid("missing central connection"))?;
         let mut targets = tenant_inventory.to_vec();
         if let Some(name) = &self.database.tenant_template {
-            targets.push(database.connections.get(name).ok_or_else(|| invalid("missing tenant template"))?.clone());
+            targets.push(
+                database
+                    .connections
+                    .get(name)
+                    .ok_or_else(|| invalid("missing tenant template"))?
+                    .clone(),
+            );
         }
         let tenant_adapter = self.identity.database_adapter()?;
         for target in &targets {
@@ -548,12 +567,6 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     Err(invalid(
                         "remove legacy report/profile sections when using TenancyConfig",
                     ))
-                } else if config.database.central_registry == CentralRegistryMode::NativeStaging
-                    && (self.installer.is_some()
-                        || app.config().get::<super::CentralTenancy>().is_some_and(|central|
-                            central.connection.is_some() || !central.install_uids.is_empty()))
-                {
-                    Err(invalid("native staging cannot coexist with an active central schema installer binding"))
                 } else {
                     self.selected(&config).and_then(|selected| {
                         config.validate_host_database(app.config().get::<Database>())?;

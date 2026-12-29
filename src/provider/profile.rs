@@ -226,7 +226,8 @@ impl TenancyProfile {
         metadata: &TenantMetadata,
         max_attempts: u8,
     ) -> laravel::Result<RegistryRecord> {
-        self.create_generated_in(registry, metadata, max_attempts).await
+        self.create_generated_in(registry, metadata, max_attempts)
+            .await
     }
 
     /// Apply the configured model key policy to either package-managed
