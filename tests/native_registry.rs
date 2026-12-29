@@ -14,10 +14,10 @@ use rust_tenancy_lab::{
 
 #[path = "../installer/templates/create_domains.rs"]
 mod domains;
-#[path = "../installer/templates/create_tenants.rs"]
-mod tenants;
 #[path = "support/registry_contract.rs"]
 mod registry_contract;
+#[path = "../installer/templates/create_tenants.rs"]
+mod tenants;
 
 fn private_sqlite(path: std::path::PathBuf) -> laravel::Result<ConnectionConfig> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

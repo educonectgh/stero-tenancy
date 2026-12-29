@@ -41,7 +41,12 @@ pub async fn exercise<R: CentralRegistry>(
         async {
             assert!(registry.get(&a).await.is_err());
             assert!(registry.create(&a, &metadata).await.is_err());
-            assert!(registry.resolve_domain("contract.example.test").await.is_err());
+            assert!(
+                registry
+                    .resolve_domain("contract.example.test")
+                    .await
+                    .is_err()
+            );
         },
     )
     .await?;
@@ -133,13 +138,20 @@ pub async fn exercise<R: CentralRegistry>(
 
         // Two independent handles compare the same prior revision. A busy
         // loser may return a storage error; it must not commit another bump.
-        let (left, right) = tokio::join!(
-            registry.rotate(a3.revision()),
-            second.rotate(a3.revision()),
-        );
+        let (left, right) =
+            tokio::join!(registry.rotate(a3.revision()), second.rotate(a3.revision()),);
         assert_ne!(left.is_ok(), right.is_ok());
         let current = registry.get(&a).await?.unwrap();
         assert_eq!(current.revision().number(), a3.revision().number() + 1);
+        // Once contention clears, a retry with the old token must fail CAS.
+        assert_eq!(
+            second
+                .rotate(a3.revision())
+                .await
+                .unwrap_err()
+                .downcast_ref::<RegistryError>(),
+            Some(&RegistryError::StaleRevision),
+        );
         registry.verify_current(current.revision()).await?;
         let removed = registry.retire(current.revision()).await?;
         assert!(!removed.is_active());

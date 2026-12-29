@@ -233,8 +233,8 @@ where
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
-        let lease = AdmissionStore::acquire_execution(registry.as_ref(), &owner, &revision, bypass)
-            .await?;
+        let lease =
+            AdmissionStore::acquire_execution(registry.as_ref(), &owner, &revision, bypass).await?;
         let context = Arc::new(DurableExecution {
             registry: registry.clone(),
             lease,
