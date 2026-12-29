@@ -12,6 +12,16 @@ passed locally on Rust 1.100.1, including real Laravel Rust 0.7.0 fixture
 command listings, a health route, reinstall and edited-provider preservation.
 Installer formatting and strict Clippy passed; no hosted CI was used.
 
+Issue #56 proposes an opt-in package-owned central schema installer on
+the generated console provider, using `CentralTenancy` connection and UID
+configuration. SQLite, PostgreSQL, MySQL and MariaDB use the native Laravel
+schema builder and driver-specific installation locks. The configured
+provider and real scaffolded PostgreSQL CLI fixtures cover explicit
+authorization, fresh and repeat installs, V1 data preservation and
+central/tenant isolation. Cargo and disposable database services were
+unavailable for this review branch, so the tests and build remain
+unverified. No new phase or production approval is claimed.
+
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,
 catalog and guarded connection. This path uses static configuration and has

@@ -8,11 +8,16 @@ HTTP ingress or connecting to storage. Run `cargo run --locked --example console
 for `tenancy:install`. With `--features postgres` the list also includes
 `tenancy:fleet` and `tenancy:run` because PostgreSQL enables the SQLite feature.
 
-For installation in a console-only host, call
-`.with_schema(issuer.verifier(), central_store)` on the provider. If the host
+For installation in a console-only host with a package database driver,
+configure [CentralTenancy](../installer/README.md#enable-central-schema-installation)
+with the explicit central connection and authorized operator UIDs. The
+package delegates the two protected-field changes to Laravel's native
+schema builder, without running unrelated application migrations. For a
+custom schema adapter, call
+`.with_schema(issuer.verifier(), central_store)` instead. If the host
 already uses `TenancyProvider`, register the default console provider and let
 the HTTP provider supply the schema. `tenancy:install` rejects configurations
-where both providers supply a schema. For fleet operations, bind a
+where multiple schema adapters are enabled. For fleet operations, bind a
 `durable::console::FleetConsole` with the host's registry authority and
 operator in `with_services`. Commands fail
 without their services. Keep new package commands in this provider under

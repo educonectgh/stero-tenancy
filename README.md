@@ -22,6 +22,10 @@ from the package checkout. It registers the console provider and creates
 cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install /path/to/host
 ```
 
+The standalone command only scaffolds source. To install the protected
+central tables, configure the [explicit central connection and operator](installer/README.md#enable-central-schema-installation)
+in the host and run its own `cargo run --locked -- tenancy:install`.
+
 ## Goals
 
 - Make tenant-aware applications natural to build with Laravel Rust.
