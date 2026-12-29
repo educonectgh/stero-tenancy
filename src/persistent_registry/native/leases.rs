@@ -2,7 +2,7 @@
 //! They are not wired into the public durable runtime yet. No expiry or
 //! automatic cleanup: an uncertain native effect may outlive its caller.
 
-use super::{LEASE_VERSION, NativeRegistry, key};
+use super::{FLEET_VERSION, LEASE_VERSION, NativeRegistry, key};
 use crate::{
     ScopeError, TenantId, TenantSnapshot,
     persistent_registry::{
@@ -98,7 +98,7 @@ impl LeaseRow {
 
 impl NativeRegistry {
     fn require_lease_schema(&self) -> laravel::Result<()> {
-        if self.version != LEASE_VERSION {
+        if self.version < LEASE_VERSION {
             return Err(RegistryError::InvalidStore.into());
         }
         Ok(())
@@ -205,6 +205,9 @@ impl NativeRegistry {
         }
         self.lease_transaction(owner, expected, async |tx| {
             self.active_for_lease(tx, expected).await?;
+            if self.version >= FLEET_VERSION && self.maintenance_enabled(tx, expected.tenant_id()).await? {
+                return Err(RegistryError::Maintenance.into());
+            }
             let rows = self.lease_rows(tx, expected).await?;
             if let Some(parent) = parent {
                 if parent.kind() != 0 || !rows.iter().any(|row| row.matches(parent)) {

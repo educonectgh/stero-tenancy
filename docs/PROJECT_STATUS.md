@@ -1,5 +1,14 @@
 # Project status
 
+Durable roadmap step 4 (partial stacked proposal) adds native V3 central
+pending identity reservation, exact-request replay, cancellation tombstones,
+and revision-fenced maintenance state. Pending IDs cannot be created via
+the active registry, even after cancellation. Physical provisioning,
+activation from a verified placement, pool replenishment, cleanup and
+one-use maintenance exceptions still need the existing resource safety
+contracts adapted to native receipts and worker recovery. Native execution
+remains disabled. The four engine fixtures are proposed, not executed.
+
 Durable roadmap step 3 (#63, based on merged #62) adds an explicitly initialized
 native V2 lease schema and private transactional admission/settlement
 primitives for all native drivers. V1 does not upgrade automatically.
