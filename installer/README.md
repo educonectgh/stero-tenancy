@@ -1,0 +1,62 @@
+# Install the tenancy console provider
+
+Run the standalone command from this checkout. The installer builds independently
+of the host, so it works before the host has any tenancy commands or config.
+
+Use a Laravel for Rust 0.7.0 application with a direct `rust-tenancy-lab`
+dependency that provides `provider::Tenancy`. Keep the default features or
+enable `sqlite` (also enabled by `postgres`). For a new host, add the dependency
+once and let Cargo update the host lockfile.
+
+```sh
+host=/absolute/path/to/host
+cargo add --manifest-path "$host/Cargo.toml" --path "$PWD"
+cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install "$host"
+(cd "$host" && cargo run --locked -- list)
+```
+
+If the host already has the dependency, skip `cargo add`. Alternatively,
+`cargo install --locked --path installer` provides the `rust-tenancy` binary.
+From the host directory, run `rust-tenancy tenancy:install`.
+
+## What changes
+
+The installer reads Cargo metadata and edits the returned
+`Application::configure()` chain in the [Laravel skeleton's src/app.rs](https://github.com/laravel/rust/blob/0.x/src/app.rs).
+For a single-file host without `src/app.rs`, it looks in `src/main.rs`.
+It adds `TenancyConsoleProvider::default()` through `with_providers`,
+declares a module pointing to `src/config/tenancy.rs`, and loads its
+`configure` function through `with_config`. Other builder calls stay in place.
+
+Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
+list. The [generated config](templates/tenancy.rs) starts with empty tenant
+and permission lists. Follow the [report guide](../src/README.md#running-a-tenant-report)
+to authorize specific commands. The standalone installer never boots the
+application or performs database operations. The host's own
+`cargo run --locked -- tenancy:install` remains the central schema command,
+which requires an authorized schema adapter.
+
+## Retries and limitations
+
+Run against a trusted checkout with no concurrent edits. The installer recognizes
+its own registration after formatting. It keeps existing config files and
+expects a visible `pub fn configure(config: &mut Config, env: &Env)` entry point.
+Use Laravel's `Config` and `Env` types directly or import them by name from
+`laravel::config` so the installer can check the signature before editing.
+It stages each update in the destination directory. If writing the builder
+fails after the config was created, fix the reported path and retry.
+The installer leaves the host manifest and lockfile alone.
+
+Source layouts that construct the builder in a variable, a macro or a custom
+factory are unsupported. Use direct provider and config registrations in the
+returned chain. The installer cannot resolve arbitrary aliases or registrations
+hidden in other functions. It recognizes a direct tenancy config callback
+when its module points to `config/tenancy.rs` with `#[path]`. If it cannot
+identify the file for an existing tenancy callback, it reports the ambiguity.
+It rejects duplicate recognized registrations,
+unparseable source and symlinks at managed paths.
+
+Run `cargo test --locked --manifest-path installer/Cargo.toml` from the
+package root. The tests create a disposable Laravel 0.7.0 application, build
+it with a locked dependency graph, and run the real CLI before and after a
+config edit and reinstall.

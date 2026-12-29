@@ -12,6 +12,16 @@ An independently designed, Rust-native multi-tenancy package for Laravel Rust. T
 
 **Phase 1 is signed off for the single-host Linux/SQLite lab.** The foundation covers typed identity, explicit execution, domain ownership, lifecycle notifications, revision checks, guarded SQLite operations and offline reconciliation. This remains a private, experimental package. See the [owner decision and test evidence](docs/PHASE_1.md#owner-sign-off) and [operational limits](docs/adr/0005-offline-reconciliation.md).
 
+## Install in a Laravel for Rust application
+
+Once the host depends on this package, run the [standalone installer](installer/README.md)
+from the package checkout. It registers the console provider and creates
+`src/config/tenancy.rs` with no tenants or permissions enabled.
+
+```sh
+cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install /path/to/host
+```
+
 ## Goals
 
 - Make tenant-aware applications natural to build with Laravel Rust.
