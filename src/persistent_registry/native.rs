@@ -132,6 +132,19 @@ async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
     Ok(row.store_id)
 }
 
+// Check the shape before writing the initialization marker. An older
+// published 0002 template lacks domain_order; never partially initialize
+// that layout or silently overwrite the application's migration files.
+async fn verify_columns(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.query("SELECT singleton, store_id, schema_version, serial FROM tenancy_native_meta WHERE 1 = 0")
+        .select_as::<Marker>().await.map_err(|_| RegistryError::InvalidStore)?;
+    tx.query("SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE 1 = 0")
+        .select_as::<Row>().await.map_err(|_| RegistryError::InvalidStore)?;
+    tx.query("SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE 1 = 0")
+        .select_as::<DomainRow>().await.map_err(|_| RegistryError::InvalidStore)?;
+    Ok(())
+}
+
 impl NativeRegistry {
     /// Initialize only an empty, already migrated central schema. Native DDL
     /// remains an explicit Laravel migration operation and is never run here.
@@ -141,6 +154,7 @@ impl NativeRegistry {
         within_central(authority, async {
             check_dialect(&connection).await?;
             Box::pin(connection.transaction(async |tx| {
+                verify_columns(tx).await?;
                 for sql in [
                     "SELECT COUNT(*) FROM tenancy_native_meta",
                     "SELECT COUNT(*) FROM tenancy_native_tenants",
@@ -167,12 +181,8 @@ impl NativeRegistry {
         let store = within_central(authority, async {
             check_dialect(&connection).await?;
             Box::pin(connection.transaction(async |tx| {
+                verify_columns(tx).await?;
                 let store = marker(tx).await?;
-                // Verify expected tables/columns are queryable even if empty.
-                tx.query("SELECT identity_hash, identity_hex, revision, active, metadata FROM tenancy_native_tenants WHERE 1 = 0")
-                    .select_as::<Row>().await?;
-                tx.query("SELECT domain, identity_hash, domain_order FROM tenancy_native_domains WHERE 1 = 0")
-                    .select_as::<DomainRow>().await?;
                 authority.require_central()?;
                 Ok(store)
             })).await

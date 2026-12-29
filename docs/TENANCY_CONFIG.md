@@ -12,9 +12,18 @@ and validates the entire named extension selection before invoking factories.
 
 Use `TenancyConfig::new(profile)` and edit `database`, `identification`,
 `reports`, `servers` and `extensions`. The `database` section selects named
-central/template connections, dedicated/PG-schema/shared-row strategy and
+central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
 name prefix/suffix. Only the existing dedicated reports are automatically
 wired. A shared strategy requires an explicit PostgreSQL implementation.
+
+Specify `database.central_connection` and `database.central_adapter` together
+(or leave both unset for the existing host-owned authority). The tenant adapter
+remains the one selected in `TenancyProfile`. The provider checks named typed
+Laravel database definitions against each engine independently before invoking
+any factory. Mixed central/tenant driver pairs are permitted. Missing features,
+missing names, ambiguous URL-only definitions and engine mismatches fail boot.
+Distinct connection names are not proof of physical isolation: authorized
+integration factories must reject aliases to the same physical database.
 Use `identification::Config` for exact central/entry hosts, suffixes, origins,
 headers, query inputs, allowed columns, relations, timeout and route modes.
 `ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
@@ -45,6 +54,30 @@ pending count, migrations/seeders, and lifecycle choices in the same file.
 This is an extension-selection and validation boundary, not a claim that every
 listed facility has an automatic package factory or production-ready backend.
 No new resource backend or unguarded native global helper is implied.
+
+### Independent review acceptance criteria
+
+- Exercise default, SQLite-only, PostgreSQL, MySQL/MariaDB and all-feature
+  configurations. Verify all sixteen central/tenant engine pairs under all
+  features, disabled/mismatched drivers, invalid names and zero factory calls
+  on rejected configuration. SQL Server is not a driver in pinned Laravel Rust 0.7.0.
+- Prove a configured central connection cannot be used as a tenant connection,
+  including aliases/endpoints, and ensure scope and permissions are unchanged.
+  Runtime mixed-engine persistence is a distinct gate from typed validation.
+- Check config-driven behavior against real service bindings: named extensions
+  are not automatic implementations. Report unsupported behavior explicitly.
+- Fresh install and repeated install preserve customized config, provider,
+  route, models and migration files byte-for-byte. Confirm generated source
+  compiles and commands register once; never execute DDL on provider boot.
+- Check the missing/conflicting schema-adapter diagnostic, denial and failed
+  migration paths without disclosing credentials or permitting retries that
+  overwrite existing data. The independent native schema command in #58 must
+  preserve these diagnostic and authorization properties when integrated.
+- Local gates: `cargo test --locked --test configured_run`, the same with
+  `--features postgres`, `--features mysql` and `--all-features`,
+  `cargo test --locked --no-default-features --test provider`,
+  `cargo test --locked --manifest-path installer/Cargo.toml`, and formatting.
+  Tests have not been executed in the Cargo-less review environment.
 
 ## Published schema/model boundary
 

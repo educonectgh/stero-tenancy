@@ -56,6 +56,16 @@ application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` remains the central schema command,
 which requires an authorized schema adapter.
 
+If the host command reports missing tenancy authority or a missing central
+schema adapter, publishing succeeded but **installation authority was not
+configured**. Register one authorized central schema implementation (the
+application provider's `ConfiguredTenancyProvider::with_schema` integration, or the separately
+reviewed configured central schema path). Verify operator authorization and
+central database privileges instead of granting blanket database access. If
+the operation failed or is unconfirmed, inspect the schema before retrying.
+The named central connection and its independent `central_adapter` are
+configuration policy only; neither grants permission to modify the database.
+
 ## Retries and limitations
 
 Run against a trusted checkout with no concurrent edits. The installer recognizes

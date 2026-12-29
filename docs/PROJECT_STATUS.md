@@ -8,6 +8,11 @@ trusted factories; the generated host does not automatically provision or
 authorize tenants. The native central schema templates are staged pending the
 separate central registry work. New regression tests are supplied but not
 executed in the Cargo-less review environment; no new parity gate is claimed.
+The independent review follow-up adds separate central/tenant engine policy,
+typed named-connection validation, explicit schema adapter delegation, safer
+install diagnostics and configuration intersection tests for all enabled
+drivers. Runtime mixed-engine integration and real engine tests still require
+the local review gates in the configuration guide.
 
 Issue #47 adds a [standalone installer](../installer/README.md) for Laravel
 for Rust 0.7.0. It wires the console provider and default configuration in

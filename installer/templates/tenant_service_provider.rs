@@ -12,6 +12,8 @@ impl ServiceProvider for TenantServiceProvider {
         // issuer, authoritative directory, membership policy and pipeline.
         // Configure .extension(facility, name, |app, tenancy| { ... }) for
         // database managers, resources, fleet and lifecycle registrations.
+        // Configure .with_schema(verifier, authorized_schema) for an explicit
+        // central schema adapter; do not register another console provider.
         providers.add(ConfiguredTenancyProvider::default());
     }
 

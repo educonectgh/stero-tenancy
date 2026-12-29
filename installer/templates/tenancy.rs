@@ -16,7 +16,9 @@ pub fn configure(config: &mut Config, _env: &Env) {
     ));
 
     // Existing database names/templates, strategy and generated name policy.
+    // The central engine is independent of the tenant engine chosen above.
     // tenancy.database.central_connection = Some("central".into());
+    // tenancy.database.central_adapter = Some(DatabaseAdapter::Postgres);
     // tenancy.database.tenant_template = Some("tenant_template".into());
     // Choose named implementations registered in TenantServiceProvider.
     // No HTTP ingress, provisioning, resource or operator authority by default.

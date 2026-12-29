@@ -155,6 +155,81 @@ async fn missing_extensions_fail_before_registration() {
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel::Result<()> {
+    let connections = vec![
+        (DatabaseAdapter::Sqlite, ConnectionConfig::sqlite(SqliteOptions::new().filename("disposable.sqlite"))),
+        #[cfg(feature = "postgres")]
+        (DatabaseAdapter::Postgres, ConnectionConfig::postgres(laravel::config::database::PostgresOptions::new())),
+        #[cfg(feature = "mysql")]
+        (DatabaseAdapter::MySql, ConnectionConfig::mysql(laravel::config::database::MySqlOptions::new())),
+        #[cfg(feature = "mysql")]
+        (DatabaseAdapter::MariaDb, ConnectionConfig::mariadb(laravel::config::database::MySqlOptions::new())),
+    ];
+    // No database is opened: this tests configuration intersections only.
+    for (central, central_connection) in &connections {
+        for (tenant, tenant_connection) in &connections {
+            let mut settings = TenancyConfig::new(text_profile(*tenant));
+            settings.database.central_connection = Some("central".into());
+            settings.database.central_adapter = Some(*central);
+            settings.database.tenant_template = Some("tenant-template".into());
+            settings.extensions.push(Selection::new(Facility::Database, "test"));
+            let mut native = Database::default();
+            native.connections.insert("central".into(), central_connection.clone());
+            native.connections.insert("tenant-template".into(), tenant_connection.clone());
+            settings.validate_database_connections(&native)?;
+            settings.database.central_adapter = None;
+            assert!(settings.validate_database_connections(&native).is_err());
+            settings.database.central_adapter = Some(*central);
+            if central != tenant {
+                settings.database.central_adapter = Some(*tenant);
+                assert!(settings.validate_database_connections(&native).is_err());
+                settings.database.central_adapter = Some(*central);
+                native.connections.insert("tenant-template".into(), central_connection.clone());
+                assert!(settings.validate_database_connections(&native).is_err());
+            }
+            native.connections.remove("central");
+            assert!(settings.validate_database_connections(&native).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatched_central_connection_fails_before_any_factory_runs() {
+    use std::sync::Arc;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+    settings.extensions.push(Selection::new(Facility::Feature, "selected"));
+    let mut native = Database::default();
+    native.connections.insert("central".into(), ConnectionConfig::new("sqlite://untrusted-url.sqlite"));
+    let count = Arc::new(AtomicUsize::new(0));
+    let captured = count.clone();
+    let provider = ConfiguredTenancyProvider::default().extension(Facility::Feature, "selected", move |_, _| {
+        captured.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    let app = Application::configure().replace_env(Env::default())
+        .with_providers(move |providers| { providers.add(provider); })
+        .with_config(move |config, _| { config.set(settings); config.set(native); })
+        .create();
+    assert!(app.boot().await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn configured_installer_without_authority_explains_missing_adapter() {
+    let app = Application::configure().replace_env(Env::default())
+        .with_providers(|providers| { providers.add(ConfiguredTenancyProvider::default()); })
+        .with_config(|config, _| { config.set(TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite))); })
+        .create();
+    let result = app.command("tenancy:install").await;
+    result.assert_failed();
+    // Review the actual command presentation, not a simulated diagnostic.
+    assert!(result.output().contains("no authorized central schema adapter"));
+}
+
 #[tokio::test]
 async fn selected_adapter_is_enforced_before_dispatch() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;

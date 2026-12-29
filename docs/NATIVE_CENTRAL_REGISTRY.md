@@ -9,6 +9,28 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
 - Restrict database credentials and writes to the registry owner. Do not directly mutate these tables. The marker is not a substitute for connection isolation or authorization.
 - This API is experimental and opt-in. It does **not** replace the existing SQLite durable authority, nor is it selected automatically by the provider. Durable leases, receipts, provisioning/fleet state, worker fencing, recovery and migration of existing authoritative data must be ported and verified before native central storage becomes a complete production backend. The installer and existing runtime continue to use their existing authority boundaries.
 
+## Compatibility with previously published migration files
+
+The PR #59 draft template for `0002_create_domains.rs` did not contain
+`domain_order`. The installer intentionally does not overwrite published
+files. Review the updated template against your application-owned copy before
+applying any native migrations. If it has not been applied, add the new
+column and unique `(identity_hash, domain_order)` index in the reviewed copy.
+
+If the old template was already applied, do **not** edit migration history or
+drop/rebuild the tables manually. `initialize` and `open` now refuse missing
+columns before writing a store marker. Only for an explicitly inspected,
+empty, exclusively owned, uninitialized three-table native staging schema,
+prepare a new authorized Laravel migration using
+`schema().alter("tenancy_native_domains", |table| { table.big_integer("domain_order").default(0i64); table.unique(["identity_hash", "domain_order"]); })`.
+Confirm all three tables are empty and the original PK/FK and expected column
+shape are intact; stop if not. Run under an exclusive maintenance window,
+inspect the resulting shape and verify initialization. Server DDL may be
+nontransactional; if a step fails, inspect before retrying. The helper in the
+legacy regression fixture demonstrates the additive change, not an automatic
+production migration. Existing populated or initialized stores need a separate
+reviewed data migration; no automatic adoption or destructive upgrade.
+
 ## Verification
 
 Run `cargo test --locked --all-features --test native_registry` for the local SQLite fixture. For each server driver, create a new empty disposable loopback database named `tenancy_native_registry`, with an isolated `tenancy_native` account. Set `TENANCY_NATIVE_TEST_PASSWORD` and the appropriate port (`TENANCY_NATIVE_POSTGRES_PORT` or `TENANCY_NATIVE_MYSQL_PORT`). Run these tests separately against the matching engine, never production:
@@ -18,3 +40,30 @@ Run `cargo test --locked --all-features --test native_registry` for the local SQ
 - `cargo test --locked --all-features --test native_registry native_mariadb_registry -- --ignored --exact`
 
 Fixtures exercise explicit initialization, reopen, authority denial, typed identity separation, collisions, domain conflicts and atomic transfer, stale revisions, concurrent updates and tombstone retention. The server fixtures are explicitly ignored by default to avoid touching external databases.
+
+The same fixtures now also check concurrent duplicate creation and domain
+ownership, and deny tenant-scoped or foreign-issuer access. The default tests
+include a fresh SQLite legacy upgrade. For each server, create a **second**
+new empty disposable loopback database named `tenancy_native_registry_legacy`
+with the same isolated test account, then run the matching legacy test:
+
+- `cargo test --locked --all-features --test native_registry native_postgres_legacy_upgrade -- --ignored --exact`
+- `cargo test --locked --all-features --test native_registry native_mysql_legacy_upgrade -- --ignored --exact`
+- `cargo test --locked --all-features --test native_registry native_mariadb_legacy_upgrade -- --ignored --exact`
+
+## Independent review gates
+
+- Verify fresh and legacy schema migrations, metadata/identity constraints,
+  canonical domain equality/collation and atomic ownership change on all
+  four actual engines. SQL Server is not available in pinned Laravel Rust 0.7.0.
+- Verify concurrent initialization and mutation across independent connection
+  pools/processes, stale revisions, cross-store replay and rollback following
+  contention, cancellation and failure. Confirm marker locking is effective
+  under each engine's real isolation and transactional storage settings.
+- Prove the central connection is physically isolated from tenant credentials
+  and tenant targets; test unauthorized database access, not merely scope.
+- Separately evaluate performance and availability of the serialized write
+  lock, schema/constraint validation, database privilege requirements,
+  and durable authority/fleet integration before production readiness.
+- Compilation, Rust formatting and all new runtime checks are pending; no
+  hosted CI is requested. Do not infer runtime support from source inspection.
