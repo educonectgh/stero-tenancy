@@ -67,6 +67,36 @@ and revision checks, rotation races, stale-operation drain, token replay,
 and retention after cancellation and reopening. They require compilation
 and actual driver execution; no test success is implied by adding them.
 
+## Native V3 fleet staging (partial roadmap step 4)
+
+Apply the additional `create_native_fleet.rs` migration only to a fresh,
+dedicated disposable native store, and explicitly use
+`initialize_with_fleet` / `open_with_fleet`. Older marker versions do
+not open as V3. A pending identity reservation binds the complete typed
+identity, exact request ID, profile and a nonsecret immutable placement
+digest. It is not an active tenant or a provisioned resource. Cancelled
+reservations retain the identity and request tombstone. Central maintenance
+changes rotate the active record, fencing earlier work. No bypass is
+accepted by this staging backend; no physical provisioning, activation
+or cleanup is performed by these methods. Do not use the staging schema
+as a production registry or mix it with the legacy authoritative store.
+
+For the actual driver fixtures, follow the same isolation requirements
+as above, with a fresh disposable server database named
+`tenancy_native_fleet` on each matching engine:
+
+```sh
+cargo test --locked --all-features --lib native_sqlite_fleet
+cargo test --locked --all-features --lib native_postgres_fleet -- --ignored
+cargo test --locked --all-features --lib native_mysql_fleet -- --ignored
+cargo test --locked --all-features --lib native_mariadb_fleet -- --ignored
+```
+
+These test exact replay, concurrent reservation, tombstone retention,
+wrong-version refusal, maintenance admission/rotation and reopening.
+External placement, pool/cleanup, receipts and operational recovery
+remain separate gates.
+
 ## Setup and boundaries
 
 - Publish the central migration templates from the configured installer and review them before applying them with Laravel on the dedicated central connection. Do not apply them to tenant databases or adopt existing tables.
