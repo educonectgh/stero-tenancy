@@ -9,8 +9,8 @@ use super::{
 };
 use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
 use laravel::{
-    config::database::Source,
-    db::{Connection, Driver, FromRow, Transaction},
+    config::database::{ConnectionConfig, Database},
+    db::{Connection, DatabaseManager, Driver, FromRow, Transaction},
     str::Uuid,
 };
 use sha2::{Digest, Sha256};
@@ -109,41 +109,19 @@ struct DomainMatch {
 pub struct NativeRegistry {
     authority: AuthorityVerifier,
     connection: Connection,
+    file: Option<std::fs::File>,
     store: String,
 }
 
-fn driver(connection: &Connection) -> laravel::Result<Driver> {
-    let selected = match &connection.configuration().source {
-        Source::Sqlite(_) => Driver::Sqlite,
-        #[cfg(feature = "postgres")]
-        Source::Postgres(_) => Driver::Postgres,
-        #[cfg(feature = "mysql")]
-        Source::MySql(_) => Driver::MySql,
-        #[cfg(feature = "mysql")]
-        Source::MariaDb(_) => Driver::MariaDb,
-        _ => return Err(RegistryError::InvalidStore.into()),
-    };
-    if connection.driver() != selected {
-        return Err(RegistryError::InvalidStore.into());
-    }
-    Ok(selected)
-}
-
-async fn check_dialect(connection: &Connection) -> laravel::Result<()> {
-    let selected = driver(connection)?;
-    #[cfg(feature = "mysql")]
-    if matches!(selected, Driver::MySql | Driver::MariaDb) {
-        let version = connection
-            .query("SELECT VERSION()")
-            .scalar::<String>()
-            .await?
-            .ok_or(RegistryError::InvalidStore)?;
-        if version.contains("MariaDB") != (selected == Driver::MariaDb) {
-            return Err(RegistryError::InvalidStore.into());
-        }
-    }
-    let _ = selected;
-    Ok(())
+fn connect(
+    central: &ConnectionConfig,
+    tenants: &[ConnectionConfig],
+) -> laravel::Result<(Connection, Option<std::fs::File>)> {
+    let (config, file) = crate::provider::central::registry_target(central, tenants)?;
+    Ok((
+        DatabaseManager::new(&Database::default(), ".").connect(config)?,
+        file,
+    ))
 }
 
 async fn marker(tx: &mut Transaction<'_>) -> laravel::Result<String> {
@@ -178,10 +156,52 @@ async fn verify_columns(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         ("tenancy_native_tenants", "identity_hash"),
         ("tenancy_native_domains", "domain"),
     ] {
+        let expected: &[(&str, usize)] = match primary {
+            "singleton" => &[
+                ("singleton", 0),
+                ("store_id", 36),
+                ("schema_version", 0),
+                ("serial", 0),
+            ],
+            "domain" => &[("domain", 253), ("identity_hash", 64), ("domain_order", 0)],
+            _ => &[
+                ("identity_hash", 64),
+                ("identity_hex", 1),
+                ("revision", 0),
+                ("active", 0),
+                ("metadata", 1),
+            ],
+        };
+        let columns = tx.schema().columns(table).await?;
+        if columns.len() != expected.len()
+            || columns.iter().zip(expected).any(|(col, &(name, size))| {
+                let kind = match (tx.driver(), size) {
+                    (Driver::Sqlite, 0) => "integer".to_owned(),
+                    (Driver::MariaDb, 0) => "bigint(20)".to_owned(),
+                    (_, 0) => "bigint".to_owned(),
+                    (Driver::MySql | Driver::MariaDb, 1) => "longtext".to_owned(),
+                    (_, 1) => "text".to_owned(),
+                    (Driver::Sqlite, _) => "varchar".to_owned(),
+                    (Driver::Postgres, n) => format!("character varying({n})"),
+                    (_, n) => format!("varchar({n})"),
+                };
+                col.name != name
+                    || col.nullable
+                    || col.auto_increment
+                    || !col.type_name.eq_ignore_ascii_case(&kind)
+                    || col.default.as_ref().is_some_and(|value| {
+                        name != "domain_order" || value.trim_matches('\'') != "0"
+                    })
+            })
+        {
+            return Err(RegistryError::InvalidStore.into());
+        }
         let indexes = tx.schema().indexes(table).await?;
-        if !indexes
-            .iter()
-            .any(|index| index.primary && index.unique && index.columns == [primary])
+        if indexes.iter().filter(|index| index.unique).count()
+            != if primary == "domain" { 2 } else { 1 }
+            || !indexes
+                .iter()
+                .any(|index| index.primary && index.unique && index.columns == [primary])
             || (table == "tenancy_native_domains"
                 && !indexes.iter().any(|index| {
                     index.unique && index.columns == ["identity_hash", "domain_order"]
@@ -191,16 +211,52 @@ async fn verify_columns(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         }
     }
     let keys = tx.schema().foreign_keys("tenancy_native_domains").await?;
+    use laravel::db::schema::ReferentialAction::{NoAction, Restrict};
     if keys.len() != 1
+        || !matches!(keys[0].on_delete, NoAction | Restrict)
+        || !matches!(keys[0].on_update, NoAction | Restrict)
+        || !tx
+            .schema()
+            .foreign_keys("tenancy_native_meta")
+            .await?
+            .is_empty()
+        || !tx
+            .schema()
+            .foreign_keys("tenancy_native_tenants")
+            .await?
+            .is_empty()
         || keys[0].columns != ["identity_hash"]
         || keys[0].foreign_table != "tenancy_native_tenants"
         || keys[0].foreign_columns != ["identity_hash"]
     {
         return Err(RegistryError::InvalidStore.into());
     }
-    if matches!(tx.driver(), Driver::MySql | Driver::MariaDb)
-        && tx.query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains') AND engine = 'InnoDB'").scalar::<i64>().await? != Some(3)
-    {
+    let valid = match tx.driver() {
+        Driver::Sqlite => {
+            tx.query("PRAGMA foreign_keys").scalar::<i64>().await? == Some(1)
+            && tx.query("SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains')").scalar::<i64>().await? == Some(0)
+            && tx.query("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains') AND lower(sql) NOT LIKE '%check%' AND lower(sql) NOT LIKE '%collate%' AND lower(sql) NOT LIKE '%generated%' AND lower(sql) NOT LIKE '%conflict%'").scalar::<i64>().await? == Some(3)
+        }
+        Driver::Postgres => tx.query("SELECT count(*) FROM pg_catalog.pg_class c
+            WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains')
+            AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity AND c.relowner=current_user::regrole
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid=c.oid AND (contype='c' OR NOT convalidated OR condeferrable))
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attgenerated<>'')
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite WHERE ev_class=c.oid)").scalar::<i64>().await? == Some(3),
+        Driver::MySql | Driver::MariaDb => {
+            crate::provider::central::require_trigger_visibility(tx).await?;
+            tx.query("SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = DATABASE()
+                AND t.table_name IN ('tenancy_native_meta','tenancy_native_tenants','tenancy_native_domains')
+                AND t.engine = 'InnoDB' AND t.table_type='BASE TABLE' AND @@foreign_key_checks=1
+                AND NOT EXISTS (SELECT 1 FROM information_schema.triggers WHERE event_object_schema=DATABASE() AND event_object_table=t.table_name)
+                AND NOT EXISTS (SELECT 1 FROM information_schema.table_constraints k WHERE k.table_schema=DATABASE() AND k.table_name=t.table_name AND k.constraint_type='CHECK')
+                AND NOT EXISTS (SELECT 1 FROM information_schema.statistics s WHERE s.table_schema=DATABASE() AND s.table_name=t.table_name AND s.sub_part IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM information_schema.columns a WHERE a.table_schema=DATABASE() AND a.table_name=t.table_name AND a.extra LIKE '%GENERATED%')").scalar::<i64>().await? == Some(3)
+        }
+    };
+    if !valid {
         return Err(RegistryError::InvalidStore.into());
     }
     tx.query(
@@ -223,13 +279,15 @@ impl NativeRegistry {
     /// remains an explicit Laravel migration operation and is never run here.
     pub async fn initialize(
         authority: &AuthorityVerifier,
-        connection: Connection,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
     ) -> laravel::Result<Self> {
         authority.require_central()?;
+        let (connection, file) = connect(central, tenants)?;
         let store = generation::new_registry_id()?;
         within_central(authority, async {
-            check_dialect(&connection).await?;
             Box::pin(connection.transaction(async |tx| {
+                crate::provider::central::verify_target(tx,connection.configuration(),file.as_ref()).await?;
                 verify_columns(tx).await?;
                 for sql in [
                     "SELECT COUNT(*) FROM tenancy_native_meta",
@@ -253,6 +311,7 @@ impl NativeRegistry {
         Ok(Self {
             authority: authority.clone(),
             connection,
+            file,
             store,
         })
     }
@@ -261,12 +320,19 @@ impl NativeRegistry {
     /// this experimental store automatically in the durable runtime.
     pub async fn open(
         authority: &AuthorityVerifier,
-        connection: Connection,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
     ) -> laravel::Result<Self> {
         authority.require_central()?;
+        let (connection, file) = connect(central, tenants)?;
         let store = within_central(authority, async {
-            check_dialect(&connection).await?;
             Box::pin(connection.transaction(async |tx| {
+                crate::provider::central::verify_target(
+                    tx,
+                    connection.configuration(),
+                    file.as_ref(),
+                )
+                .await?;
                 verify_columns(tx).await?;
                 let store = marker(tx).await?;
                 authority.require_central()?;
@@ -278,6 +344,7 @@ impl NativeRegistry {
         Ok(Self {
             authority: authority.clone(),
             connection,
+            file,
             store,
         })
     }
@@ -301,6 +368,7 @@ impl NativeRegistry {
     ) -> laravel::Result<T> {
         self.authority.require_central()?;
         within_central(&self.authority, Box::pin(self.connection.transaction(async |tx| {
+            crate::provider::central::verify_target(tx,self.connection.configuration(),self.file.as_ref()).await?;
             if write {
                 // Write the fixed marker *before* any read. PostgreSQL/MySQL/
                 // MariaDB row locks and SQLite writer serialization provide

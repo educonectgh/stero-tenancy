@@ -15,7 +15,7 @@ pub use configured::{
     TenancyConfig,
 };
 #[cfg(feature = "sqlite")]
-mod central;
+pub(crate) mod central;
 #[cfg(feature = "sqlite")]
 pub use central::CentralTenancy;
 

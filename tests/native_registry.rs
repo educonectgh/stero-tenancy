@@ -17,6 +17,22 @@ mod domains;
 #[path = "../installer/templates/create_tenants.rs"]
 mod tenants;
 
+fn private_sqlite(path: std::path::PathBuf) -> laravel::Result<ConnectionConfig> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::set_permissions(
+        path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    Ok(ConnectionConfig::sqlite(
+        SqliteOptions::new().filename(path),
+    ))
+}
+
 fn connect(config: ConnectionConfig) -> laravel::Result<Connection> {
     DatabaseManager::new(&Database::default(), ".").connect(config)
 }
@@ -37,9 +53,33 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     let (registry, second) = run_central(issuer.grant_central()?, async {
         tenants::migrate(&connection).await?;
         domains::migrate(&connection).await?;
+        if let laravel::config::database::Source::Sqlite(options) = &config.source {
+            use std::os::unix::fs::PermissionsExt;
+            let path = &options.filename;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+            assert!(
+                NativeRegistry::initialize(&verifier, &config, &[])
+                    .await
+                    .is_err()
+            );
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            let alias = path.with_extension("alias");
+            std::os::unix::fs::symlink(path, &alias)?;
+            let tenant = ConnectionConfig::sqlite(SqliteOptions::new().filename(alias));
+            assert!(
+                NativeRegistry::initialize(&verifier, &config, &[tenant])
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            NativeRegistry::initialize(&verifier, &config, std::slice::from_ref(&config))
+                .await
+                .is_err()
+        );
         let (first, other) = tokio::join!(
-            NativeRegistry::initialize(&verifier, connection.clone()),
-            NativeRegistry::initialize(&verifier, connect(config.clone())?),
+            NativeRegistry::initialize(&verifier, &config, &[]),
+            NativeRegistry::initialize(&verifier, &config, &[]),
         );
         assert_ne!(
             first.is_ok(),
@@ -51,11 +91,11 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         let registry = first.or(other)?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::initialize(&verifier, connection.clone())
+            NativeRegistry::initialize(&verifier, &config, &[])
                 .await
                 .is_err()
         );
-        let second = NativeRegistry::open(&verifier, connect(config)?).await?;
+        let second = NativeRegistry::open(&verifier, &config, &[]).await?;
         Ok::<_, laravel::Error>((registry, second))
     })
     .await??;
@@ -102,14 +142,11 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         assert_eq!(second.get(&a).await?.unwrap().metadata(), &metadata);
         // Same canonical ID and revision number, independently minted store.
         let root = tempfile::tempdir()?;
-        let other = connect(ConnectionConfig::sqlite(
-            SqliteOptions::new()
-                .filename(root.path().join("foreign.sqlite"))
-                .create_if_missing(true),
-        ))?;
+        let other_config = private_sqlite(root.path().join("foreign.sqlite"))?;
+        let other = connect(other_config.clone())?;
         tenants::migrate(&other).await?;
         domains::migrate(&other).await?;
-        let foreign = NativeRegistry::initialize(&verifier, other).await?;
+        let foreign = NativeRegistry::initialize(&verifier, &other_config, &[]).await?;
         let replay = foreign.create(&a, &metadata).await?;
         assert_eq!(
             registry
@@ -250,7 +287,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
 async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
     let issuer = Authority::new();
     let verifier = issuer.verifier();
-    let connection = connect(config)?;
+    let connection = connect(config.clone())?;
     run_central(issuer.grant_central()?, async {
         tenants::migrate(&connection).await?;
         connection
@@ -264,7 +301,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             })
             .await?;
         assert!(
-            NativeRegistry::initialize(&verifier, connection.clone())
+            NativeRegistry::initialize(&verifier, &config, &[])
                 .await
                 .is_err()
         );
@@ -285,7 +322,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             .await?;
         // Interrupted upgrade: columns exist but the unique index is absent.
         assert!(
-            NativeRegistry::initialize(&verifier, connection.clone())
+            NativeRegistry::initialize(&verifier, &config, &[])
                 .await
                 .is_err()
         );
@@ -302,7 +339,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
                 table.unique(["identity_hash", "domain_order"]);
             })
             .await?;
-        let registry = NativeRegistry::initialize(&verifier, connection.clone()).await?;
+        let registry = NativeRegistry::initialize(&verifier, &config, &[]).await?;
         let tenant: TenantId = "legacy-upgrade".parse()?;
         let item = registry.create(&tenant, &TenantMetadata::default()).await?;
         let updated = registry
@@ -319,21 +356,50 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = private_sqlite(root.path().join("central.sqlite"))?;
+    let db = connect(config.clone())?;
+    let issuer = Authority::new();
+    run_central(issuer.grant_central()?, async {
+        tenants::migrate(&db).await?;
+        domains::migrate(&db).await?;
+        db.query(
+            "CREATE TRIGGER unexpected AFTER INSERT ON tenancy_native_meta BEGIN SELECT 1; END",
+        )
+        .statement()
+        .await?;
+        assert!(
+            NativeRegistry::initialize(&issuer.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db.query("SELECT COUNT(*) FROM tenancy_native_meta")
+                .scalar::<i64>()
+                .await?,
+            Some(0)
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_sqlite_registry() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
-    let options = SqliteOptions::new()
-        .filename(root.path().join("native.sqlite"))
-        .create_if_missing(true);
-    exercise(ConnectionConfig::sqlite(options), Driver::Sqlite).await
+    exercise(
+        private_sqlite(root.path().join("native.sqlite"))?,
+        Driver::Sqlite,
+    )
+    .await
 }
 
 #[tokio::test]
 async fn native_sqlite_legacy_upgrade() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
-    let options = SqliteOptions::new()
-        .filename(root.path().join("legacy.sqlite"))
-        .create_if_missing(true);
-    exercise_legacy(ConnectionConfig::sqlite(options)).await
+    exercise_legacy(private_sqlite(root.path().join("legacy.sqlite"))?).await
 }
 
 #[cfg(feature = "postgres")]
