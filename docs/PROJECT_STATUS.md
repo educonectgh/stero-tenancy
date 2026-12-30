@@ -177,7 +177,10 @@ SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3 fixtures covered installatio
 and isolation. The MySQL partial-revoke test verified refusal before table
 creation. A PostgreSQL non-owner verified a current schema and was denied a
 pending upgrade. A fresh PostgreSQL application ran migrations and installation
-using the environment default. The authoritative registry backend is unchanged.
+using the environment default. Local tests and strict Clippy passed with
+default, SQLite-only, PostgreSQL-only, MySQL-only, all features and no default
+features. Hosted checks did not start. The authoritative registry backend is
+unchanged.
 
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,
