@@ -144,12 +144,11 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     .unwrap();
     let path = root.join("src/config/tenancy.rs");
     let source = fs::read_to_string(&path).unwrap();
-    assert!(source.contains("config.set(CentralTenancy::default());"));
     let configured = source
-        .replace("DatabaseAdapter::Sqlite,", "DatabaseAdapter::Postgres,")
-        .replace("config.set(tenancy);", "")
+        .replace("DatabaseAdapter::Sqlite", "DatabaseAdapter::Postgres")
+        .replace("let tenancy =", "let mut tenancy =")
         .replace(
-            "config.set(CentralTenancy::default());",
+            "config.set(tenancy);",
             &format!(
                 r#"
     use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
@@ -160,17 +159,15 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         .password("fixture-admin").ssl_mode(SslMode::Disable);
     let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant"));
     tenancy.reports.servers.push(("school".into(), tenant.clone()));
-    config.set(tenancy);
     let connection = match mode.as_str() {{
         "missing" => None,
         "collision" => Some(tenant),
         "invalid" => Some(ConnectionConfig::postgres(options.clone())),
         _ => None,
     }};
-    config.set(CentralTenancy {{
-        connection,
-        install_uids: if mode == "denied" {{ vec![{uid} ^ 1] }} else {{ vec![{uid}] }},
-    }});
+    tenancy.installation.connection = connection;
+    tenancy.installation.install_uids = if mode == "denied" {{ vec![{uid} ^ 1] }} else {{ vec![{uid}] }};
+    config.set(tenancy);
 "#
             ),
         );
@@ -204,7 +201,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     };
     assert!(success(run("valid", "list")).contains("tenancy:install"));
     for (mode, error) in [
-        ("missing", "explicit CentralTenancy connection"),
+        ("missing", "central connection"),
         ("denied", "install_uids"),
         ("collision", "invalid central connection"),
         ("invalid", "invalid central connection"),
@@ -404,16 +401,20 @@ pub fn configure() -> ApplicationBuilder {
     );
     assert!(!registered.contains("TenancyConsoleProvider"));
     assert!(registered.contains("routing.health"));
-    assert!(
-        fs::read_to_string(&config)
-            .unwrap()
-            .contains("tenancy.reports.permissions = vec![]")
-    );
-    assert!(
-        fs::read_to_string(&config)
-            .unwrap()
-            .contains("TenancyConfig::new(TenancyProfile::new::<Tenant, Domain>")
-    );
+    let generated = fs::read_to_string(&config).unwrap();
+    assert!(generated.contains("TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)"));
+    assert_eq!(generated.matches("config.set(").count(), 1);
+    for internal in [
+        "CentralTenancy",
+        "Authority",
+        "NativeDurable",
+        "NativeStaging",
+        "HostOwned",
+        "Registry",
+        "TenancyProfile",
+    ] {
+        assert!(!generated.contains(internal));
+    }
     let published = [
         "src/models/tenant.rs",
         "src/models/domain.rs",
@@ -516,6 +517,18 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
         1
     );
     assert_eq!(source.matches(".with_config(").count(), 1);
+    let output = Command::new(env!("CARGO"))
+        .args(["run", "--locked", "--", "list"])
+        .current_dir(root)
+        .env(
+            "CARGO_TARGET_DIR",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing TenancyConfig"));
+    fs::write(&config, include_str!("../templates/tenancy.rs")).unwrap();
     let list = cargo(root, &["run", "--", "list"]);
     assert_eq!(list, list_before);
     assert_eq!(

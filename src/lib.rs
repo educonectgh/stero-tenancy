@@ -33,6 +33,8 @@ pub mod identification;
 pub mod lifecycle;
 pub mod provider;
 #[cfg(feature = "sqlite")]
+pub use provider::{ConfiguredTenancyProvider, DatabaseAdapter, TenancyConfig};
+#[cfg(feature = "sqlite")]
 pub mod queue;
 #[cfg(feature = "sqlite")]
 pub mod resources;

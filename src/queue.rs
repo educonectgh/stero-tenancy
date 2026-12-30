@@ -272,6 +272,26 @@ impl IdQueue {
         Ok(self)
     }
 
+    /// Register the same operation on producer and worker before sharing
+    /// the queue. Supply only identifiers and reload data inside the job.
+    ///
+    /// ```
+    /// use rust_tenancy_lab::{TenantId, queue::{IdQueue, JobScope}};
+    /// use std::time::Duration;
+    ///
+    /// fn register(queue: &mut IdQueue) -> laravel::Result<()> {
+    ///     queue.register("orders.refresh", JobScope::Tenant, |input| async move {
+    ///         let tenant = rust_tenancy_lab::current_tenant()?;
+    ///         // Load input.ids through the authorized tenant repository here.
+    ///         Ok(())
+    ///     })
+    /// }
+    ///
+    /// async fn enqueue(queue: &IdQueue, orders: &[TenantId]) -> laravel::Result<()> {
+    ///     queue.dispatch_tenant("orders.refresh", orders, Duration::from_secs(60)).await?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn register<F, Fut>(
         &mut self,
         name: &str,

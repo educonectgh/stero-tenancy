@@ -28,6 +28,19 @@ pub struct CentralTenancy {
 }
 
 impl CentralTenancy {
+    // Previously published applications store operator settings separately.
+    // Never merge allowlists or silently override a privileged connection.
+    pub(super) fn settings(config: &laravel::config::Config) -> laravel::Result<Option<&Self>> {
+        let standalone = config.get::<Self>().filter(|s| s.is_configured());
+        let nested = config
+            .get::<super::TenancyConfig>()
+            .map(|s| &s.installation);
+        if standalone.is_some() && nested.is_some_and(Self::is_configured) {
+            return Err(std::io::Error::other("configure tenancy.installation only once: remove the separate CentralTenancy section").into());
+        }
+        Ok(standalone.or(nested))
+    }
+
     pub(super) fn is_configured(&self) -> bool {
         self.connection.is_some() || !self.install_uids.is_empty()
     }
@@ -124,8 +137,8 @@ pub(super) enum InstallError {
 impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Missing => "tenancy:install has no authorized central schema adapter; configure Laravel's named/default central connection or an explicit CentralTenancy connection, or supply an authorized application adapter",
-            Self::Denied => "tenancy:install denied: configure install_uids for the trusted operator",
+            Self::Missing => "tenancy:install has no authorized central schema adapter. Check Laravel's central connection and tenancy.installation.install_uids or register an authorized schema adapter",
+            Self::Denied => "tenancy:install denied: configure tenancy.installation.install_uids for the trusted operator",
             Self::Invalid => "tenancy:install invalid central connection or conflicting tenant mapping; check central_adapter, explicit target, TLS and routing options",
             Self::Scope => "tenancy:install requires an unscoped operator command",
             Self::Ambiguous => "tenancy:install has multiple central schema adapters configured",
@@ -154,7 +167,9 @@ pub(super) fn bind(app: &mut Registrar) {
             .and_then(|tenancy| tenancy.database.tenant_template.as_ref())
             .and_then(|name| config.get::<Database>()?.connections.get(name));
         Ok(ConfiguredInstaller {
-            config: config.get::<CentralTenancy>().cloned().unwrap_or_default(),
+            config: CentralTenancy::settings(config)?
+                .cloned()
+                .unwrap_or_default(),
             database,
             settings: unified
                 .map(|tenancy| tenancy.database.clone())

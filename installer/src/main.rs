@@ -327,5 +327,8 @@ fn install(root: &Path) -> io::Result<()> {
     } else {
         println!("Tenancy already registered in {}", entry.display());
     }
+    println!(
+        "Review src/config/tenancy.rs and Laravel's central connection, then run migrate --database <central-name>. Publishing grants no access and does not initialize tenants."
+    );
     Ok(())
 }

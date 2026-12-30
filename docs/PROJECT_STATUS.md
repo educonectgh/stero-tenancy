@@ -1,5 +1,21 @@
 # Project status
 
+## Native implementation Phase 6 · 2026-12-30
+
+The [generated configuration](TENANCY_CONFIG.md) uses one UUID model binding,
+Laravel's central connection and opt-in operator settings. Identification
+requires a matching gateway without a second named selection. The public
+application integration remains transitional. Automatic durable activation
+is disabled. No schema, migration identity or initialization procedure changed.
+
+Local evidence includes the [fresh Laravel Rust 0.7.0 application](../installer/tests/support/consumer.rs)
+with two synthetic schools, repeated central and tenant migration, report
+isolation and denied access. The [published migration fixture](../installer/tests/support/published.rs)
+separately checks explicit initialization and reopening. The [provider
+tests](../tests/configured_run.rs) reject conflicting operators and missing
+middleware. These checks refine installation and configuration evidence
+without changing earlier parity sign-offs.
+
 ## Phase 5 consolidation · 2026-12-30
 
 Application boot no longer exposes authority modes or opens a staging

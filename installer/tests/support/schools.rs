@@ -18,7 +18,7 @@ use rust_tenancy_lab::{
     },
     persistent_registry::{SqliteRegistry, TenantMetadata, fleet::*},
     provider::{
-        CentralTenancy, ConfiguredTenantConnection, Facility, RunPermission, Selection,
+        ConfiguredTenantConnection, Facility, RunPermission, Selection,
         TenancyConfig,
     },
     resources::Disk,
@@ -69,10 +69,7 @@ pub fn configure(config: &mut Config, tenancy: &mut TenancyConfig) {
     let central = sqlite(root().join("central.sqlite"));
     config.database.default = "central".into();
     config.database.add_connection("central", central);
-    config.set(CentralTenancy {
-        connection: None,
-        install_uids: vec![UID],
-    });
+    tenancy.installation.install_uids = vec![UID];
     tenancy
         .extensions
         .push(Selection::new(Facility::Fleet, "schools"));

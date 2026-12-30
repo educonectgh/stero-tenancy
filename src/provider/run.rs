@@ -195,7 +195,7 @@ pub(super) fn bind(app: &mut Registrar) {
     app.builder::<NativeBinding>();
     app.singleton(|app| async move {
         let host = app.config();
-        let central_section = host.get::<super::CentralTenancy>();
+        let central_section = super::CentralTenancy::settings(host)?;
         let database = host.get::<laravel::config::database::Database>();
         let default_database = laravel::config::database::Database::default();
         let settings = super::DatabaseSettings::default();

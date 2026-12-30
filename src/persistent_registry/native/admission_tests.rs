@@ -1469,16 +1469,11 @@ async fn runtime(
         ..Default::default()
     });
     settings.extensions = vec![
-        Selection::new(Facility::Identification, "native"),
         Selection::new(Facility::Queue, "proof"),
         Selection::new(Facility::Cache, "runtime"),
         Selection::new(Facility::Filesystem, "runtime"),
     ];
-    let provider = provider.native_ingress(
-        "native",
-        || Membership,
-        |v| Pipeline::new(v.clone(), vec![]),
-    );
+    let provider = provider.native_ingress(|| Membership, |v| Pipeline::new(v.clone(), vec![]));
     let db = root.path().join("worker.sqlite");
     let app = Application::configure()
         .replace_env(Env::default())

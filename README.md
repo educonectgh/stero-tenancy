@@ -1,39 +1,44 @@
 # Rust Tenancy
 
-This private package is moving to one built-in native authority. The
-[release gates](docs/DURABLE_AUTHORITY_READINESS.md) still block native
-application boot. Use the [current configuration guide](docs/TENANCY_CONFIG.md)
-for lab applications. Keep experimental registries isolated from existing data.
-
-**Phase 4 is signed off for the Linux lab.** See the [owner decision, CI evidence and integration boundaries](docs/PHASE_4.md#owner-sign-off).
-
-An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.
-
-**Phase 3b is signed off for the shared PostgreSQL 18.7 lab.** The approval covers DB-14 through DB-20. [Owner decision and verification](docs/PHASE_3B.md#owner-sign-off)
-
-**Phase 3a is signed off for the structural database lab.** The approval covers SQLite, PostgreSQL 18.7, MySQL 9.7.4, and MariaDB 12.3.4. [Owner decision and verification](docs/PHASE_3A.md#owner-sign-off)
-
-**Phase 2 is signed off for the driver-free and SQLite lab configurations on Linux.** The evidence covers the HTTP boundary, lifecycle, provider and central installation command. See the [owner decision and verification results](docs/PHASE_2.md#owner-sign-off) and [feature tracker](SPEC.md#coverage-check).
-
-**Phase 1 is signed off for the single-host Linux/SQLite lab.** The foundation covers typed identity, explicit execution, domain ownership, lifecycle notifications, revision checks, guarded SQLite operations and offline reconciliation. This remains a private, experimental package. See the [owner decision and test evidence](docs/PHASE_1.md#owner-sign-off) and [operational limits](docs/adr/0005-offline-reconciliation.md).
+Private Rust-native tenancy for Laravel Rust 0.7.0.
 
 ## Install in a Laravel for Rust application
 
-Once the host depends on this package, run the [standalone installer](installer/README.md)
-from the package checkout. It registers the console provider and creates
-`src/config/tenancy.rs` with no tenants or permissions enabled.
+Run from this checkout with a fresh application.
 
 ```sh
-cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install /path/to/host
+host=/absolute/path/to/app
+cargo add --manifest-path "$host/Cargo.toml" --path "$PWD"
+cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install "$host"
+cd "$host"
+cargo run -- list
 ```
 
-See the [tenant command quickstart](docs/TENANT_COMMANDS.md) for
-`tenancy:list`, `tenancy:migrate`, `tenancy:seed`, `tenancy:fresh` and
-`tenancy:run`. The installer creates no permissions or database tables.
+The [installer](installer/README.md) registers one provider. The generated
+`src/config/tenancy.rs` function contains just these two statements.
 
-The standalone command only scaffolds source. To install the protected
-central tables, configure the [explicit central connection and operator](installer/README.md#enable-central-schema-installation)
-in the host and run its own `cargo run --locked -- tenancy:install`.
+```rust
+let tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+config.set(tenancy);
+```
+
+This selects UUIDv7 keys and dedicated SQLite tenant databases. Laravel's
+configured default remains central. For a named connection, make `tenancy`
+mutable and set `tenancy.database.central_connection = Some("central".into());`.
+
+1. Check the [driver and strategy](docs/TENANCY_CONFIG.md). With the central
+   migrations registered and a reviewed connection named `central`, run
+   `cargo run --locked -- migrate --database central`.
+2. Have an authorized operator [initialize the empty store](installer/README.md#secure-initialization)
+   once. Publishing, migrating and booting grant no access.
+3. [Create and manage tenants](docs/TENANCY_CONFIG.md#create-and-manage-tenants)
+   inside authorized central operations. Configure [identification and workers](docs/TENANCY_CONFIG.md#http-and-queues)
+   and [tenant commands](docs/TENANT_COMMANDS.md) for approved workloads.
+
+**Automatic durable runtime activation remains disabled until Phase 7.**
+Registry writes do not enroll tenants for HTTP, queue or database access.
+The existing application integration remains available. See the
+[release gates](docs/DURABLE_AUTHORITY_READINESS.md) and [project status](docs/PROJECT_STATUS.md).
 
 ## Goals
 

@@ -25,7 +25,7 @@ Run the standalone command from this checkout. The installer builds independentl
 of the host, so it works before the host has any tenancy commands or config.
 
 Use a Laravel for Rust 0.7.0 application with a direct `rust-tenancy-lab`
-dependency that provides `provider::Tenancy`. Keep the default features or
+dependency that provides `TenancyConfig`. Keep the default features or
 enable `sqlite` (also enabled by `postgres`). For a new host, add the dependency
 once and let Cargo update the host lockfile.
 
@@ -47,7 +47,7 @@ The installer reads Cargo metadata and edits the returned
 For a single-file host without `src/app.rs`, it looks in `src/main.rs`.
 It generates an application-owned `src/providers/tenant_service_provider.rs`
 and registers its `TenantServiceProvider` through `with_providers`. The
-local provider delegates to the package console provider with Laravel's
+local provider registers `ConfiguredTenancyProvider` with Laravel's
 native nested-provider hook. Developers can add application-specific
 config, registration, and boot hooks to the local provider. The installer
 declares a module pointing to `src/config/tenancy.rs`, and loads its
@@ -109,22 +109,32 @@ generated migrations reject collisions before creating registry tables.
 MySQL/MariaDB DDL can commit in stages; an interrupted first migration is an
 explicit conflict to reconcile, not an automatic retry or adoption.
 
+## Secure initialization
+
+After the five central migrations, use the existing [protected administrative
+procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
+on a fresh, isolated central database. The operator verifies the complete
+target inventory, provisions protected storage outside the database and
+explicitly initializes under an authorized central grant. Reopen on subsequent
+starts. Never retry initialization to repair an open failure. The
+[compiled fixture](tests/support/published.rs) exercises this sequence with
+synthetic data. Keep the administrative integration out of provider boot.
+Automatic durable activation awaits Phase 7.
+
 ## Enable central schema installation
 
-The generated provider supports package-owned installation through
-`CentralTenancy`. The scaffold starts with `CentralTenancy::default()`
-(no override and no authorized operators). In an already scaffolded
-application, add the section manually; reinstall deliberately preserves
-your edited provider and config.
+The separate in-app `tenancy:install` command manages the `tenancy_fields`
+schema. Skip it unless that schema is needed. It cannot initialize the
+registry. To authorize it, make `tenancy` mutable and edit
+`tenancy.installation` before `config.set(tenancy)`. The allowlist starts empty.
+Move any previous standalone `CentralTenancy` settings here as a unit.
+Two populated sections fail boot. Reinstall preserves customized files.
 
 If Laravel already configures the desired central database, including with
 `DB_CONNECTION` and `DATABASE_URL`, do not duplicate its connection:
 
 ```rust
-config.set(CentralTenancy {
-    connection: None,
-    install_uids: vec![1000], // replace with the explicitly trusted operator UID
-});
+tenancy.installation.install_uids = vec![1000]; // substitute the approved operator UID
 ```
 
 Set `tenancy.database.central_connection` when the central database is not
@@ -137,21 +147,17 @@ the database, login and UID with your own explicitly authorized values:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
-use rust_tenancy_lab::provider::CentralTenancy;
-
-config.set(CentralTenancy {
-    connection: Some({
-        let password = env.get::<String>("CENTRAL_INSTALL_PASSWORD")
-            .expect("configure the central migration password");
-        ConnectionConfig::postgres(PostgresOptions::new()
-            .host("central.example.test")
-            .database("application_central")
-            .username("central_migrations")
-            .password(password)
-            .ssl_mode(SslMode::VerifyFull))
-    }),
-    install_uids: vec![1000],
+tenancy.installation.connection = Some({
+    let password = env.get::<String>("CENTRAL_INSTALL_PASSWORD")
+        .expect("configure the central migration password");
+    ConnectionConfig::postgres(PostgresOptions::new()
+        .host("central.example.test")
+        .database("application_central")
+        .username("central_migrations")
+        .password(password)
+        .ssl_mode(SslMode::VerifyFull))
 });
+tenancy.installation.install_uids = vec![1000];
 ```
 
 Use `id -u` as the trusted operator to determine the correct numeric UID,

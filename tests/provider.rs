@@ -173,6 +173,12 @@ fn gateway(issuer: Authority) -> Gateway<Catalog, Catalog> {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn explicit_console_cannot_shadow_configured_schema() {
+    mod tenant {
+        include!("../installer/templates/tenant.rs");
+    }
+    mod domain {
+        include!("../installer/templates/domain.rs");
+    }
     for console_first in [true, false] {
         for conflicting in [true, false] {
             let issuer = Authority::new();
@@ -186,6 +192,11 @@ async fn explicit_console_cannot_shadow_configured_schema() {
             }
             let app = Application::configure()
                 .replace_env(Env::default())
+                .with_config(|config, _| {
+                    config.set(TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(
+                        DatabaseAdapter::Sqlite,
+                    ));
+                })
                 .with_providers(move |providers| {
                     if console_first {
                         providers.add(console).add(configured);

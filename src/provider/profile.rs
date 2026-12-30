@@ -4,8 +4,8 @@ use crate::{
     InvalidTenantId, ModelRegistry, ModelRegistryError, TenantDomain, TenantId, TenantKeyKind,
     TenantModel, TenantModelSource, TenantNamespace, TenantRegistry,
     persistent_registry::{
-        BuiltinIdGenerator, CentralRegistry, RegistryError, RegistryRecord, SqliteRegistry,
-        TenantIdGenerator, TenantMetadata,
+        BuiltinIdGenerator, CentralRegistry, RegistryError, RegistryRecord, TenantIdGenerator,
+        TenantMetadata,
     },
     tenant_domain_id, tenant_model_id,
 };
@@ -220,19 +220,27 @@ impl TenancyProfile {
 
     /// Allocate through the existing central-authorized registry, preserving
     /// collision handling. Model-assigned IDs must use explicit creation.
-    pub async fn create_generated(
-        &self,
-        registry: &SqliteRegistry,
-        metadata: &TenantMetadata,
-        max_attempts: u8,
-    ) -> laravel::Result<RegistryRecord> {
-        self.create_generated_in(registry, metadata, max_attempts)
-            .await
-    }
-
-    /// Apply the configured model key policy to either package-managed
-    /// central storage contract. Identity creation is not tenant admission.
-    pub async fn create_generated_in<R: CentralRegistry>(
+    /// Run inside an authorized central operation. Creating an identity
+    /// grants no membership and provisions no database.
+    ///
+    /// ```
+    /// use rust_tenancy_lab::{TenancyConfig, persistent_registry::{
+    ///     CentralRegistry, RegistryRecord, TenantMetadata,
+    /// }};
+    ///
+    /// async fn create(config: &TenancyConfig, tenants: &impl CentralRegistry)
+    ///     -> laravel::Result<RegistryRecord>
+    /// {
+    ///     config.identity.create_generated(tenants, &TenantMetadata::default(), 3).await
+    /// }
+    ///
+    /// async fn update(tenants: &impl CentralRegistry, tenant: &RegistryRecord, data: &TenantMetadata)
+    ///     -> laravel::Result<RegistryRecord>
+    /// {
+    ///     tenants.replace_metadata(tenant.revision(), data).await
+    /// }
+    /// ```
+    pub async fn create_generated<R: CentralRegistry>(
         &self,
         registry: &R,
         metadata: &TenantMetadata,

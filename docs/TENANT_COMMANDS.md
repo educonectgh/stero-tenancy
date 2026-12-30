@@ -1,12 +1,9 @@
 # Tenant commands
 
-The internal [V5 application fixture](NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime)
-uses the same `tenancy:run` permissions and `tenancy:migrate` command as
-the existing provider. Reports acquire a fresh durable grant and verify
-the configured database before dispatch. Migration accepts explicit tenant
-IDs or `--all` within the operator's pinned set. The fixture migrates two
-SQLite allocations and replays one by ID. Unknown IDs and stale revisions
-fail preflight. Public V5 command activation remains disabled.
+Use the generated provider once. The source installer publishes files,
+Laravel's `migrate` applies central migrations, and the optional in-app
+`tenancy:install` manages only the central fields schema. None of these
+steps grants tenant access. The automatic durable runtime awaits Phase 7.
 
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.

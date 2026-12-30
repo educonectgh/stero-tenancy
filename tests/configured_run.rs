@@ -449,6 +449,53 @@ async fn configured_installer_without_authority_explains_missing_adapter() {
 }
 
 #[tokio::test]
+async fn identification_requires_middleware_even_without_other_extensions() {
+    use rust_tenancy_lab::identification::{Config, Host, Mode, Route};
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config(|config, _| {
+            let mut tenancy = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+            tenancy.identification = Some(Config {
+                central: vec!["central.test".into()],
+                routes: vec![Route::new("/orders", Mode::Tenant, Host::Domain)],
+                ..Default::default()
+            });
+            config.set(tenancy);
+        })
+        .create();
+    let error = app.boot().await.expect_err("unprotected routes");
+    assert!(error.to_string().contains("exactly one .ingress"));
+}
+
+#[tokio::test]
+async fn duplicate_operator_policy_refuses_boot() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config(|config, _| {
+            let mut tenancy = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+            tenancy.installation.install_uids = vec![1];
+            config.set(tenancy);
+            config.set(CentralTenancy {
+                connection: None,
+                install_uids: vec![2],
+            });
+        })
+        .create();
+    let error = app.boot().await.expect_err("merged operator allowlists");
+    assert!(
+        error
+            .to_string()
+            .contains("configure tenancy.installation only once")
+    );
+}
+
+#[tokio::test]
 async fn duplicate_configured_provider_refuses_boot() {
     let app = Application::configure()
         .replace_env(Env::default())

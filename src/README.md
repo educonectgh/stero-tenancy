@@ -1,5 +1,12 @@
 # Package source
 
+Applications start with the [generated provider and config](../docs/TENANCY_CONFIG.md).
+The crate root exports `TenancyConfig`, `DatabaseAdapter` and
+`ConfiguredTenancyProvider` with the default features. Use the configured
+provider alone in generated applications.
+
+## Internal runtime
+
 Dedicated database admission uses the existing `database` catalog and
 `durable` execution scope. The catalog pins the registry handle and revision.
 Each durable connection also pins its issuing execution through a weak
@@ -13,7 +20,7 @@ to the native lease, receipt and fleet modules. Follow the
 [single-host recovery procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery)
 before starting a replacement worker.
 
-The crate-private [configured provider](provider/configured.rs) builds
+The crate-private constructor on the [configured provider](provider/configured.rs) builds
 `NativeAdmission` from trusted configuration and shares it with the gateway,
 report catalog, guarded queue, projection listener and fleet console.
 It binds the memory store and filesystem to that registry.
@@ -37,7 +44,7 @@ the [tenant commands](../docs/TENANT_COMMANDS.md) and the compatibility
 entry point `tenancy:fleet` because PostgreSQL enables the SQLite feature.
 
 For installation in a console-only host with a package database driver,
-configure [CentralTenancy](../installer/README.md#enable-central-schema-installation)
+configure [tenancy.installation](../installer/README.md#enable-central-schema-installation)
 with the explicit central connection and authorized operator UIDs. The
 package delegates the two protected-field changes to Laravel's native
 schema builder, without running unrelated application migrations. For a

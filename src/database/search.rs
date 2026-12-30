@@ -8,7 +8,7 @@ pub struct SearchIndex {
 
 impl TenantDatabases {
     /// Only trusted application configuration supplies the index prefix.
-    /// Provision search_<prefix>(id INTEGER PRIMARY KEY, body TEXT NOT NULL).
+    /// Provision `search_<prefix>(id INTEGER PRIMARY KEY, body TEXT NOT NULL)`.
     pub fn search_index(&self, prefix: &str) -> laravel::Result<SearchIndex> {
         if prefix.is_empty() || prefix.len() > 40 || !prefix.bytes().all(|c| c.is_ascii_lowercase())
         {

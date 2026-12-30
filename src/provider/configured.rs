@@ -59,7 +59,6 @@ impl Default for DatabaseSettings {
 pub enum Facility {
     CentralRegistry,
     Database,
-    Identification,
     Routes,
     Bootstrapper,
     Lifecycle,
@@ -99,18 +98,14 @@ impl Selection {
     }
 }
 
-/// Native durable activation is unavailable through application settings.
-/// ```compile_fail
-/// use rust_tenancy_lab::provider::ConfiguredTenancyProvider;
-/// let activate = ConfiguredTenancyProvider::native;
-/// ```
-///
-/// One application configuration for the package. No features are enabled
-/// implicitly and no database or authority is inferred from a default login.
+/// Application tenancy settings. Defaults grant no access, register no
+/// middleware and run no migrations. Use [Self::uuid] with the published models.
 #[derive(Clone)]
 pub struct TenancyConfig {
     pub identity: TenancyProfile,
     pub database: DatabaseSettings,
+    /// Optional operator access for the separate central schema command.
+    pub installation: super::CentralTenancy,
     pub identification: Option<identification::Config>,
     pub reports: Tenancy,
     /// Ordered, explicitly enabled service/behavior implementations.
@@ -135,10 +130,26 @@ impl Tenancy {
 }
 
 impl TenancyConfig {
+    /// Bind the generated UUID models with UUIDv7 allocation and dedicated
+    /// tenant databases. Laravel supplies the central connection separately.
+    pub fn uuid<M, D>(adapter: DatabaseAdapter) -> Self
+    where
+        M: crate::TenantModel<Key = laravel::str::Uuid> + 'static,
+        D: crate::TenantDomain<Key = laravel::str::Uuid> + 'static,
+    {
+        Self::new(TenancyProfile::new::<M, D>(
+            adapter,
+            crate::TenantKeyKind::Uuid,
+            super::IdGeneration::Builtin(crate::persistent_registry::BuiltinIdGenerator::UuidV7),
+        ))
+    }
+
+    /// Use a custom key, namespace or generation policy.
     pub fn new(identity: TenancyProfile) -> Self {
         Self {
             identity,
             database: DatabaseSettings::default(),
+            installation: Default::default(),
             identification: None,
             reports: Tenancy::default(),
             extensions: vec![],
@@ -220,16 +231,8 @@ impl TenancyConfig {
                 "tenant template requires a registered database implementation",
             ));
         }
-        match (&self.identification, self.enabled(Facility::Identification)) {
-            (Some(config), true) => config
-                .validate()
-                .map_err(|_| invalid("invalid tenancy identification settings"))?,
-            (None, false) => {}
-            _ => {
-                return Err(invalid(
-                    "identification settings and implementation must be enabled together",
-                ));
-            }
+        if let Some(config) = &self.identification {
+            config.validate().map_err(|_| invalid("invalid tenancy identification settings: check allowed hosts, route paths and resolvers"))?;
         }
         if self.enabled(Facility::Routes) && self.identification.is_none() {
             return Err(invalid("tenant routes require authorized identification"));
@@ -245,7 +248,7 @@ impl TenancyConfig {
     /// database identity and isolation (distinct names do not prove that).
     pub fn validate_database_connections(&self, database: &Database) -> laravel::Result<()> {
         let base = std::env::current_dir()?;
-        self.validate_database_connections_at(database, None, &base)
+        self.validate_database_connections_at(database, Some(&self.installation), &base)
     }
 
     fn validate_database_connections_at(
@@ -376,16 +379,21 @@ type Factory = dyn Fn(&mut Registrar, &TenancyConfig) -> laravel::Result<()> + S
 struct Extension {
     selection: Selection,
     register: Box<Factory>,
-    ingress: bool,
 }
 
-/// Package provider for an application-owned tenancy provider. Registration
+/// Register once in the application's provider list. Registration
 /// occurs only after the entire configuration and factory list are checked.
-/// Register service constructors, not DDL, in extension callbacks.
+/// Register service constructors in extension callbacks. Run migrations separately.
+///
+/// ```compile_fail
+/// use rust_tenancy_lab::ConfiguredTenancyProvider;
+/// let activate = ConfiguredTenancyProvider::native;
+/// ```
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
     native: Option<crate::durable::NativeAdmission>,
     extensions: Vec<Extension>,
+    ingress: Vec<Box<Factory>>,
     installer: Option<super::Installer>,
 }
 
@@ -413,17 +421,30 @@ impl ConfiguredTenancyProvider {
         self.extensions.push(Extension {
             selection: Selection::new(facility, name),
             register: Box::new(register),
-            ingress: false,
         });
         self
     }
 
     /// Configure the actual early gateway using the application's trusted
     /// directory, policy, issuer and execution-local pipeline factory.
+    /// Configure exactly one gateway. A matching domain identifies a
+    /// candidate. The policy must authorize the caller separately.
+    ///
+    /// ```
+    /// use rust_tenancy_lab::{ConfiguredTenancyProvider, TenancyConfig,
+    ///     identification::{Config, Host, Mode, Route}};
+    ///
+    /// fn routes(settings: &mut TenancyConfig) {
+    ///     settings.identification = Some(Config {
+    ///         central: vec!["central.test".into()],
+    ///         routes: vec![Route::new("/orders", Mode::Tenant, Host::Domain)],
+    ///         ..Default::default()
+    ///     });
+    /// }
+    /// ```
     #[must_use]
     pub fn ingress<D: Directory, P: Policy>(
         mut self,
-        name: impl Into<String>,
         factory: impl Fn(&TenancyConfig) -> laravel::Result<(Authority, D, P, Pipeline)>
         + Send
         + Sync
@@ -444,11 +465,7 @@ impl ConfiguredTenancyProvider {
             app.middleware().prepend(Ingress(Arc::new(gateway)));
             Ok(())
         };
-        self.extensions.push(Extension {
-            selection: Selection::new(Facility::Identification, name),
-            register: Box::new(register),
-            ingress: true,
-        });
+        self.ingress.push(Box::new(register));
         self
     }
 
@@ -587,12 +604,11 @@ impl ConfiguredTenancyProvider {
     #[allow(dead_code)]
     pub(crate) fn native_ingress<P: Policy>(
         self,
-        name: &str,
         policy: impl Fn() -> P + Send + Sync + 'static,
         pipeline: impl Fn(&AuthorityVerifier) -> laravel::Result<Pipeline> + Send + Sync + 'static,
     ) -> Self {
         let native = self.native.clone();
-        self.ingress(name, move |settings| {
+        self.ingress(move |settings| {
             let admission = native.as_ref().ok_or(ScopeError::Missing)?;
             let issuer = admission.issuer();
             let directory = NativeDirectory {
@@ -610,12 +626,14 @@ impl ConfiguredTenancyProvider {
 
     fn selected(&self, config: &TenancyConfig) -> laravel::Result<Vec<&Extension>> {
         config.validate()?;
+        if self.ingress.len() != usize::from(config.identification.is_some()) {
+            return Err(invalid(
+                "configure tenancy.identification and register exactly one .ingress(...) provider together",
+            ));
+        }
         let mut known = HashSet::new();
         for extension in &self.extensions {
-            if !label(&extension.selection.implementation)
-                || !known.insert(&extension.selection)
-                || (extension.selection.facility == Facility::Identification && !extension.ingress)
-            {
+            if !label(&extension.selection.implementation) || !known.insert(&extension.selection) {
                 return Err(invalid(
                     "invalid or duplicate tenancy implementation registration",
                 ));
@@ -650,8 +668,9 @@ impl ServiceProvider for ConfiguredTenancyProvider {
         }
         let config = app.config().get::<TenancyConfig>().cloned();
         let result = match config {
-            None if self.native.is_none() && self.extensions.is_empty() => Ok(()), // legacy generated host
-            None => Err(invalid("missing TenancyConfig")),
+            None => Err(invalid(
+                "missing TenancyConfig: load src/config/tenancy.rs with Application::with_config before boot",
+            )),
             Some(config) => {
                 if app.config().get::<Tenancy>().is_some()
                     || app.config().get::<TenancyProfile>().is_some()
@@ -661,22 +680,27 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     ))
                 } else {
                     self.selected(&config).and_then(|selected| {
-                        if let Some(native) = &self.native {
-                            if config.database.strategy != DatabaseStrategy::Dedicated
+                        let installation = super::CentralTenancy::settings(app.config())?;
+                        if self.native.is_some()
+                            && (config.database.strategy != DatabaseStrategy::Dedicated
                                 || config.database.central_connection.is_some()
                                 || config.database.central_adapter.is_some()
-                                || app.config().get::<super::CentralTenancy>().is_some_and(super::CentralTenancy::is_configured)
-                                || self.installer.is_some()
-                            {
-                                return Err(ScopeError::Conflict.into());
-                            }
-                            app.builder::<super::run::NativeBinding>().0 = Some(native.clone());
+                                || installation.is_some_and(super::CentralTenancy::is_configured)
+                                || self.installer.is_some())
+                        {
+                            return Err(ScopeError::Conflict.into());
                         }
                         config.validate_host_database(
                             app.config().get::<Database>(),
-                            app.config().get::<super::CentralTenancy>(),
+                            installation,
                             &app.config().app.base_path,
                         )?;
+                        if let Some(native) = &self.native {
+                            app.builder::<super::run::NativeBinding>().0 = Some(native.clone());
+                        }
+                        if let Some(register) = self.ingress.first() {
+                            register(app, &config).map_err(|_| invalid("tenancy middleware registration failed: check the directory, access policy and request pipeline"))?;
+                        }
                         for extension in selected {
                             // Do not expose arbitrary factory errors, which
                             // may contain credentials or private endpoints.

@@ -9,12 +9,8 @@ use laravel::{
     testing::MakesConsoleRequests,
 };
 use rust_tenancy_lab::{
-    Authority, TenantKeyKind,
-    persistent_registry::{
-        BuiltinIdGenerator,
-        native::{NativeProtection, StoreFormat},
-    },
-    provider::{DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
+    Authority, DatabaseAdapter, TenancyConfig,
+    persistent_registry::native::{NativeProtection, StoreFormat},
     run_central,
 };
 mod grants;
@@ -135,14 +131,9 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     );
     grants::grant(&db).await?;
     let protection = NativeProtection::provision(&journal, grants::writer(&owner)?)?;
-    let mut settings = TenancyConfig::new(TenancyProfile::new::<
-        models::tenant::Tenant,
-        models::domain::Domain,
-    >(
+    let mut settings = TenancyConfig::uuid::<models::tenant::Tenant, models::domain::Domain>(
         DatabaseAdapter::Sqlite,
-        TenantKeyKind::Uuid,
-        IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
-    ));
+    );
     settings.database.central_connection = Some("central".into());
     settings.database.central_adapter = Some(adapter);
     run_central(authority.grant_central()?, async {

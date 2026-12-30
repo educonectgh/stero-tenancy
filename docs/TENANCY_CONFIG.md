@@ -10,8 +10,11 @@ and validates the entire named extension selection before invoking factories.
 
 ## One application-owned settings file
 
-Use `TenancyConfig::new(profile)` and edit `database`, `identification`,
-`reports` and `extensions`. The `database` section selects named
+Start with `TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)`.
+For custom keys or generators use `TenancyConfig::new(profile)`. Make the
+binding mutable to change settings before `config.set(tenancy)`. The optional
+`installation.install_uids` applies only to the separate schema command.
+Reports, identification and extensions start empty. The `database` section selects named
 central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
 name prefix/suffix. Only the existing dedicated reports are automatically
 wired. A shared strategy requires an explicit PostgreSQL implementation.
@@ -33,31 +36,58 @@ aliases, remapped endpoints and overlapping tenant allocations.
 
 ### Authority and report bindings
 
-The public runtime still uses the application's authority. Remove the
-former `database.central_registry` field from existing configurations.
-There is no public switch to enable NativeDurable. For isolated V4
-inspection, move the operation out of provider boot and follow
-[protected startup](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes).
-Supply every tenant target including templates. Never attach a staging
-copy to application traffic or a schema installer.
+Application access still requires an authorized application binding.
+Remove any old `database.central_registry` setting. Keep [administrative
+initialization](../installer/README.md#secure-initialization) separate from
+provider boot. Automatic durable activation awaits Phase 7.
 
 Move typed server bindings from `servers.tenants` to `reports.servers`.
 Keep absolute SQLite paths in `reports.tenants` and exact command grants
 in `reports.permissions`. Each canonical tenant ID may occur only once
 across both target lists.
 
-For package-managed identity creation, `profile.create_generated_in`
-uses the shared central registry contract and the existing checked model
-key/ID policy. It does not select or authorize a tenant runtime.
-Use `identification::Config` for exact central/entry hosts, suffixes, origins,
-headers, query inputs, allowed columns, relations, timeout and route modes.
-`ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
-configuration and the host's trusted authority, directory, policy and pipeline.
-Never mount protected routes without the admitted route plan/strict router.
+### Create and manage tenants
 
-The application provider registers named native service constructors using
-`.extension(Facility::Cache, "app-cache", |registrar, settings| { ... })` (or
-`.ingress` for identification). In `src/config/tenancy.rs` enable it using
+Inside an authorized central operation, use the bound config and initialized
+registry. The [compiled example](../src/provider/profile.rs) uses the same
+API for supported central stores.
+
+```rust
+let tenant = config.identity.create_generated(tenants, &TenantMetadata::default(), 3).await?;
+let updated = tenants.replace_metadata(tenant.revision(), &data).await?;
+```
+
+Import `persistent_registry::{CentralRegistry, TenantMetadata}`. The last
+argument bounds collision retries. Use `tenants.list().await?` to inspect
+current records. On a revision conflict reload and reauthorize before editing.
+A created identity grants no access or resources. For model-assigned keys use
+explicit creation with a validated ID. Replace former `create_generated_in`
+calls with `create_generated`.
+
+### HTTP and queues
+
+Set `tenancy.identification` to an `identification::Config` with exact hosts
+and routes. For example, `Route::new("/orders", Mode::Tenant, Host::Domain)`
+requires domain identification. Configure suffixes for subdomains and
+entry hosts for path, header or query resolution. In the generated provider
+use `ConfiguredTenancyProvider::default().ingress(build_gateway_inputs)`.
+The application's trusted factory receives the settings and returns its
+authority, directory, policy and pipeline. Remove the former ingress name and
+identification selection. Missing or duplicate gateway registration fails
+boot. Authorize membership independently and serve the admitted routes via
+`identification::strict_router(app).await?` on the dedicated listener.
+See the [compiled route example](../src/provider/configured.rs).
+
+Register the same ID-only operation with `IdQueue::register` on producer and
+worker. Dispatch from the authorized tenant scope, bind the guarded driver,
+and reload records inside the handler. Keep central jobs separate. See the
+[compiled example](../src/queue.rs) and the [worker fixture](../tests/durable_admission/worker_boundary.rs)
+for scope restoration and failed-job handling.
+
+### Optional services
+
+Register a named constructor with `.extension(Facility::Cache, "app-cache", register_cache)`
+on the configured provider. In `src/config/tenancy.rs` select it using
 `tenancy.extensions.push(Selection::new(Facility::Cache, "app-cache"))`.
 An unregistered selection, duplicate selection, conflicting database strategy,
 or missing driver feature blocks boot; an unselected factory never runs.
@@ -68,7 +98,7 @@ dependency checks, per-execution activations and cleanup intact.
 | Facility selections | Existing interfaces to bind in the provider |
 | --- | --- |
 | CentralRegistry, Database, Fleet, Lifecycle, Pending | Durable registry, provisioners, fleet console, lifecycle/pool operations |
-| Identification, Routes, Bootstrapper | `Gateway`, explicit route plan, `Pipeline` |
+| Routes, Bootstrapper | Explicit route plan, `Pipeline` |
 | Cache, Redis, Filesystem, Sessions, Queue | Guarded resources and ID-only job registry |
 | TenantPreferences, Mail, Urls, Logging, Broadcasting, Search | Scoped context, delivery and application adapters |
 | ResourceSync, Impersonation, Authentication, Monitoring, Frontend, Feature | Existing opt-in APIs or application-specific adapters |
@@ -135,7 +165,7 @@ the affected registry; do not reopen or fall back automatically.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
 The central install command can use the explicit adapter from the application
-or the configured `CentralTenancy` Unix operator UID allowlist. For the latter,
+or the configured `tenancy.installation.install_uids` allowlist. For the latter,
 connection precedence is explicit override, named central, then Laravel's
 configuration-time default (`DB_CONNECTION` / `DATABASE_URL`). It never uses
 the database manager's active tenant default. The override may use a different
@@ -167,41 +197,24 @@ explicit database grant. SQLite provisioning checks effective write/search
 access to the configured tenant directory. These checks are operation-specific,
 not new boot prerequisites, and do not grant privileges. Application-defined
 provisioners remain explicitly bound; their factories can use
-`CentralTenancy::resolve_connection` to obtain typed central login options, but
+`tenancy.installation.resolve_connection` to obtain typed central login options, but
 must retain their own physical identity, authorization and privilege checks.
 Receipts/leases still follow their existing reservation and recovery protocol.
 
-## Standalone console profile
+## Reporting connections
 
-Report-only console hosts can register `Tenancy` with an optional
-`TenancyProfile`. Move any separate server bindings into `Tenancy.servers`. Do not mix those sections with `TenancyConfig`. For example,
-with application-owned `School` and `SchoolDomain` implementing `TenantModel`
-and `TenantDomain` and returning UUID keys:
-
-```rust,ignore
-use rust_tenancy_lab::{
-    TenantKeyKind,
-    persistent_registry::BuiltinIdGenerator,
-    provider::{DatabaseAdapter, IdGeneration, TenancyProfile},
-};
-
-config.set(TenancyProfile::new::<School, SchoolDomain>(
-    DatabaseAdapter::Postgres,
-    TenantKeyKind::Uuid,
-    IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
-));
-```
-
-The selected engine is for **tenant** databases, not the central connection.
-The central registry remains independently configured. No default database or
-authority is inferred from the selected engine.
+Use `tenancy.reports` in the generated configuration. Existing standalone
+console applications using separate `Tenancy` and `TenancyProfile` sections
+can move the report bindings into `tenancy.reports` and the profile into
+`TenancyConfig::new(profile)` together. Remove the two old sections. Mixing
+the two forms fails boot. The tenant engine and central connection are independent.
 
 | Adapter | Required Cargo feature | Static reporting bindings |
 | --- | --- | --- |
-| `Sqlite` | `sqlite` | Absolute paths in `Tenancy.tenants` |
-| `Postgres` | `postgres` | Typed PostgreSQL connections in `Tenancy.servers` |
-| `MySql` | `mysql` | Typed MySQL connections in `Tenancy.servers` |
-| `MariaDb` | `mysql` | Typed MariaDB connections in `Tenancy.servers` |
+| `Sqlite` | `sqlite` | Absolute paths in `reports.tenants` |
+| `Postgres` | `postgres` | Typed PostgreSQL connections in `reports.servers` |
+| `MySql` | `mysql` | Typed MySQL connections in `reports.servers` |
+| `MariaDb` | `mysql` | Typed MariaDB connections in `reports.servers` |
 
 When a profile is present, `tenancy:run` refuses unselected profiles, unavailable
 features, mismatched engines, mixed adapters and connection URLs before calling
@@ -254,4 +267,4 @@ interpreted through the selected kind and namespace. Switching kinds or
 namespaces on an existing deployment requires an explicit migration, not a
 configuration-only conversion.
 
-For the separate experimental native identity/domain registry, see [Native central registry](NATIVE_CENTRAL_REGISTRY.md).
+For protected administration and recovery see [Native central registry](NATIVE_CENTRAL_REGISTRY.md).

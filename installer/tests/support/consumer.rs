@@ -58,13 +58,13 @@ fn configure_schools(root: &Path) {
     );
     let settings = fs::read_to_string(&config)
         .unwrap()
-        .replace("CentralTenancy, DatabaseAdapter, ", "")
-        .replace("DatabaseAdapter::Sqlite,", "crate::schools::adapter(),")
+        .replace("DatabaseAdapter, ", "")
+        .replace("DatabaseAdapter::Sqlite", "crate::schools::adapter()")
+        .replace("let tenancy =", "let mut tenancy =")
         .replace(
             "config.set(tenancy);",
             "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
-        )
-        .replace("config.set(CentralTenancy::default());", "");
+        );
     fs::write(&provider, &custom).unwrap();
     fs::write(&config, &settings).unwrap();
     fs::write(

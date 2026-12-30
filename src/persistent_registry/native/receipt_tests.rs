@@ -121,7 +121,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     assert_eq!(second.driver(), driver);
     run_central(b.grant_central()?, async {
         let generated = profile
-            .create_generated_in(&second, &TenantMetadata::default(), 3)
+            .create_generated(&second, &TenantMetadata::default(), 3)
             .await?;
         assert_eq!(generated.tenant_id().key_kind(), &TenantKeyKind::Text);
         Ok::<_, laravel::Error>(())
