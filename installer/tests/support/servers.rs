@@ -1,7 +1,7 @@
 use super::*;
 use laravel::config::database::{MySqlOptions, PostgresOptions, SslMode};
 use rust_tenancy_lab::database::{
-    MySqlFlavor, MySqlProvisioner, PostgresProvisioner, ServerAllocation,
+    MySqlFlavor, MySqlProvisioner, NativeServer, PostgresProvisioner, ServerAllocation,
 };
 
 pub fn adapter() -> DatabaseAdapter {
@@ -53,67 +53,107 @@ pub fn databases() -> [ConnectionConfig; 3] {
     ["school75_central", "school75_a_db", "school75_b_db"].map(|name| connection(name, false))
 }
 pub fn configure(tenancy: &mut TenancyConfig) -> ConnectionConfig {
-    tenancy.reports.servers = vec![(A.into(), connection("school75_a_db", true))];
+    if root().join("reports-ready").exists() {
+        tenancy.reports.servers = vec![(A.into(), connection("school75_a_db", true))];
+    }
     connection("school75_central", false)
 }
-fn allocations() -> [ServerAllocation; 2] {
-    [(A, "a", 751), (B, "b", 752)].map(|(value, name, key)| ServerAllocation {
-        tenant: id(value),
-        database_component: name.into(),
-        runtime_role: format!("school75_{name}"),
-        allocation_id: Uuid::from_u128(key),
-    })
-}
-fn postgres(registry: Arc<SqliteRegistry>) -> Result<PostgresProvisioner> {
-    PostgresProvisioner::new(registry, pg(), "school75_", "_db", allocations())
-}
-fn compatible(registry: Arc<SqliteRegistry>) -> Result<MySqlProvisioner> {
-    let flavor = if adapter() == DatabaseAdapter::MySql {
-        MySqlFlavor::MySql
+pub fn writer(database: &mut Database, settings: &mut TenancyConfig) {
+    let writer = if adapter() == DatabaseAdapter::Postgres {
+        ConnectionConfig::postgres(
+            pg().database("school75_central")
+                .username("tenancy_writer")
+                .password("fixture-writer"),
+        )
     } else {
-        MySqlFlavor::MariaDb
+        let options = mysql()
+            .database("school75_central")
+            .username("tenancy_writer")
+            .password("fixture-writer");
+        if adapter() == DatabaseAdapter::MySql {
+            ConnectionConfig::mysql(options)
+        } else {
+            ConnectionConfig::mariadb(options)
+        }
     };
-    MySqlProvisioner::new(
-        registry,
-        flavor,
-        mysql().database("mysql"),
-        "school75_",
-        "_db",
-        allocations(),
-    )
+    database.add_connection("writer", writer);
+    settings.writer_connection = Some("writer".into());
 }
-pub fn operations(registry: Arc<SqliteRegistry>, fleet: FleetConsole) -> Result<FleetConsole> {
-    if adapter() == DatabaseAdapter::Postgres {
-        fleet.with_postgres_lifecycle(Arc::new(postgres(registry)?), tenant_files(), vec![])
+pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServer> {
+    let letter = if *tenant == id(A) {
+        "a"
+    } else if *tenant == id(B) {
+        "b"
     } else {
-        fleet.with_mysql_lifecycle(Arc::new(compatible(registry)?), tenant_files(), vec![])
+        return Err(std::io::Error::other("unknown school").into());
+    };
+    let allocation = ServerAllocation {
+        tenant: tenant.clone(),
+        database_component: letter.into(),
+        runtime_role: format!("school75_{letter}"),
+        allocation_id: Uuid::from_u128(if letter == "a" { 751 } else { 752 }),
+    };
+    if adapter() == DatabaseAdapter::Postgres {
+        Ok(NativeServer::Postgres(PostgresProvisioner::native(
+            manager,
+            pg(),
+            "school75_",
+            "_db",
+            allocation,
+        )?))
+    } else {
+        let flavor = if adapter() == DatabaseAdapter::MySql {
+            MySqlFlavor::MySql
+        } else {
+            MySqlFlavor::MariaDb
+        };
+        Ok(NativeServer::MySql(MySqlProvisioner::native(
+            manager,
+            flavor,
+            mysql().database("mysql"),
+            "school75_",
+            "_db",
+            allocation,
+        )?))
     }
 }
 fn admin(name: &str) -> Result<laravel::db::Connection> {
     DatabaseManager::new(&Database::default(), ".").connect(connection(name, false))
 }
-pub async fn prepare(registry: Arc<SqliteRegistry>) -> Result<()> {
+pub async fn prepare() -> Result<()> {
     let pg = adapter() == DatabaseAdapter::Postgres;
     let db = admin(if pg { "postgres" } else { "mysql" })?;
     db.query("CREATE DATABASE school75_central")
         .unprepared()
         .await?;
-    db.close().await;
-    registry.install_database_events().await?;
-    for value in [A, B] {
-        let record = registry
-            .create(&id(value), &TenantMetadata::default())
-            .await?;
-        if pg {
-            let provisioner = postgres(registry.clone())?;
-            provisioner.prepare_runtime_login(record.revision()).await?;
-            provisioner.create(record.revision()).await?;
-        } else {
-            let provisioner = compatible(registry.clone())?;
-            provisioner.prepare_runtime_login(record.revision()).await?;
-            provisioner.create(record.revision()).await?;
-        }
+    let commands: &[&str] = if pg {
+        &[
+            "CREATE ROLE tenancy_writer LOGIN PASSWORD 'fixture-writer'",
+            "CREATE ROLE school75_a NOLOGIN",
+            "CREATE ROLE school75_b NOLOGIN",
+            "REVOKE ALL ON DATABASE school75_central FROM PUBLIC",
+            "GRANT CONNECT ON DATABASE school75_central TO tenancy_writer",
+        ]
+    } else {
+        &[
+            "CREATE USER 'tenancy_writer'@'%' IDENTIFIED BY 'fixture-writer'",
+            "CREATE USER 'school75_a'@'%' ACCOUNT LOCK",
+            "CREATE USER 'school75_b'@'%' ACCOUNT LOCK",
+        ]
+    };
+    for &sql in commands {
+        db.query(sql).statement().await?;
     }
+    db.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn grant_writer() -> Result<()> {
+    let db = admin("school75_central")?;
+    crate::writer_grants::grant(&db).await?;
+    db.close().await;
     Ok(())
 }
 #[tokio::test]
@@ -143,5 +183,7 @@ async fn enable_report() -> Result<()> {
             .unprepared()
             .await?;
     }
+    db.close().await;
+    std::fs::write(root().join("reports-ready"), [])?;
     Ok(())
 }

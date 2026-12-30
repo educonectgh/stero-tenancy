@@ -32,29 +32,46 @@ fn configure_schools(root: &Path) {
         .trim()
         .parse()
         .unwrap();
-    fs::write(
-        root.join("src/schools.rs"),
-        include_str!("schools.rs").replace("UID: u32 = 0", &format!("UID: u32 = {uid}")),
-    )
-    .unwrap();
+    let mut schools =
+        include_str!("schools.rs").replace("UID: u32 = 0", &format!("UID: u32 = {uid}"));
+    if !root.join("src/lib.rs").exists() {
+        schools = schools.replace(
+            "let app = crate::configure().create();",
+            "let app = crate::fixture();",
+        );
+    }
+    fs::write(root.join("src/schools.rs"), schools).unwrap();
     let main = if root.join("src/lib.rs").exists() {
         root.join("src/lib.rs")
     } else {
         root.join("src/main.rs")
     };
     fs::write(root.join("src/servers.rs"), include_str!("servers.rs")).unwrap();
-    let entry = fs::read_to_string(&main).unwrap() + "\nmod schools;\n";
+    fs::write(
+        root.join("src/application.rs"),
+        if root.join("src/lib.rs").exists() {
+            include_str!("application.rs")
+        } else {
+            ""
+        },
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/writer_grants.rs"),
+        include_str!("../../../tests/support/native_writer.rs"),
+    )
+    .unwrap();
+    let mut entry = fs::read_to_string(&main).unwrap()
+        + "\nmod schools;\n#[cfg(all(test, feature = \"servers\"))] mod writer_grants;\n";
+    if !root.join("src/lib.rs").exists() {
+        entry.push_str("\n#[cfg(test)] fn fixture() -> Application { Application::configure().with_config(tenancy_config::configure).create() }\n");
+    }
     fs::write(&main, &entry).unwrap();
     let provider = root.join("src/providers/tenant_service_provider.rs");
     let config = root.join("src/config/tenancy.rs");
     let custom = fs::read_to_string(&provider).unwrap().replace(
         "providers.add(ConfiguredTenancyProvider::default());",
-        r#"providers.add(ConfiguredTenancyProvider::default().extension(
-            rust_tenancy_lab::provider::Facility::Fleet, "schools", |app, _| {
-                app.singleton(|_| crate::schools::operations());
-                Ok(())
-            }
-        ));"#,
+        r#"providers.add(ConfiguredTenancyProvider::default().fleet("schools", crate::schools::operations));"#,
     );
     let settings = fs::read_to_string(&config)
         .unwrap()
@@ -207,13 +224,34 @@ fn exercise(root: &Path, server: bool) {
     } else {
         test("before_migrations");
     }
+    let protection = root.join("private/protection");
+    let install = || run(&["tenancy:install"]);
+    let missing = install();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("migrate --database central"));
+    assert!(!protection.exists());
     for pass in 0..2 {
         success(run(&["migrate", "--database", "central", "--force"]));
         if pass == 0 {
             test("after_central_migration");
         }
-        success(run(&["tenancy:install"]));
     }
+    assert!(!run(&["tenancy:list", "--all"]).status.success());
+    #[cfg(unix)]
+    if server {
+        test("grant_writer");
+    }
+    // An interruption after directory creation must not authorize a retry.
+    fs::create_dir(&protection).unwrap();
+    assert!(!install().status.success());
+    assert!(!protection.join("state").exists());
+    fs::remove_dir(&protection).unwrap();
+    success(install());
+    let state = protection.join("state");
+    let evidence = fs::read(&state).unwrap();
+    success(install());
+    assert_eq!(fs::read(&state).unwrap(), evidence);
+    test("create_schools");
     let listed = success(run(&["tenancy:list", "--all"]));
     let ids: Vec<_> = listed
         .lines()
@@ -243,4 +281,24 @@ fn exercise(root: &Path, server: bool) {
             .success()
     );
     test("verify_schools");
+    if !server && root.join("src/lib.rs").exists() {
+        test("school_http_and_jobs");
+        assert!(
+            !report("00000000-0000-4000-8000-000000000001")
+                .status
+                .success()
+        );
+        test("resume_school");
+        success(report("00000000-0000-4000-8000-000000000001"));
+    }
+    let evidence = fs::read(&state).unwrap();
+    success(install());
+    assert_eq!(fs::read(&state).unwrap(), evidence);
+    fs::rename(&protection, root.join("private/saved")).unwrap();
+    assert!(!install().status.success());
+    assert!(!protection.exists());
+    assert_eq!(
+        fs::read(root.join("private/saved/state")).unwrap(),
+        evidence
+    );
 }

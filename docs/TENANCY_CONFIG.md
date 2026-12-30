@@ -12,8 +12,8 @@ and validates the entire named extension selection before invoking factories.
 
 Start with `TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)`.
 For custom keys or generators use `TenancyConfig::new(profile)`. Make the
-binding mutable to change settings before `config.set(tenancy)`. The optional
-`installation.install_uids` applies only to the separate schema command.
+binding mutable to change settings before `config.set(tenancy)`. Set
+`installation.install_uids` to authorize the application installation command.
 Reports, identification and extensions start empty. The `database` section selects named
 central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
 name prefix/suffix. Only the existing dedicated reports are automatically
@@ -36,10 +36,12 @@ aliases, remapped endpoints and overlapping tenant allocations.
 
 ### Authority and report bindings
 
-Application access still requires an authorized application binding.
-Remove any old `database.central_registry` setting. Keep [administrative
-initialization](../installer/README.md#secure-initialization) separate from
-provider boot. Automatic durable activation awaits Phase 7.
+The generated provider uses native V5 by default for fresh installations on
+one trusted Linux application host. Run `migrate --database central` then
+[tenancy:install](../installer/README.md#secure-initialization). Configure the
+private `protection_directory` and server `writer_connection` first. Boot
+never initializes or repairs a store. Tenant access still requires policy
+approval. Use `TenancyConfig::open_registry` for explicit application access.
 
 Move typed server bindings from `servers.tenants` to `reports.servers`.
 Keep absolute SQLite paths in `reports.tenants` and exact command grants
@@ -70,10 +72,11 @@ Set `tenancy.identification` to an `identification::Config` with exact hosts
 and routes. For example, `Route::new("/orders", Mode::Tenant, Host::Domain)`
 requires domain identification. Configure suffixes for subdomains and
 entry hosts for path, header or query resolution. In the generated provider
-use `ConfiguredTenancyProvider::default().ingress(build_gateway_inputs)`.
-The application's trusted factory receives the settings and returns its
-authority, directory, policy and pipeline. Remove the former ingress name and
-identification selection. Missing or duplicate gateway registration fails
+use `ConfiguredTenancyProvider::from_registry(manager.clone()).ingress(policy, pipeline)`.
+Open the installed manager with `TenancyConfig::open_registry` first. The
+provider derives authority and directory from that manager. Supply the
+membership policy and per-request pipeline as in the [application fixture](../installer/tests/support/application.rs).
+Missing or duplicate gateway registration fails
 boot. Authorize membership independently and serve the admitted routes via
 `identification::strict_router(app).await?` on the dedicated listener.
 See the [compiled route example](../src/provider/configured.rs).
@@ -148,6 +151,16 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
   Run the ignored database fixtures separately on disposable servers.
 
 ## Published schema/model boundary
+
+Fresh installations publish six central migrations. The sixth,
+`0006_create_native_runtime`, adds queue replay and resource synchronization
+tables. Keep all six in the central ledger. The restricted application
+writer requires DML on these tables and must never run migrations.
+The migration rejects existing objects to avoid adopting partial state.
+If a server stops during DDL, stop workers and inspect the ledger and
+objects with the schema owner. Restore the pre-installation snapshot
+before retrying on a clean database. Never erase replay history to
+make enrollment pass.
 
 `src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
 contracts and are deliberately not unrestricted ORM writers. The installer

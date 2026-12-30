@@ -172,7 +172,7 @@ impl TenantDatabases {
     /// provision distinct dedicated databases and read-only logins.
     pub(crate) async fn configured_servers(
         authority: &AuthorityVerifier,
-        native: Option<&NativeAdmission>,
+        admission: &NativeAdmission,
         bindings: Vec<(TenantId, String, ConnectionConfig)>,
     ) -> laravel::Result<Self> {
         let mut config = Database::default();
@@ -182,7 +182,7 @@ impl TenantDatabases {
         let mut accounts = HashSet::new();
         let mut fences = HashMap::new();
         for (tenant, name, requested) in bindings {
-            if let Some(admission) = native {
+            {
                 admission.registry().require_separate_server(&requested)?;
                 fences.insert(
                     name.clone(),

@@ -8,10 +8,9 @@ This foundation stores canonical tenant identities, metadata, revisions, tombsto
 Both the native and legacy SQLite registries implement the sealed
 `persistent_registry::CentralRegistry` persistence contract. This interface
 does not confer execution authority or select a storage backend.
-The separate private admission capability is now implemented experimentally
-for a versioned native V2 store as well as the legacy SQLite registry.
-Only a fresh V5 native store or the legacy SQLite registry can back
-explicit protected execution. Provider activation remains disabled.
+Fresh applications use protected V5 admission through the generated provider.
+V1–V4 stores remain inspection targets. Existing SQLite applications must
+keep their original authority until a separate transition is approved.
 See [ADR-007](adr/0007-driver-independent-durable-contracts.md).
 
 The next lifecycle increment uses the same `with_observer` callback
@@ -63,7 +62,7 @@ destructive requests.
 
 ## V5 admission experiment
 
-Use a new disposable central store, the five published migration templates
+Use a new disposable central store, the six published migration templates
 and existing dedicated tenant databases with stable, exclusive ownership.
 Do not use production data or an authoritative legacy tenant inventory.
 
@@ -337,7 +336,7 @@ Only use a filesystem that supports process-wide advisory locking,
 atomic rename and directory fsync. Keep this experiment on one host.
 Do not use independent local slots for workers on different hosts.
 
-1. Run the five published migrations on an empty, isolated V4 or V5
+1. Run the six published migrations on an empty, isolated V4 or V5
    target. Only the explicit central initializer may insert a marker.
 2. Create `NativeProtection::provision(path, writer)?` once at an unused
    path. Use `None` for SQLite or `Some(restricted_connection)` on servers.
@@ -406,16 +405,17 @@ Stale handles stay fenced. This procedure cannot lower a confirmed serial,
 clear a pending receipt, rewrite SQL, or authorize an older backup.
 Missing evidence or an unresolved enrollment without a marker stays blocked.
 
-`tenancy:install` inside the application remains the independent authorized
-installation of `tenancy_fields`; it is not ordinary registry migration or
-registry initialization. Existing SQLite durable authority tables are not renamed.
+After central migration the application’s authorized `tenancy:install`
+initializes an empty V5 registry or verifies the enrolled store. A failed
+open cannot authorize initialization. Only the standalone field adapter
+needs `tenancy_fields`. Existing SQLite durable tables retain their names.
 
 ## Compatibility with previously published migration files
 
 Earlier native migrations used `tenancy_native_meta`,
 `tenancy_native_tenants`, and `tenancy_native_domains`. The installer
 preserves rather than overwrites prior files, and refuses the old paths or
-changed migration bodies. All five migration basenames remain unchanged,
+changed migration bodies. The five original migration basenames remain unchanged,
 including `0001_create_tenants` and `0002_create_domains`, so Laravel's filename-based
 ledger does not treat relocated files as new migrations. New templates reject
 existing legacy or overlapping registry tables before their DDL; opening or
@@ -472,7 +472,7 @@ with the same isolated test account, then run the matching legacy test:
 
 Run in a disposable local checkout. The installer tests create a fresh
 Laravel app, publish twice, run ordinary central migration twice, check
-the five original ledger names, initialize V4, reopen the named central target,
+the five original ledger names and the runtime tables, initialize V4, reopen the named central target,
 and launch independent processes for concurrent writes and quarantine.
 Keep the V1 registry fixture separate.
 

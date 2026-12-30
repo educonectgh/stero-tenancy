@@ -82,12 +82,27 @@ impl TenantDatabases {
         registry: Arc<SqliteRegistry>,
         schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,
     ) -> laravel::Result<Self> {
+        Self::schemas(&RegistryHandle::Legacy(registry), schemas).await
+    }
+
+    /// Bind pre-provisioned tenant schemas to the protected registry.
+    pub async fn postgres_schema_native(
+        admission: &crate::durable::NativeAdmission,
+        schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,
+    ) -> laravel::Result<Self> {
+        Self::schemas(admission.runtime().registry(), schemas).await
+    }
+
+    async fn schemas(
+        registry: &RegistryHandle,
+        schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,
+    ) -> laravel::Result<Self> {
         let attempt = registry
-            .verifier()
+            .verifier()?
             .attempt(crate::audit::Action::Catalog, None, None);
         attempt.finish(
             Self::open_postgres(
-                &RegistryHandle::Legacy(registry.clone()),
+                registry,
                 schemas
                     .into_iter()
                     .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
@@ -150,8 +165,8 @@ impl TenantDatabases {
                 )
                 .into());
             }
-            if let Some(schema) = schema {
-                if !identifier(&schema)
+            if let Some(ref schema) = schema {
+                if !identifier(schema)
                     || schema.starts_with("pg_")
                     || matches!(schema.as_str(), "public" | "information_schema")
                     || !schema_names.insert(schema.clone())
@@ -173,6 +188,14 @@ impl TenantDatabases {
             // letters, digits and underscores. Check each physical pool session.
             let mut writer = ConnectionConfig::postgres(options.clone());
             if matches!(registry, RegistryHandle::Native(_)) {
+                let namespace = match schema {
+                    None => "pg_catalog.current_schema()='public'".to_owned(),
+                    Some(schema) => format!("pg_catalog.has_schema_privilege('{schema}', 'USAGE')
+                        AND NOT pg_catalog.has_schema_privilege('{schema}', 'CREATE')
+                        AND NOT EXISTS (SELECT FROM pg_catalog.pg_namespace
+                            WHERE nspname <> '{schema}' AND nspname !~ '^pg_' AND nspname <> 'information_schema'
+                            AND pg_catalog.has_schema_privilege(oid, 'USAGE'))"),
+                };
                 writer = writer.initialize(laravel::db::AssertSqlSafe(format!(
                     "SELECT 1 / CASE WHEN EXISTS (
                         SELECT FROM pg_catalog.pg_roles r
@@ -182,7 +205,7 @@ impl TenantDatabases {
                         AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member=r.oid)
                         AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP')
                         AND NOT pg_catalog.has_schema_privilege('public','CREATE')
-                        AND pg_catalog.current_schema()='public'
+                        AND {namespace}
                     ) THEN 1 ELSE 0 END", options.username, database)));
             }
             bindings.push((tenant, name, writer, read_config));

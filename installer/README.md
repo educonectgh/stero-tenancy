@@ -6,7 +6,7 @@ reconcile the files and each tenant's migration history before publishing.
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, five native central schema
+`src/models/domain.rs`, `src/routes/tenant.rs`, six native central schema
 templates in `database/migrations/`, and an empty
 `database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. With the
@@ -73,8 +73,8 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants`, `domains`, and the staged lease, fleet and receipt tables. They do not create `tenancy_fields`, mint a store
-ID, or change the selected durable authority.
+`tenants`, `domains` and the lease, fleet, receipt, queue and sync tables.
+Only the authorized application command enrolls the fresh store.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
 owned by the tenancy package. Do not edit its published migration, add an
@@ -111,21 +111,19 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-After the five central migrations, use the existing [protected administrative
+After the six central migrations, use the existing [protected administrative
 procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
 on a fresh, isolated central database. The operator verifies the complete
 target inventory, provisions protected storage outside the database and
-explicitly initializes under an authorized central grant. Reopen on subsequent
-starts. Never retry initialization to repair an open failure. The
-[compiled fixture](tests/support/published.rs) exercises this sequence with
-synthetic data. Keep the administrative integration out of provider boot.
-Automatic durable activation awaits Phase 7.
+runs the application command below. Native V5 is the default for fresh
+installs on one trusted Linux host. Application startup never initializes it.
 
-## Enable central schema installation
-
-The separate in-app `tenancy:install` command manages the `tenancy_fields`
-schema. Skip it unless that schema is needed. It cannot initialize the
-registry. To authorize it, make `tenancy` mutable and edit
+Use a private existing parent directory for `tenancy.protection_directory`
+(default `storage/tenancy`). Leave the final directory absent for first use.
+SQLite requires a private central file (0600) in a private directory (0700).
+For servers configure `tenancy.writer_connection` with a separate restricted
+Laravel connection and [grant only runtime access](../tests/support/native_writer.rs)
+after migration. To authorize installation, make `tenancy` mutable and edit
 `tenancy.installation` before `config.set(tenancy)`. The allowlist starts empty.
 Move any previous standalone `CentralTenancy` settings here as a unit.
 Two populated sections fail boot. Reinstall preserves customized files.
@@ -177,33 +175,24 @@ tenant database names must be distinct within a server-driver family, and
 SQLite central and tenant files must be physically distinct. Protect the
 configuration, file paths and environment from untrusted callers.
 
-Run from the application directory:
+Run from the application directory with independent schema writers stopped.
 
 ```sh
+cargo run --locked -- migrate --database central
 cargo run --locked -- tenancy:install
 ```
 
-The command checks the real and effective Unix UID, rejects an existing
-scope or invalid connection, verifies the connected database/account,
-locks package schema installation and uses Laravel's native transaction
-and schema builder for the two protected-field migrations. It does not
-run the application's entire registered migration set, which may contain
-tenant migrations. Existing V1 data is retained, V2 installs are no-ops,
-and an unexpected layout is rejected. Run offline without independent
-schema writers. The MySQL or MariaDB installation account needs a direct
-database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
-For a pending schema migration it additionally checks direct CREATE, ALTER and
-INSERT privileges before the first DDL. When MySQL enables partial revokes,
-use explicit database grants because global grants can hide restrictions.
-PostgreSQL checks public schema USAGE, CREATE for a missing table, and
-ownership rights for a pending ALTER. A current schema needs no ownership. A
-central-only PostgreSQL installer does not need CREATEDB. SQLite requires
-effective read/write file access and write/search directory access.
-PostgreSQL and SQLite use transactional DDL; MySQL and
-MariaDB can implicitly commit, so inspect the schema after interruption
-before retrying. Keep a separately authorized manual migration role for
-unrelated application schema. Selecting a configured Laravel default does not
-create the central registry or provision tenant databases.
+The second command checks both Unix UIDs, scope, database identity and tenant
+separation under the installation lock. Running it consents to initialize a
+genuinely empty migrated registry. Repeat runs verify existing protection and
+registry state. Preserve both after any interruption. Stop workers and follow
+[offline recovery](../docs/NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery)
+for missing, inconsistent or pending protection. Never provision replacement
+state to bypass a failed open. Historical stores require separate review.
+
+Only standalone protected-field schema installations use `tenancy_fields`.
+Existing tables and records stay in place. Native tenant metadata is held in
+the registry.
 
 Applications with a custom `CentralSchema` adapter can still use
 `.with_schema(verifier, store)` instead. Leave the central config disabled

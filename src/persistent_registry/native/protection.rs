@@ -94,6 +94,15 @@ fn target(config: &ConnectionConfig) -> laravel::Result<String> {
 }
 
 impl NativeProtection {
+    pub(crate) fn matches_binding(
+        &self,
+        directory: &Path,
+        active: &ConnectionConfig,
+        configured: &ConnectionConfig,
+    ) -> laravel::Result<bool> {
+        self.dir()?;
+        Ok(self.directory == directory && target(active)? == target(configured)?)
+    }
     pub(super) fn worker_guard(&self, store: &str) -> laravel::Result<PathBuf> {
         self.dir()?;
         super::super::recovery::guard(&self.directory.join("state"), store, false)
@@ -239,6 +248,7 @@ impl NativeProtection {
                 crate::provider::central::verify_target(tx, db.configuration(), file.as_ref())
                     .await?;
                 verify_columns(tx, reviewed.version).await?;
+                super::verify_runtime(tx, reviewed.version, false).await?;
                 let row = marker(tx, reviewed.version).await?;
                 if row.store_id != reviewed.store_id || row.serial != proven_serial {
                     return Err(invalid());

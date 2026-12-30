@@ -122,7 +122,7 @@ impl RegistryHandle {
     }
 }
 
-/// Explicit V5 admission for experiments with dedicated tenant databases.
+/// Trusted application manager for an enrolled store. Keep it out of tenant handlers.
 /// Never bind a staging copy of an authoritative registry.
 /// The host must enforce exclusive ownership and authorize each candidate.
 /// Uncertain leases remain quarantined. No remote release is available.
@@ -133,7 +133,10 @@ pub struct NativeAdmission {
 }
 
 impl NativeAdmission {
-    pub fn new(authority: Authority, registry: Arc<NativeRegistry>) -> laravel::Result<Self> {
+    pub(crate) fn new(
+        authority: Authority,
+        registry: Arc<NativeRegistry>,
+    ) -> laravel::Result<Self> {
         let verifier = registry.admission_verifier()?;
         verifier.require_central()?;
         if !authority.verifier().same(verifier) {
@@ -163,8 +166,27 @@ impl NativeAdmission {
         self.runtime().authorize(candidate)
     }
 
-    pub(crate) fn registry(&self) -> &Arc<NativeRegistry> {
+    /// Trusted management access. Individual operations still require central scope.
+    pub fn registry(&self) -> &Arc<NativeRegistry> {
         &self.registry
+    }
+
+    /// Execute an authorized operator action without exposing the issuer to the container.
+    pub async fn central<T>(
+        &self,
+        action: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<T> {
+        crate::run_central(self.authority.grant_central()?, action).await?
+    }
+
+    /// Register a newly published identity locally. This grants no access.
+    pub async fn refresh(&self, id: &TenantId) -> laravel::Result<()> {
+        self.authority.verifier().require_central()?;
+        self.runtime().registry().active(id).await?;
+        if self.authority.verifier().snapshot_tenant(id).is_err() {
+            self.authority.activate(id)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn issuer(&self) -> &Authority {

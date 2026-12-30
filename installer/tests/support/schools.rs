@@ -11,21 +11,13 @@ use laravel::{
     str::Uuid,
 };
 use rust_tenancy_lab::{
-    Authority, TenantId,
-    durable::{
-        DurableAuthority,
-        console::{CommandOutput, FleetConsole, Operator},
-    },
-    persistent_registry::{SqliteRegistry, TenantMetadata, fleet::*},
-    provider::{
-        ConfiguredTenantConnection, Facility, RunPermission, Selection,
-        TenancyConfig,
-    },
-    resources::Disk,
-    run_central,
+    TenancyManager, TenantId,
+    durable::console::{CommandOutput, FleetConsole, Operator},
+    persistent_registry::{TenantMetadata, fleet::*},
+    provider::{ConfiguredTenantConnection, Facility, RunPermission, Selection, TenancyConfig},
 };
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, pin::Pin, sync::Arc, time::Duration};
+use std::{path::PathBuf, pin::Pin, sync::Arc};
 
 laravel::db::migrations!(fn tenant_files = "database/migrations/tenant");
 
@@ -67,6 +59,9 @@ pub fn configure(config: &mut Config, tenancy: &mut TenancyConfig) {
     let central = servers::configure(tenancy);
     #[cfg(not(feature = "servers"))]
     let central = sqlite(root().join("central.sqlite"));
+    tenancy.protection_directory = root().join("protection");
+    #[cfg(feature = "servers")]
+    servers::writer(&mut config.database, tenancy);
     config.database.default = "central".into();
     config.database.add_connection("central", central);
     tenancy.installation.install_uids = vec![UID];
@@ -74,10 +69,12 @@ pub fn configure(config: &mut Config, tenancy: &mut TenancyConfig) {
         .extensions
         .push(Selection::new(Facility::Fleet, "schools"));
     #[cfg(not(feature = "servers"))]
-    {
+    if file(A).exists() && file(B).exists() {
         tenancy.reports.tenants = vec![(A.into(), file(A)), (B.into(), file(B))];
     }
-    tenancy.reports.permissions = vec![RunPermission::new::<Report>(UID, A, &[])];
+    if !tenancy.reports.servers.is_empty() || !tenancy.reports.tenants.is_empty() {
+        tenancy.reports.permissions = vec![RunPermission::new::<Report>(UID, A, &[])];
+    }
 }
 
 #[derive(laravel::db::FromRow)]
@@ -136,87 +133,85 @@ impl SqliteTemplate for Schools {
     }
 }
 
-async fn pool(registry: Arc<SqliteRegistry>) -> Result<Pool<SqliteFiles<Schools>>> {
-    let disk = Disk::new(registry.clone(), &root().join("disk"), "private", "tenant")?;
-    let backend = SqliteFiles::new(registry.clone(), &root().join("db"), "v1", Schools)?;
-    let config = PoolConfig {
-        name: "schools".into(),
-        plan: "basic".into(),
-        region: "gh".into(),
-        minimum: 1,
-        target: 2,
-        concurrency: 1,
-        lifetime: Duration::from_secs(3600),
-        fallback: Fallback::Provision,
-        defaults: TenantMetadata::default(),
-    };
-    Pool::open(registry, config, backend, Arc::new(disk)).await
+#[cfg(not(feature = "servers"))]
+fn backend(manager: &TenancyManager, _: &TenantId) -> Result<SqliteFiles<Schools>> {
+    SqliteFiles::native(manager, &root().join("db"), "v1", Schools)
 }
+#[cfg(feature = "servers")]
+use servers::backend;
 
-pub async fn operations() -> Result<FleetConsole> {
-    let issuer = Authority::new();
-    issuer.activate(&id(A))?;
-    issuer.activate(&id(B))?;
-    run_central(issuer.grant_central()?, async {
-        let registry = Arc::new(
-            SqliteRegistry::open_sqlite(&issuer.verifier(), root().join("registry.sqlite")).await?,
-        );
-        let fleet = FleetConsole::new(
-            DurableAuthority::new(issuer.clone(), registry.clone())?,
-            Arc::new(Schools),
-        );
-        #[cfg(feature = "servers")]
-        {
-            servers::operations(registry, fleet)
-        }
-        #[cfg(not(feature = "servers"))]
-        {
-            Ok(fleet.with_lifecycle(
-                Arc::new(pool(registry).await?),
-                tenant_files(),
-                vec![],
-                vec![],
-            ))
-        }
-    })
-    .await?
+pub async fn operations(manager: TenancyManager) -> Result<FleetConsole> {
+    let targets = manager
+        .central(async {
+            let mut targets = Vec::new();
+            for (index, value) in [A, B].into_iter().enumerate() {
+                let record = manager.registry().get(&id(value)).await?.unwrap();
+                targets.push((
+                    record.revision().clone(),
+                    Uuid::from_u128(800 + index as u128),
+                ));
+            }
+            Ok(targets)
+        })
+        .await?;
+    FleetConsole::native_migrations(
+        manager,
+        Arc::new(Schools),
+        targets,
+        Arc::new(tenant_files().into()),
+        backend,
+    )
 }
 
 #[cfg(test)]
 #[tokio::test]
 async fn prepare_schools() -> Result<()> {
-    let issuer = Authority::new();
-    run_central(issuer.grant_central()?, async {
-        let registry = Arc::new(
-            SqliteRegistry::create_sqlite(&issuer.verifier(), root().join("registry.sqlite"))
-                .await?,
-        );
-        #[cfg(not(feature = "servers"))]
-        registry.install_lifecycle().await?;
-        #[cfg(feature = "servers")]
-        {
-            servers::prepare(registry).await?;
-        }
-        #[cfg(not(feature = "servers"))]
-        {
-            let pool = pool(registry).await?;
-            for (name, value) in [("a", A), ("b", B)] {
-                let signup = Registration {
-                    request_id: format!("signup-{name}"),
-                    external: name.into(),
-                    domain: None,
-                    metadata: TenantMetadata::default(),
-                };
-                assert!(matches!(
-                    pool.create_with_id(&signup, &id(value)).await?,
-                    Claim::Active(_)
-                ));
-            }
-        }
-        Ok(())
-    })
-    .await?
+    #[cfg(feature = "servers")]
+    servers::prepare().await?;
+    Ok(())
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn create_schools() -> Result<()> {
+    let app = crate::configure().create();
+    let config = app.config();
+    let settings = config.section::<TenancyConfig>();
+    let manager = settings
+        .open_registry(&config.database, &std::env::current_dir()?)
+        .await?;
+    manager
+        .central(async {
+            for (index, value) in [A, B].into_iter().enumerate() {
+                let tenant = id(value);
+                let pool = NativePool::open(&manager, backend(&manager, &tenant)?)?;
+                let ready = pool
+                    .replenish(&tenant, Uuid::from_u128(900 + index as u128))
+                    .await?;
+                let record = pool.claim(&ready, &TenantMetadata::default()).await?;
+                assert_eq!(record.tenant_id(), &tenant);
+                manager.refresh(&tenant).await?;
+                manager.observe(&tenant).await?;
+                manager
+                    .registry()
+                    .replace_domains(
+                        record.revision(),
+                        &[if value == A {
+                            "first.test"
+                        } else {
+                            "second.test"
+                        }],
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[cfg(all(test, not(feature = "servers")))]
+#[path = "application.rs"]
+mod application;
 
 #[cfg(test)]
 #[tokio::test]
@@ -251,7 +246,7 @@ async fn verify_schools() -> Result<()> {
     {
         let db = DatabaseManager::new(&Database::default(), ".").connect(connection)?;
         assert_eq!(db.schema().has_table("records").await?, migrated);
-        assert_eq!(db.schema().has_table("tenancy_fields").await?, central);
+        assert!(!db.schema().has_table("tenancy_fields").await?);
         assert_eq!(db.schema().has_table("central_only").await?, central);
         assert_eq!(
             db.schema().has_table("migrations").await?,
@@ -270,7 +265,7 @@ async fn verify_schools() -> Result<()> {
                 db.query("SELECT COUNT(*) FROM tenancy_meta")
                     .scalar::<i64>()
                     .await?,
-                Some(0)
+                Some(1)
             );
         }
         db.close().await;

@@ -1,6 +1,23 @@
 # ADR-007 — Driver-independent durable registry contracts
 
-**Status:** Proposed for owner review; step 1 of the approved roadmap.
+**Status:** Approved for fresh single-host installations on 2026-12-30.
+
+The application runs `migrate --database central` and then `tenancy:install`.
+The latter provides explicit enrollment consent under the existing operator
+and lock checks. Startup only opens the protected registry. For rollback,
+stop workers and preserve the database and protection directory as a pair.
+Revert the application and package together before accepting traffic.
+Never let an older authority serve an enrolled database. Transition of an
+existing installation requires separate approval.
+
+**2026-12-30 verification scope.** Initial enrollment targets fresh stores
+on one trusted Linux application host. All processes must share the same
+local protection directory and worker lock. The database server may be
+remote. Network filesystems, independent application hosts and promotion
+of a staging copy are outside this scope. Preserve historical stores for
+inspection. Never use an identity snapshot as authority for live work.
+The sixth Laravel migration publishes the existing replay and synchronization
+schema without changing the first five migration identities.
 
 **Owner decision, 2026-12-30.** The final installer and provider will use
 one native authority. This supersedes any expectation that host-owned

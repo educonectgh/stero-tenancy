@@ -126,8 +126,32 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         leases::migrate(&db).await?;
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
-        crate::queue::replay::install_native(&db).await?;
-        crate::persistent_registry::sync::install_native(&db).await?;
+        if driver == Driver::Sqlite {
+            assert!(
+                StoreFormat::Admission
+                    .initialize(&protection, &a.verifier(), &config, &[])
+                    .await
+                    .is_err()
+            );
+        }
+        crate::queue::replay::runtime::migrate(&db).await?;
+        if driver == Driver::Sqlite {
+            assert!(crate::queue::replay::runtime::migrate(&db).await.is_err());
+            db.query("INSERT INTO tenancy_queue_steps VALUES ('prior-installation', 1)")
+                .statement()
+                .await?;
+            for format in [StoreFormat::Receipts, StoreFormat::Admission] {
+                assert!(
+                    format
+                        .initialize(&protection, &a.verifier(), &config, &[])
+                        .await
+                        .is_err()
+                );
+            }
+            db.query("DELETE FROM tenancy_queue_steps WHERE dispatch='prior-installation'")
+                .statement()
+                .await?;
+        }
         fixture::grant(&db).await?;
         let registry = StoreFormat::Admission
             .initialize(&protection, &a.verifier(), &config, &[])
@@ -860,6 +884,64 @@ async fn exercise_admission(
         })
         .await?
     };
+    #[cfg(feature = "postgres")]
+    if std::env::var("TENANCY_TEST_TENANT_DRIVER").as_deref() == Ok("postgres") {
+        shared_postgres(&issuer, &admission, &one, &two).await?;
+    }
+    let (stores, monitor) = run_central(issuer.grant_central()?, async {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = root.join("cache");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)?;
+        let stores = vec![admission.sqlite_store("cache", &file, None).await?];
+        #[cfg(feature = "redis")]
+        let stores = if std::env::var_os("TENANCY_TEST_TENANT_DRIVER").is_some() {
+            use laravel::config::redis::{ConnectionConfig as Endpoint, Redis};
+            let mut stores = stores;
+            let mut config = Redis::default();
+            config.add_connection("cache", Endpoint::new(std::env::var("TENANCY_REDIS_URL")?));
+            let manager = laravel::redis::RedisManager::new(&config);
+            stores.push(admission.redis_store(&manager, "cache")?);
+            stores
+        } else {
+            stores
+        };
+        Ok::<_, laravel::Error>((stores, admission.monitor()?))
+    })
+    .await??;
+    for (id, first_visit) in [(&one, true), (&two, true), (&one, false)] {
+        run_durable_tenant(grant(id).await?, async {
+            for store in &stores {
+                let cache = store.cache();
+                assert_eq!(
+                    cache.get("same").await?.as_deref(),
+                    (!first_visit).then_some(id.as_str())
+                );
+                cache
+                    .put(
+                        "same",
+                        id.as_str(),
+                        None,
+                        std::time::Duration::from_secs(300),
+                    )
+                    .await?;
+            }
+            assert_eq!(
+                monitor.tenant_events().await?.len(),
+                usize::from(!first_visit)
+            );
+            monitor
+                .record_tenant(crate::resources::monitoring::EventKind::Trace {
+                    outcome: crate::resources::Outcome::Success,
+                    elapsed_ms: 1,
+                })
+                .await
+        })
+        .await?;
+    }
     let denied: laravel::Result<()> = run_durable_tenant(grant(quarantined).await?, async {
         panic!("quarantined handler polled")
     })
@@ -1086,6 +1168,138 @@ async fn exercise_admission(
 #[derive(FromRow)]
 struct Marker {
     marker: String,
+}
+
+#[cfg(feature = "postgres")]
+async fn shared_postgres(
+    issuer: &Authority,
+    admission: &crate::durable::NativeAdmission,
+    one: &TenantId,
+    two: &TenantId,
+) -> laravel::Result<()> {
+    use crate::database::{SharedPostgresDatabases, SharedSchema, SharedTable, TenantDatabases};
+    use laravel::config::database::{PostgresOptions, SslMode};
+    let options = PostgresOptions::new()
+        .host("127.0.0.1")
+        .port(std::env::var("TENANCY_NATIVE_POSTGRES_PORT")?.parse()?)
+        .ssl_mode(SslMode::Disable);
+    let tenants = [(one, "a", "A"), (two, "b", "B")];
+    let (rows, schemas) = run_central(issuer.grant_central()?, async {
+        let manifest = SharedSchema::new([SharedTable::direct("shared_records", "tenant_role")])?;
+        let shared = options.clone().database("tenancy_shared");
+        let admin = laravel::db::DatabaseManager::new(&Database::default(), ".").connect(
+            ConnectionConfig::postgres(
+                shared
+                    .clone()
+                    .username("postgres")
+                    .password(std::env::var("TENANCY_PROVISION_TEST_PASSWORD")?),
+            ),
+        )?;
+        for sql in manifest.policy_statements() {
+            admin
+                .query(laravel::db::AssertSqlSafe(sql))
+                .statement()
+                .await?;
+        }
+        admin.close().await;
+        let rows = SharedPostgresDatabases::native(
+            admission,
+            tenants.map(|(id, key, _)| {
+                (
+                    id.clone(),
+                    key.to_owned(),
+                    shared
+                        .clone()
+                        .username(format!("shared_{key}_user"))
+                        .password(format!("shared-fixture-{key}")),
+                )
+            }),
+            manifest,
+        )
+        .await?;
+        let schemas = TenantDatabases::postgres_schema_native(
+            admission,
+            tenants.map(|(id, key, _)| {
+                (
+                    id.clone(),
+                    key.to_owned(),
+                    options
+                        .clone()
+                        .database("tenancy_schemas")
+                        .username(format!("schema_{key}_user"))
+                        .password(format!("fixture-schema-{key}")),
+                    format!("tenant_{key}"),
+                )
+            }),
+        )
+        .await?;
+        Ok::<_, laravel::Error>((rows, schemas))
+    })
+    .await??;
+    for (id, key, marker) in tenants {
+        let grant = run_central(issuer.grant_central()?, async {
+            Ok::<_, laravel::Error>(admission.authorize(admission.observe(id).await?)?)
+        })
+        .await??;
+        crate::durable::run_durable_tenant(grant, async {
+            let other = if key == "a" { "b" } else { "a" };
+            assert!(rows.connection(other).is_err());
+            assert!(schemas.connection(other).is_err());
+            let row = rows.current()?;
+            let schema = schemas.current()?;
+            assert_eq!(
+                row.find::<Marker>("shared_records", 1)
+                    .await?
+                    .unwrap()
+                    .marker,
+                marker
+            );
+            assert_eq!(
+                schema.find::<Marker>("records", 1).await?.unwrap().marker,
+                format!("schema-{marker}")
+            );
+            assert_eq!(
+                schema
+                    .update_text("records", 1, "marker", &format!("schema-{marker}"))
+                    .await?,
+                1
+            );
+            assert_eq!(
+                row.update_text("shared_records", 1, "marker", marker)
+                    .await?,
+                1
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+        // A rejected SQL statement deliberately retains an operation lease.
+        // Probe the PostgreSQL role directly, outside the managed transaction.
+        let probe = laravel::db::DatabaseManager::new(&Database::default(), ".").connect(
+            ConnectionConfig::postgres(
+                options
+                    .clone()
+                    .database("tenancy_schemas")
+                    .username(format!("schema_{key}_user"))
+                    .password(format!("fixture-schema-{key}")),
+            ),
+        )?;
+        let denied = if key == "a" {
+            "SELECT marker FROM tenant_b.records"
+        } else {
+            "SELECT marker FROM tenant_a.records"
+        };
+        assert!(probe.query(denied).scalar::<String>().await.is_err());
+        probe.close().await;
+        assert!(
+            run_central(
+                issuer.grant_central()?,
+                admission.registry().drain_status(id)
+            )
+            .await??
+            .is_drained()
+        );
+    }
+    Ok(())
 }
 
 type Binding = (TenantId, String, std::path::PathBuf);
@@ -1325,9 +1539,9 @@ async fn runtime(
         &[id.clone(), stale.tenant_id().clone()],
     )
     .await?
-    .native_resources("runtime", disk.path())
+    .resources("runtime", disk.path())
     .await?
-    .native_queue(
+    .queue(
         "proof",
         "proof",
         QueueKeys::new("key".into(), Encrypter::new([4; 32], Cipher::Aes256Gcm)?)?,
@@ -1473,7 +1687,7 @@ async fn runtime(
         Selection::new(Facility::Cache, "runtime"),
         Selection::new(Facility::Filesystem, "runtime"),
     ];
-    let provider = provider.native_ingress(|| Membership, |v| Pipeline::new(v.clone(), vec![]));
+    let provider = provider.ingress(|| Membership, |v| Pipeline::new(v.clone(), vec![]));
     let db = root.path().join("worker.sqlite");
     let app = Application::configure()
         .replace_env(Env::default())

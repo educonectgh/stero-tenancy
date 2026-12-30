@@ -40,7 +40,13 @@ impl SharedPostgresDatabases {
                     .into_iter()
                     .map(|name| SharedTable::direct(name, OWNER_COLUMN)),
             )?;
-            Self::open(&registry, databases, schema, false).await
+            Self::open(
+                &RegistryHandle::Legacy(registry.clone()),
+                databases,
+                schema,
+                false,
+            )
+            .await
         }
         .await;
         attempt.finish(result)
@@ -57,16 +63,39 @@ impl SharedPostgresDatabases {
         let attempt = registry
             .verifier()
             .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::open(&registry, databases, schema, true).await)
+        attempt.finish(
+            Self::open(
+                &RegistryHandle::Legacy(registry.clone()),
+                databases,
+                schema,
+                true,
+            )
+            .await,
+        )
+    }
+
+    /// Apply generated-policy checks under protected admission.
+    pub async fn native(
+        admission: &crate::durable::NativeAdmission,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        schema: SharedSchema,
+    ) -> laravel::Result<Self> {
+        let runtime = admission.runtime();
+        let attempt =
+            runtime
+                .registry()
+                .verifier()?
+                .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(Self::open(runtime.registry(), databases, schema, true).await)
     }
 
     async fn open(
-        registry: &Arc<SqliteRegistry>,
+        registry: &RegistryHandle,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
         schema: SharedSchema,
         strict: bool,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         let databases: Vec<_> = databases.into_iter().collect();
         if databases.is_empty() {
             return Err(Error::new(
@@ -80,7 +109,7 @@ impl SharedPostgresDatabases {
             .map(|(tenant, _, options)| (tenant.clone(), options.username.clone()))
             .collect();
         let inner = TenantDatabases::open_postgres(
-            &RegistryHandle::Legacy(registry.clone()),
+            registry,
             databases
                 .into_iter()
                 .map(|(tenant, name, options)| (tenant, name, options, None)),

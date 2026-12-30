@@ -26,7 +26,7 @@ This selects UUIDv7 keys and dedicated SQLite tenant databases. Laravel's
 configured default remains central. For a named connection, make `tenancy`
 mutable and set `tenancy.database.central_connection = Some("central".into());`.
 
-1. Check the [driver and strategy](docs/TENANCY_CONFIG.md). With the central
+1. Check the [driver and strategy](docs/TENANCY_CONFIG.md). With all six central
    migrations registered and a reviewed connection named `central`, run
    `cargo run --locked -- migrate --database central`.
 2. Have an authorized operator [initialize the empty store](installer/README.md#secure-initialization)
@@ -35,7 +35,8 @@ mutable and set `tenancy.database.central_connection = Some("central".into());`.
    inside authorized central operations. Configure [identification and workers](docs/TENANCY_CONFIG.md#http-and-queues)
    and [tenant commands](docs/TENANT_COMMANDS.md) for approved workloads.
 
-**Automatic durable runtime activation remains disabled until Phase 7.**
+Fresh installations on one trusted Linux host use native durable authority.
+Run `cargo run --locked -- tenancy:install` after migration. Boot never enrolls a store.
 Registry writes do not enroll tenants for HTTP, queue or database access.
 The existing application integration remains available. See the
 [release gates](docs/DURABLE_AUTHORITY_READINESS.md) and [project status](docs/PROJECT_STATUS.md).

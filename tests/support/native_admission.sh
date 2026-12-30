@@ -23,6 +23,9 @@ ready() {
     echo "Disposable database did not start" >&2
     exit 1
 }
+start redis:7.4.2 6379 TENANCY_FIXTURE
+export TENANCY_REDIS_URL="redis://127.0.0.1:$port"
+ready podman exec "$id" redis-cli ping
 start postgres:18.7 5432 POSTGRES_PASSWORD
 pg=$id
 export TENANCY_NATIVE_POSTGRES_PORT=$port
@@ -39,6 +42,7 @@ psql_lab() {
     podman exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres "$@"
 }
 ready podman exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+psql_lab < tests/support/postgres_lab.sql
 psql_lab <<'SQL'
 CREATE ROLE tenancy_native LOGIN PASSWORD 'lab_owner';
 CREATE ROLE tenancy_writer LOGIN PASSWORD 'lab_writer';
@@ -107,6 +111,8 @@ for tenant in sqlite postgres mysql mariadb; do
   export TENANCY_TEST_TENANT_DRIVER=$tenant
   for central in sqlite postgres mysql mariadb; do
     if [[ $tenant == postgres ]]; then
+        psql_lab tenancy_shared -c 'DROP POLICY IF EXISTS tenancy_admission ON shared_records' \
+            -c 'DROP POLICY IF EXISTS tenancy_boundary ON shared_records'
         psql_lab lab_first -c "UPDATE records SET marker='first'"
     elif [[ $tenant == mysql ]]; then
         podman exec "$mysql" mysql -uroot -plab_root -e "UPDATE lab_first.records SET marker='first'"
@@ -118,7 +124,9 @@ for tenant in sqlite postgres mysql mariadb; do
     export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MYSQL_PORT
     if [[ $central == mariadb ]]; then export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MARIA_PORT; fi
     echo "Central $central with dedicated $tenant"
-    cargo test --offline --locked --all-features --lib "native_${central}_admission" "${args[@]}"
+    result=$(cargo test --offline --locked --all-features --lib "native_${central}_admission" "${args[@]}") || { echo "$result"; exit 1; }
+    echo "$result"
+    grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored;' <<<"$result"
     if [[ $tenant != mariadb && $central != sqlite ]]; then
         if [[ $central == postgres ]]; then
             psql_lab -c 'DROP DATABASE tenancy_native_admission' \

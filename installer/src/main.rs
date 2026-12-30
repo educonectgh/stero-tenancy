@@ -61,6 +61,12 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         "migrate",
         false,
     ),
+    (
+        "database/migrations/0006_create_native_runtime.rs",
+        include_str!("../templates/create_native_runtime.rs"),
+        "migrate",
+        false,
+    ),
 ];
 
 fn main() -> ExitCode {

@@ -101,7 +101,7 @@ impl FleetConsole {
     }
     /// Bind a trusted set of allocations, each pinned to its own revision and
     /// operation ID. A retry must reuse the original operation identifiers.
-    pub(crate) fn native_migrations<P: crate::persistent_registry::fleet::NativeMaintenance>(
+    pub fn native_migrations<P: crate::persistent_registry::fleet::NativeMaintenance>(
         admission: crate::durable::NativeAdmission,
         operator: Arc<dyn Operator>,
         targets: Vec<(
@@ -159,7 +159,7 @@ impl FleetConsole {
             Box::pin(async move {
                 if request.pending
                     || request.operation != Operation::Migrate
-                    || request.mode != Mode::Apply
+                    || !matches!(request.mode, Mode::Apply | Mode::Preview)
                 {
                     return Err(ScopeError::Conflict.into());
                 }
@@ -180,7 +180,7 @@ impl FleetConsole {
                     admission.registry().verify_current(rev).await?;
                     let local = admission.issuer().verifier().snapshot_tenant(id)?;
                     let steps = steps.for_target(admission.issuer(), id)?;
-                    let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
+                    let plan = Plan::fleet(steps, &[], Operation::Migrate, request.mode)?;
                     if !operator.permit("migrate", &request.args, Some(id)) {
                         return Err(ScopeError::Conflict.into());
                     }
@@ -197,6 +197,10 @@ impl FleetConsole {
                 for ((rev, op, local, plan), pool) in plans.into_iter().zip(pools) {
                     let id = rev.tenant_id().clone();
                     admission.issuer().grant_tenant(local)?;
+                    if request.mode == Mode::Preview {
+                        results.push((id.clone(), pool.preview_migration(&id, &plan).await));
+                        continue;
+                    }
                     let report =
                         pool.apply_migration(rev, op, &plan)
                             .await

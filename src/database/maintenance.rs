@@ -509,7 +509,7 @@ impl SqliteRegistry {
     }
 }
 
-pub(crate) struct Plan<'a> {
+pub struct Plan<'a> {
     native: Option<native::ScopedFiles<'a>>,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(super) schema: Option<server_schema::Task<'a>>,

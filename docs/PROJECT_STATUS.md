@@ -1,5 +1,25 @@
 # Project status
 
+## Native implementation Phase 7 · 2026-12-30
+
+**GO for fresh installations on one trusted Linux application host.** The
+generated provider uses protected V5 admission. Run `migrate --database central`
+then `tenancy:install` as the authorized operator. The six published
+migrations retain the earlier identities and add runtime queue and sync
+tables. Boot does not enroll a store. Repeat installation validates the
+registry and protection state. Preserve both after interruption and follow
+[offline recovery](NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery).
+
+Local evidence combines the [dedicated and shared matrix](../tests/support/native_admission.sh)
+(16 dedicated pairs and both shared PostgreSQL strategies across four central
+engines) with [fresh applications](../installer/tests/support/consumer.rs)
+on SQLite, PostgreSQL, MySQL and MariaDB. The SQLite [application exercise](../installer/tests/support/application.rs)
+covers HTTP and queue isolation. Local CI passed on Rust 1.99.0 and 1.100.1,
+with PostgreSQL, MySQL, MariaDB and Redis service tests. Existing installations,
+multi-host operation, production deployment and publication remain outside
+this decision. Preserve the prior database and protection evidence together.
+Do not serve an enrolled store with older workers.
+
 ## Native implementation Phase 6 · 2026-12-30
 
 The [generated configuration](TENANCY_CONFIG.md) uses one UUID model binding,

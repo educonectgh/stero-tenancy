@@ -102,6 +102,10 @@ impl Selection {
 /// middleware and run no migrations. Use [Self::uuid] with the published models.
 #[derive(Clone)]
 pub struct TenancyConfig {
+    /// Private, persistent directory shared by all cooperating local processes.
+    pub protection_directory: std::path::PathBuf,
+    /// Named restricted Laravel connection for a server-backed registry.
+    pub writer_connection: Option<String>,
     pub identity: TenancyProfile,
     pub database: DatabaseSettings,
     /// Optional operator access for the separate central schema command.
@@ -147,6 +151,8 @@ impl TenancyConfig {
     /// Use a custom key, namespace or generation policy.
     pub fn new(identity: TenancyProfile) -> Self {
         Self {
+            protection_directory: "storage/tenancy".into(),
+            writer_connection: None,
             identity,
             database: DatabaseSettings::default(),
             installation: Default::default(),
@@ -160,6 +166,100 @@ impl TenancyConfig {
         self.extensions
             .iter()
             .any(|entry| entry.facility == facility)
+    }
+
+    pub(super) async fn install_registry(
+        &self,
+        database: &Database,
+        base: &std::path::Path,
+        authority: &Authority,
+    ) -> laravel::Result<()> {
+        use super::central::InstallError;
+        self.registry(database, base, true, authority)
+            .await
+            .map(drop)
+            .map_err(|error| {
+                if error.is::<InstallError>() {
+                    error
+                } else {
+                    InstallError::Recovery.into()
+                }
+            })
+    }
+
+    /// Open the enrolled store without creating files, migrations or credentials.
+    pub async fn open_registry(
+        &self,
+        database: &Database,
+        base: &std::path::Path,
+    ) -> laravel::Result<crate::durable::NativeAdmission> {
+        self.registry(database, base, false, &Authority::new())
+            .await
+    }
+
+    async fn registry(
+        &self,
+        database: &Database,
+        base: &std::path::Path,
+        initialize: bool,
+        issuer: &Authority,
+    ) -> laravel::Result<crate::durable::NativeAdmission> {
+        self.validate_database_connections_at(database, Some(&self.installation), base)?;
+        let central = self
+            .installation
+            .resolve_connection(database, &self.database, base)?;
+        let writer = self
+            .writer_connection
+            .as_ref()
+            .map(|name| {
+                let writer = database
+                    .connections
+                    .get(name)
+                    .ok_or_else(|| invalid("missing restricted tenancy writer connection"))?;
+                super::central_source::normalize(writer, Some(base))
+            })
+            .transpose()?;
+        if !matches!(central.source, Source::Sqlite(_)) && writer.is_none() {
+            return Err(invalid(
+                "configure tenancy.writer_connection for the restricted central writer",
+            ));
+        }
+        let path = base.join(&self.protection_directory);
+        let mut inventory: Vec<_> = self
+            .reports
+            .servers
+            .iter()
+            .map(|(_, db)| db.clone())
+            .collect();
+        if let Some(template) = &self.database.tenant_template {
+            inventory.push(database.connections[template].clone());
+        }
+        let initialize = initialize && !path.try_exists()?;
+        let protection = if initialize {
+            NativeRegistry::check_fresh(&central, &inventory).await?;
+            NativeProtection::provision(&path, writer)?
+        } else {
+            NativeProtection::load(&path, writer).map_err(|_| invalid("missing or insecure tenancy protection directory; verify installation and recovery state"))?
+        };
+        crate::run_central(issuer.grant_central()?, async {
+            let store = if initialize {
+                StoreFormat::Admission
+                    .initialize(&protection, &issuer.verifier(), &central, &inventory)
+                    .await?
+            } else {
+                StoreFormat::Admission
+                    .open(&protection, &issuer.verifier(), &central, &inventory)
+                    .await?
+            };
+            for row in store.list().await? {
+                if row.is_active() {
+                    self.identity.checked_id(row.tenant_id().clone())?;
+                    issuer.activate(row.tenant_id())?;
+                }
+            }
+            crate::durable::NativeAdmission::new(issuer.clone(), Arc::new(store))
+        })
+        .await?
     }
 
     pub fn validate(&self) -> laravel::Result<()> {
@@ -403,6 +503,35 @@ struct RegistrationResult(Option<String>);
 struct ConfiguredProviderRegistered(bool);
 
 impl ConfiguredTenancyProvider {
+    /// Register application services against one already-opened registry.
+    pub fn from_registry(registry: crate::durable::NativeAdmission) -> Self {
+        Self {
+            native: Some(registry),
+            ..Self::default()
+        }
+    }
+
+    /// Register trusted operator commands without publishing an issuer in the container.
+    pub fn fleet<F, Fut>(self, name: &str, factory: F) -> Self
+    where
+        F: Fn(crate::TenancyManager) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<crate::durable::console::FleetConsole>>
+            + Send
+            + 'static,
+    {
+        let factory = Arc::new(factory);
+        self.extension(Facility::Fleet, name, move |app, _| {
+            let factory = factory.clone();
+            app.singleton(move |app| {
+                let factory = factory.clone();
+                async move {
+                    let registry = app.resolve::<super::run::OpenRegistry>().await?;
+                    factory(registry.0.clone()).await
+                }
+            });
+            Ok(())
+        })
+    }
     /// Supply the existing explicitly authorized schema adapter without
     /// registering a second console provider. This does not issue a grant.
     #[must_use]
@@ -443,7 +572,7 @@ impl ConfiguredTenancyProvider {
     /// }
     /// ```
     #[must_use]
-    pub fn ingress<D: Directory, P: Policy>(
+    fn gateway<D: Directory, P: Policy>(
         mut self,
         factory: impl Fn(&TenancyConfig) -> laravel::Result<(Authority, D, P, Pipeline)>
         + Send
@@ -456,12 +585,9 @@ impl ConfiguredTenancyProvider {
             let (issuer, directory, policy, pipeline) = factory(settings)?;
             let gateway = Gateway::new(issuer, directory, policy, config, pipeline)
                 .map_err(|_| ScopeError::Conflict)?;
-            let gateway = match &native {
-                Some(admission) => gateway
-                    .with_admission(admission)
-                    .map_err(|_| ScopeError::Conflict)?,
-                None => gateway,
-            };
+            let gateway = gateway
+                .with_admission(native.as_ref().ok_or(ScopeError::Missing)?)
+                .map_err(|_| ScopeError::Conflict)?;
             app.middleware().prepend(Ingress(Arc::new(gateway)));
             Ok(())
         };
@@ -470,7 +596,7 @@ impl ConfiguredTenancyProvider {
     }
 
     // Keep the issuer out of Laravel's general-purpose container.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) async fn native(
         protection: &NativeProtection,
         central: &ConnectionConfig,
@@ -535,12 +661,7 @@ impl ConfiguredTenancyProvider {
         })
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn native_resources(
-        self,
-        name: &str,
-        root: &std::path::Path,
-    ) -> laravel::Result<Self> {
+    pub async fn resources(self, name: &str, root: &std::path::Path) -> laravel::Result<Self> {
         let admission = self.native.as_ref().ok_or(ScopeError::Missing)?;
         let (store, disk) = crate::run_central(admission.issuer().grant_central()?, async {
             let handle = admission.runtime().registry().clone();
@@ -560,8 +681,7 @@ impl ConfiguredTenancyProvider {
             }))
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn native_queue(
+    pub async fn queue(
         self,
         connection: &str,
         queue: &str,
@@ -601,14 +721,13 @@ impl ConfiguredTenancyProvider {
     }
 
     // Reserved for internal V5 composition until public activation.
-    #[allow(dead_code)]
-    pub(crate) fn native_ingress<P: Policy>(
+    pub fn ingress<P: Policy>(
         self,
         policy: impl Fn() -> P + Send + Sync + 'static,
         pipeline: impl Fn(&AuthorityVerifier) -> laravel::Result<Pipeline> + Send + Sync + 'static,
     ) -> Self {
         let native = self.native.clone();
-        self.ingress(move |settings| {
+        self.gateway(move |settings| {
             let admission = native.as_ref().ok_or(ScopeError::Missing)?;
             let issuer = admission.issuer();
             let directory = NativeDirectory {
@@ -681,14 +800,16 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                 } else {
                     self.selected(&config).and_then(|selected| {
                         let installation = super::CentralTenancy::settings(app.config())?;
-                        if self.native.is_some()
-                            && (config.database.strategy != DatabaseStrategy::Dedicated
-                                || config.database.central_connection.is_some()
-                                || config.database.central_adapter.is_some()
-                                || installation.is_some_and(super::CentralTenancy::is_configured)
-                                || self.installer.is_some())
-                        {
-                            return Err(ScopeError::Conflict.into());
+                        if let Some(native) = &self.native {
+                            if self.installer.is_some() { return Err(ScopeError::Conflict.into()); }
+                            if config.database.central_connection.is_some() || config.database.central_adapter.is_some()
+                                || installation.is_some_and(super::CentralTenancy::is_configured) {
+                                let base = &app.config().app.base_path;
+                                let central = config.installation.resolve_connection(app.config().get().ok_or(ScopeError::Missing)?, &config.database, base)?;
+                                if !native.registry().matches_binding(&base.join(&config.protection_directory), &central)? {
+                                    return Err(ScopeError::Conflict.into());
+                                }
+                            }
                         }
                         config.validate_host_database(
                             app.config().get::<Database>(),

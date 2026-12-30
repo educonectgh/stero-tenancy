@@ -287,6 +287,97 @@ async fn require_shape(
     Ok(())
 }
 
+async fn verify_runtime(
+    tx: &mut Transaction<'_>,
+    version: i64,
+    enrolling: bool,
+) -> laravel::Result<()> {
+    macro_rules! check {
+        ($table:literal, [$($column:literal),+], [$($key:literal),*]) => {{
+            if version >= ADMISSION_VERSION {
+                let columns = tx.schema().columns($table).await?;
+                let key: &[&str] = &[$($key),*];
+                let indexes = tx.schema().indexes($table).await?;
+                if columns.iter().map(|c| c.name.as_str()).ne([$($column),+])
+                    || (!key.is_empty() && !indexes.iter().any(|i| i.primary && i.unique && i.columns == key))
+                    || ($table == "tenancy_sync_links" && !indexes.iter().any(|i| i.unique && i.columns == ["kind", "identity", "local_id"]))
+                {
+                    return Err(RegistryError::InvalidStore.into());
+                }
+            }
+            if enrolling && tx.schema().has_table($table).await?
+                && tx.query(concat!("SELECT 1 FROM ", $table, " LIMIT 1")).scalar::<i32>().await?.is_some()
+            {
+                return Err(RegistryError::InvalidStore.into());
+            }
+        }};
+    }
+    check!(
+        "tenancy_queue_dispatches",
+        [
+            "dispatch",
+            "native_job",
+            "attempt",
+            "receipt",
+            "expires",
+            "state"
+        ],
+        ["dispatch"]
+    );
+    check!(
+        "tenancy_queue_unique",
+        ["fingerprint", "dispatch", "expires"],
+        ["fingerprint"]
+    );
+    check!(
+        "tenancy_queue_steps",
+        ["dispatch", "step"],
+        ["dispatch", "step"]
+    );
+    check!(
+        "tenancy_sync_master",
+        ["kind", "global_id", "version", "state", "fields"],
+        ["kind", "global_id"]
+    );
+    check!(
+        "tenancy_sync_links",
+        [
+            "kind",
+            "global_id",
+            "identity",
+            "revision",
+            "local_id",
+            "attached",
+            "applied",
+            "detach_version"
+        ],
+        ["kind", "global_id", "identity"]
+    );
+    check!(
+        "tenancy_sync_events",
+        ["kind", "global_id", "version", "source", "action"],
+        ["kind", "global_id", "version"]
+    );
+    check!(
+        "tenancy_sync_claims",
+        ["kind", "global_id", "identity", "revision", "version"],
+        ["kind", "global_id", "identity"]
+    );
+    check!(
+        "tenancy_sync_failures",
+        [
+            "kind",
+            "global_id",
+            "identity",
+            "version",
+            "phase",
+            "evidence"
+        ],
+        []
+    );
+    Ok(())
+}
+
 // Check the shape before writing the initialization marker. An older
 // published 0002 template lacks domain_order; never partially initialize
 // that layout or silently overwrite the application's migration files.
@@ -477,6 +568,14 @@ fn server_login(config: &ConnectionConfig) -> Option<&str> {
 }
 
 impl NativeRegistry {
+    pub(crate) fn matches_binding(
+        &self,
+        directory: &std::path::Path,
+        central: &ConnectionConfig,
+    ) -> laravel::Result<bool> {
+        self.protection
+            .matches_binding(directory, self.connection.configuration(), central)
+    }
     pub(crate) fn register_worker(&self) -> laravel::Result<()> {
         self.admission_verifier()?.require_central()?;
         super::recovery::register_worker(&self.protection.worker_guard(&self.store)?, &self.store)
@@ -523,6 +622,112 @@ impl NativeRegistry {
         Ok(same_file::Handle::from_file(file.try_clone()?)? == same_file::Handle::from_path(path)?)
     }
 
+    pub(crate) async fn check_fresh(
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<()> {
+        use crate::provider::central::InstallError;
+        let (connection, file) = connect(central, tenants)?;
+        connection
+            .transaction(async |tx| {
+                crate::provider::central::verify_target(
+                    tx,
+                    connection.configuration(),
+                    file.as_ref(),
+                )
+                .await?;
+                for table in [
+                    "tenancy_meta",
+                    "tenants",
+                    "domains",
+                    "tenancy_native_leases",
+                    "tenancy_native_pending",
+                    "tenancy_native_maintenance",
+                    "tenancy_native_receipts",
+                    "tenancy_queue_dispatches",
+                    "tenancy_queue_steps",
+                    "tenancy_queue_unique",
+                    "tenancy_sync_master",
+                    "tenancy_sync_links",
+                    "tenancy_sync_events",
+                    "tenancy_sync_claims",
+                    "tenancy_sync_failures",
+                ] {
+                    if !tx.schema().has_table(table).await? {
+                        return Err(InstallError::Migrations.into());
+                    }
+                }
+                Self::require_fresh(tx, ADMISSION_VERSION).await
+            })
+            .await
+    }
+
+    async fn require_fresh(tx: &mut Transaction<'_>, version: i64) -> laravel::Result<()> {
+        verify_columns(tx, version).await?;
+        verify_runtime(tx, version, true).await?;
+        // Lower-version enrollment must not ignore data in later tables.
+        for (minimum, name, sql) in [
+            (
+                LEASE_VERSION,
+                "tenancy_native_leases",
+                "SELECT COUNT(*) FROM tenancy_native_leases",
+            ),
+            (
+                FLEET_VERSION,
+                "tenancy_native_pending",
+                "SELECT COUNT(*) FROM tenancy_native_pending",
+            ),
+            (
+                FLEET_VERSION,
+                "tenancy_native_maintenance",
+                "SELECT COUNT(*) FROM tenancy_native_maintenance",
+            ),
+            (
+                RECEIPT_VERSION,
+                "tenancy_native_receipts",
+                "SELECT COUNT(*) FROM tenancy_native_receipts",
+            ),
+        ] {
+            if version < minimum
+                && tx.schema().has_table(name).await?
+                && tx.query(sql).scalar::<i64>().await? != Some(0)
+            {
+                return Err(RegistryError::InvalidStore.into());
+            }
+        }
+        for sql in [
+            "SELECT COUNT(*) FROM tenancy_meta",
+            "SELECT COUNT(*) FROM tenants",
+            "SELECT COUNT(*) FROM domains",
+        ] {
+            if tx.query(sql).scalar::<i64>().await? != Some(0) {
+                return Err(RegistryError::InvalidStore.into());
+            }
+        }
+        if version >= LEASE_VERSION
+            && tx
+                .query("SELECT COUNT(*) FROM tenancy_native_leases")
+                .scalar::<i64>()
+                .await?
+                != Some(0)
+        {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        if version >= FLEET_VERSION {
+            fleet::require_empty(tx).await?;
+        }
+        if version >= RECEIPT_VERSION
+            && tx
+                .query("SELECT COUNT(*) FROM tenancy_native_receipts")
+                .scalar::<i64>()
+                .await?
+                != Some(0)
+        {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        Ok(())
+    }
+
     async fn try_initialize(
         protection: &NativeProtection,
         authority: &AuthorityVerifier,
@@ -538,37 +743,7 @@ impl NativeRegistry {
         let epoch = within_central(authority, async {
             Box::pin(connection.transaction(async |tx| {
                 crate::provider::central::verify_target(tx,connection.configuration(),file.as_ref()).await?;
-                verify_columns(tx,version).await?;
-                // Lower-version enrollment must not ignore data in later tables.
-                for (minimum, name, sql) in [
-                    (LEASE_VERSION, "tenancy_native_leases", "SELECT COUNT(*) FROM tenancy_native_leases"),
-                    (FLEET_VERSION, "tenancy_native_pending", "SELECT COUNT(*) FROM tenancy_native_pending"),
-                    (FLEET_VERSION, "tenancy_native_maintenance", "SELECT COUNT(*) FROM tenancy_native_maintenance"),
-                    (RECEIPT_VERSION, "tenancy_native_receipts", "SELECT COUNT(*) FROM tenancy_native_receipts"),
-                ] {
-                    if version < minimum && tx.schema().has_table(name).await?
-                        && tx.query(sql).scalar::<i64>().await? != Some(0) {
-                        return Err(RegistryError::InvalidStore.into());
-                    }
-                }
-                for sql in [
-                    "SELECT COUNT(*) FROM tenancy_meta",
-                    "SELECT COUNT(*) FROM tenants",
-                    "SELECT COUNT(*) FROM domains",
-                ] {
-                    if tx.query(sql).scalar::<i64>().await? != Some(0) {
-                        return Err(RegistryError::InvalidStore.into());
-                    }
-                }
-                if version >= LEASE_VERSION && tx.query("SELECT COUNT(*) FROM tenancy_native_leases").scalar::<i64>().await? != Some(0) {
-                    return Err(RegistryError::InvalidStore.into());
-                }
-                if version >= FLEET_VERSION {
-                    fleet::require_empty(tx).await?;
-                }
-                if version >= RECEIPT_VERSION && tx.query("SELECT COUNT(*) FROM tenancy_native_receipts").scalar::<i64>().await? != Some(0) {
-                    return Err(RegistryError::InvalidStore.into());
-                }
+                Self::require_fresh(tx, version).await?;
                 if connection.driver() != Driver::Sqlite {
                     Self::writer(protection, central, tenants).await?;
                 }
@@ -641,6 +816,7 @@ impl NativeRegistry {
                 .await?;
                 let check: laravel::Result<Marker> = async {
                     verify_columns(tx, version).await?;
+                    verify_runtime(tx, version, false).await?;
                     let marker = marker(tx, version).await?;
                     if marker.store_id != expected.store_id
                         || Some(marker.serial) != expected.confirmed

@@ -5,7 +5,7 @@ use laravel::{
 };
 use rust_tenancy_lab::{
     current_tenant,
-    provider::{ConfiguredTenantConnection, TenancyConsoleProvider},
+    provider::{ConfiguredTenancyProvider, ConfiguredTenantConnection},
 };
 
 #[path = "config/tenancy.rs"]
@@ -47,7 +47,7 @@ impl Report {
 fn main() -> std::process::ExitCode {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(TenancyConsoleProvider::default());
+            providers.add(ConfiguredTenancyProvider::default());
         })
         .with_config(tenancy::configure)
         .create()

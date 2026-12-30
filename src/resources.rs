@@ -32,6 +32,46 @@ pub use cache::{Cache, Lock, Resolver};
 pub use session::{CsrfToken, Identity, Membership, SessionControl, SessionGuard, Sessions};
 pub use store::Store;
 pub use tokens::Tokens;
+
+impl crate::TenancyManager {
+    pub fn monitor(&self) -> laravel::Result<monitoring::Monitor> {
+        monitoring::Monitor::bound_new(self.runtime().registry().clone())
+    }
+
+    pub fn delivery(
+        &self,
+        routes: Vec<(RegistryRevision, String, String)>,
+    ) -> laravel::Result<Delivery> {
+        Delivery::bound_new(self.runtime().registry().clone(), routes)
+    }
+
+    pub fn preferences(
+        &self,
+        profiles: HashMap<TenantId, Preferences>,
+        sink: impl Fn(LogEvent) + Send + Sync + 'static,
+    ) -> laravel::Result<Context> {
+        Context::bound_new(self.runtime().registry().clone(), profiles, sink)
+    }
+
+    pub async fn sqlite_store(
+        &self,
+        name: &str,
+        file: &std::path::Path,
+        owner: Option<TenantId>,
+    ) -> laravel::Result<Store> {
+        Store::bound_sqlite(self.runtime().registry().clone(), name, file, owner).await
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn redis_store(
+        &self,
+        manager: &laravel::redis::RedisManager,
+        connection: &str,
+    ) -> laravel::Result<Store> {
+        Store::bound_redis(self.runtime().registry().clone(), manager, connection)
+    }
+}
+
 fn denied() -> laravel::Error {
     ScopeError::Conflict.into()
 }

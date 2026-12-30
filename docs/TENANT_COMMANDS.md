@@ -1,9 +1,9 @@
 # Tenant commands
 
-Use the generated provider once. The source installer publishes files,
-Laravel's `migrate` applies central migrations, and the optional in-app
-`tenancy:install` manages only the central fields schema. None of these
-steps grants tenant access. The automatic durable runtime awaits Phase 7.
+Register the generated provider once. The source installer publishes files.
+Run `migrate --database central` and then `tenancy:install` as the authorized
+operator to initialize or verify the protected native registry. Tenant access
+still requires application authorization.
 
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.
@@ -67,12 +67,10 @@ The [example host policy](../installer/tests/support/schools.rs) and
 provider extension, a two-school allocation and a report permission. The UID
 and data in that exercise are synthetic. Use your own trusted application policy.
 
-Ordinary central `migrate`, authorized application `tenancy:install` for
-`tenancy_fields`, and registry initialization remain separate. The installer
-publishes central files directly in `database/migrations`. Configure the
-[central connection](TENANCY_CONFIG.md) before running them. The example
-uses Laravel's configured default and a separate SQLite allocation registry on
-every driver. It leaves native registry authority disabled.
+Configure the [central connection](TENANCY_CONFIG.md) and operator UID.
+Run `migrate --database central` then `tenancy:install` to initialize the
+protected native registry. The two-school fixture uses that same registry
+for reports, HTTP requests and jobs.
 
 ## Compatibility and recovery
 

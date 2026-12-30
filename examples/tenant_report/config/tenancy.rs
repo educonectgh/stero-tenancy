@@ -1,24 +1,42 @@
 use super::Report;
-use laravel::config::{Config, Env};
-use rust_tenancy_lab::provider::{RunPermission, Tenancy};
+use laravel::config::{
+    Config, Env,
+    database::{ConnectionConfig, SqliteOptions},
+};
+use rust_tenancy_lab::provider::{DatabaseAdapter, RunPermission, Tenancy, TenancyConfig};
+
+#[path = "../../../installer/templates/domain.rs"]
+mod domain;
+#[path = "../../../installer/templates/tenant.rs"]
+mod tenant;
+
+const A: &str = "00000000-0000-4000-8000-000000000001";
+const B: &str = "00000000-0000-4000-8000-000000000002";
 
 pub fn configure(config: &mut Config, env: &Env) {
-    config.set(Tenancy {
-        servers: vec![],
-        tenants: vec![
-            (
-                "school-a".into(),
-                env.get::<String>("SCHOOL_A_DB").unwrap_or_default().into(),
-            ),
-            (
-                "school-b".into(),
-                env.get::<String>("SCHOOL_B_DB").unwrap_or_default().into(),
-            ),
-        ],
-        permissions: vec![RunPermission::new::<Report>(
-            1000,
-            "school-a",
-            &["--label", "Morning report"],
-        )],
-    });
+    let mut settings =
+        TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(DatabaseAdapter::Sqlite);
+    if let (Some(central), Some(protection), Some(a), Some(b)) = (
+        env.get::<String>("SCHOOL_CENTRAL_DB"),
+        env.get::<String>("SCHOOL_PROTECTION"),
+        env.get::<String>("SCHOOL_A_DB"),
+        env.get::<String>("SCHOOL_B_DB"),
+    ) {
+        settings.database.central_connection = Some("central".into());
+        settings.protection_directory = protection.into();
+        config.database.add_connection(
+            "central",
+            ConnectionConfig::sqlite(SqliteOptions::new().filename(central)),
+        );
+        settings.reports = Tenancy {
+            servers: vec![],
+            tenants: vec![(A.into(), a.into()), (B.into(), b.into())],
+            permissions: vec![RunPermission::new::<Report>(
+                1000,
+                A,
+                &["--label", "Morning report"],
+            )],
+        };
+    }
+    config.set(settings);
 }

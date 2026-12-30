@@ -54,7 +54,8 @@ fn install(root: &Path) -> Output {
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),
-        "{}",
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
@@ -157,7 +158,16 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     let options = PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("postgres")
         .password("fixture-admin").ssl_mode(SslMode::Disable);
-    let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant"));
+    let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant")
+        .username("scaffold56_tenant_registry").password("fixture-tenant"));
+    config.database.add_connection("writer", ConnectionConfig::postgres(options.clone()
+        .database("scaffold56_central").username("scaffold56_writer").password("fixture-writer")));
+    if mode == "valid" {{
+        config.database.add_connection("central", ConnectionConfig::postgres(options.clone().database("scaffold56_central")));
+        tenancy.database.central_connection = Some("central".into());
+    }}
+    tenancy.writer_connection = Some("writer".into());
+    tenancy.protection_directory = std::env::current_dir().unwrap().join("protection");
     tenancy.reports.servers.push(("school".into(), tenant.clone()));
     let connection = match mode.as_str() {{
         "missing" => None,
@@ -225,18 +235,25 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         )
     };
     assert_eq!(registry_tables("scaffold56_central").trim(), "0");
-    success(run("valid", "migrate --force"));
-    success(run("valid", "migrate --force"));
+    success(run("valid", "migrate --database central --force"));
+    success(run("valid", "migrate --database central --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts')").trim(), "5");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts','0006_create_native_runtime')").trim(), "6");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
     );
     sql(
         "scaffold56_central",
-        "GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenants,domains,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts TO scaffold56_writer",
+        "GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenants,domains,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts,tenancy_queue_dispatches,tenancy_queue_unique,tenancy_queue_steps,tenancy_sync_master,tenancy_sync_links,tenancy_sync_events,tenancy_sync_claims,tenancy_sync_failures TO scaffold56_writer",
+    );
+    let installed = run("valid", "tenancy:install");
+    assert!(
+        installed.status.success(),
+        "initial install, protection created = {}, {}",
+        root.join("protection").exists(),
+        String::from_utf8_lossy(&installed.stderr)
     );
     // Exercise the actual published schema through NativeRegistry, not merely
     // a second copy of the same templates.
@@ -258,15 +275,15 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let writer = ConnectionConfig::postgres(PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("scaffold56_writer")
         .password("fixture-writer").database("scaffold56_central").ssl_mode(SslMode::Disable));
-    let protection = rust_tenancy_lab::persistent_registry::native::NativeProtection::provision(&std::env::current_dir()?.join("protection"),Some(writer))?;
+    let protection = rust_tenancy_lab::persistent_registry::native::NativeProtection::load(&std::env::current_dir()?.join("protection"),Some(writer))?;
     let issuer = Authority::new();
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
-        let registry = StoreFormat::Receipts.initialize(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
-        let id: TenantId = "published-fixture".parse()?;
+        let registry = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let id = TenantId::parse_key::<laravel::str::Uuid>("971ad30f-2614-4ba6-adb3-84c50469babc")?;
         let record = registry.create(&id, &TenantMetadata::default()).await?;
         let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
-        let reopened = StoreFormat::Receipts.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let reopened = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
         reopened.verify_current(record.revision()).await?;
         assert_eq!(reopened.resolve_domain("fixture.example.test").await?.unwrap().tenant_id(), &id);
         Ok::<_, laravel::Error>(())
@@ -284,7 +301,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "1"
     );
-    success(run("valid", "migrate --force"));
+    success(run("valid", "migrate --database central --force"));
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
         "1"
@@ -292,22 +309,13 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     for _ in 0..2 {
         success(run("valid", "tenancy:install"));
     }
-    assert_eq!(exists("scaffold56_central").trim(), "1");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='tenancy_fields' AND column_name='credential_ref'").trim(), "1");
-    sql(
-        "scaffold56_central",
-        "DROP TABLE tenancy_fields; CREATE TABLE tenancy_fields (tenant_id bytea PRIMARY KEY, attributes text); INSERT INTO tenancy_fields VALUES (decode('01', 'hex'), 'opaque-fixture')",
-    );
-    for _ in 0..2 {
-        success(run("valid", "tenancy:install"));
-    }
+    assert_eq!(exists("scaffold56_central").trim(), "0");
+    std::fs::rename(root.join("protection"), root.join("saved-protection")).unwrap();
+    assert!(!run("valid", "tenancy:install").status.success());
+    assert!(!root.join("protection").exists());
     assert_eq!(
-        sql(
-            "scaffold56_central",
-            "SELECT attributes FROM tenancy_fields WHERE credential_ref IS NULL"
-        )
-        .trim(),
-        "opaque-fixture"
+        sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
+        "1"
     );
     assert_eq!(exists("scaffold56_tenant").trim(), "0");
     assert_eq!(
@@ -357,7 +365,7 @@ mod tests {
         for table in ["tenants", "domains", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
-        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(5));
+        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(6));
         assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
         assert!(!db.schema().has_table("tenancy_fields").await?);
         Ok(())
@@ -424,6 +432,7 @@ pub fn configure() -> ApplicationBuilder {
         "database/migrations/0003_create_native_leases.rs",
         "database/migrations/0004_create_native_fleet.rs",
         "database/migrations/0005_create_native_receipts.rs",
+        "database/migrations/0006_create_native_runtime.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());

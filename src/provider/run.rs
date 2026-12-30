@@ -1,10 +1,9 @@
 //! Configured, read-only console work on existing tenant databases.
 use super::{TenancyConfig, TenancyProfile};
 use crate::{
-    Authority, ScopeError, TenantId, current_tenant,
+    ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
     durable::{NativeAdmission, run_durable_tenant},
-    run_central, run_tenant,
 };
 use laravel::{
     Result,
@@ -80,11 +79,11 @@ impl RunPermission {
 
 #[derive(Default)]
 pub(super) struct NativeBinding(pub Option<NativeAdmission>);
+pub(super) struct OpenRegistry(pub NativeAdmission);
 
 pub(super) struct Runtime {
-    native: Option<NativeAdmission>,
-    authority: Authority,
-    profile: Option<TenancyProfile>,
+    native: NativeAdmission,
+    profile: TenancyProfile,
     databases: TenantDatabases,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     servers: TenantDatabases,
@@ -92,29 +91,16 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    fn parse_id(profile: Option<&TenancyProfile>, value: &str) -> Result<TenantId> {
-        Ok(match profile {
-            Some(profile) => profile.parse_id(value)?,
-            None => value.parse()?,
-        })
-    }
-
     async fn build(
-        native: Option<NativeAdmission>,
+        native: NativeAdmission,
         config: &Tenancy,
-        profile: Option<&TenancyProfile>,
+        profile: &TenancyProfile,
     ) -> Result<Self> {
-        let authority = native
-            .as_ref()
-            .map_or_else(Authority::new, |a| a.issuer().clone());
         let mut ids = HashSet::new();
         let mut bind = |name: &str| -> Result<TenantId> {
-            let id = Self::parse_id(profile, name)?;
+            let id = profile.parse_id(name)?;
             if !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
-            }
-            if native.is_none() {
-                authority.activate(&id)?;
             }
             Ok(id)
         };
@@ -141,26 +127,25 @@ impl Runtime {
             )
             .into());
         }
-        let verifier = authority.verifier();
+        let verifier = native.issuer().verifier();
         let mut seen = HashSet::new();
         for rule in &config.permissions {
-            verifier.snapshot_tenant(&Self::parse_id(profile, &rule.tenant)?)?;
+            let id = profile.parse_id(&rule.tenant)?;
+            if !ids.contains(&id) {
+                return Err(ScopeError::Conflict.into());
+            }
+            verifier.snapshot_tenant(&id)?;
             if !rule.supported || !seen.insert((rule.uid, &rule.tenant, &rule.argv)) {
                 return Err(ScopeError::Conflict.into());
             }
         }
         Ok(Self {
-            databases: match &native {
-                Some(admission) => TenantDatabases::sqlite_native(admission, files).await?,
-                None => TenantDatabases::sqlite(&verifier, files)?,
-            },
+            databases: TenantDatabases::sqlite_native(&native, files).await?,
             #[cfg(any(feature = "postgres", feature = "mysql"))]
-            servers: TenantDatabases::configured_servers(&verifier, native.as_ref(), servers)
-                .await?,
+            servers: TenantDatabases::configured_servers(&verifier, &native, servers).await?,
             native,
             server_ids,
-            authority,
-            profile: profile.cloned(),
+            profile: profile.clone(),
         })
     }
 
@@ -175,50 +160,39 @@ impl Runtime {
     }
 }
 
-fn reports(host: &laravel::config::Config) -> Result<(&Tenancy, Option<&TenancyProfile>)> {
-    let standalone = host.get::<Tenancy>();
-    let profile = host.get::<TenancyProfile>();
-    match host.get::<TenancyConfig>() {
-        Some(_) if standalone.is_some() || profile.is_some() => Err(ScopeError::Conflict.into()),
-        Some(config) => Ok((&config.reports, Some(&config.identity))),
-        None => {
-            let reports = standalone.ok_or(ScopeError::Missing)?;
-            if let Some(profile) = profile {
-                reports.validate_adapter(profile.database_adapter()?)?;
-            }
-            Ok((reports, profile))
-        }
+fn reports(host: &laravel::config::Config) -> Result<&TenancyConfig> {
+    if host.get::<Tenancy>().is_some() || host.get::<TenancyProfile>().is_some() {
+        return Err(std::io::Error::other("configure tenant reports in TenancyConfig only").into());
     }
+    host.get::<TenancyConfig>()
+        .ok_or(ScopeError::Missing.into())
 }
 
 pub(super) fn bind(app: &mut Registrar) {
     app.builder::<NativeBinding>();
     app.singleton(|app| async move {
+        if let Some(admission) = app.resolve::<NativeBinding>().await?.0.clone() {
+            return Ok(OpenRegistry(admission));
+        }
+        let host = app.config();
+        let config = host.get::<TenancyConfig>().ok_or(ScopeError::Missing)?;
+        config
+            .open_registry(host.get().ok_or(ScopeError::Missing)?, &host.app.base_path)
+            .await
+            .map(OpenRegistry)
+    });
+    app.singleton(|app| async move {
         let host = app.config();
         let central_section = super::CentralTenancy::settings(host)?;
         let database = host.get::<laravel::config::database::Database>();
-        let default_database = laravel::config::database::Database::default();
-        let settings = super::DatabaseSettings::default();
-        let central = central_section.filter(|central| central.is_configured())
-            .map(|central| central.resolve_connection(
-                database.unwrap_or(&default_database),
-                host.get::<TenancyConfig>().map(|config| &config.database).unwrap_or(&settings),
-                &host.app.base_path,
-            )).transpose()?;
-        let (reports, profile) = reports(host)?;
-        if let Some(config) = host.get::<TenancyConfig>() {
-            config.validate_host_database(database, central_section, &host.app.base_path)?;
+        let config = reports(host)?;
+        if let Some(central) = central_section.filter(|section| section.is_configured()) {
+            let target = central.resolve_connection(database.unwrap_or(&Default::default()), &config.database, &host.app.base_path)?;
+            super::configured::reject_report_overlap(&target, &config.reports)?;
         }
-        if let Some(central) = central.as_ref() {
-            super::configured::reject_report_overlap(central, reports)?;
-        }
-        let native = app.resolve::<NativeBinding>().await?.0.clone();
-        let build = Runtime::build(native.clone(), reports, profile);
-        // Laravel initializes singletons on a separate task. Enter central scope there.
-        match native {
-            Some(admission) => run_central(admission.issuer().grant_central()?, build).await?,
-            None => build.await,
-        }.map_err(|_| std::io::Error::other("invalid tenancy report configuration, unavailable driver (enable postgres or mysql), or unavailable database").into())
+        config.validate_host_database(database, central_section, &host.app.base_path)?;
+        let admission = app.resolve::<OpenRegistry>().await?;
+        admission.0.central(Runtime::build(admission.0.clone(), &config.reports, &config.identity)).await.map_err(|_| std::io::Error::other("invalid tenancy report configuration, unavailable driver (enable postgres or mysql), or unavailable database").into())
     });
     // Resolve afresh for each injection. A singleton connection could retain
     // the first command's owner across subsequent calls in the same host.
@@ -248,7 +222,7 @@ impl Run {
             return Err(ScopeError::Conflict.into());
         }
         let host = laravel::config();
-        let (config, _) = reports(&host)?;
+        let config = &reports(&host)?.reports;
         let uid = rustix::process::getuid();
         let effective_uid = rustix::process::geteuid();
         let rule = config
@@ -263,7 +237,7 @@ impl Run {
             .ok_or_else(|| std::io::Error::other("tenancy:run denied"))?;
 
         let runtime = laravel::resolve::<Runtime>().await?;
-        let id = Runtime::parse_id(runtime.profile.as_ref(), &self.tenant)?;
+        let id = runtime.profile.parse_id(&self.tenant)?;
         let work = async {
             runtime
                 .current()?
@@ -272,14 +246,10 @@ impl Run {
                 .map_err(|_| std::io::Error::other("tenant database unavailable"))?;
             (rule.dispatch)(&self.argv, console).await
         };
-        if let Some(admission) = &runtime.native {
-            let grant = run_central(runtime.authority.grant_central()?, async {
-                Ok::<_, laravel::Error>(admission.authorize(admission.observe(&id).await?)?)
-            })
-            .await??;
-            return run_durable_tenant(grant, work).await;
-        }
-        let owner = runtime.authority.verifier().snapshot_tenant(&id)?;
-        run_tenant(runtime.authority.grant_tenant(owner)?, work).await?
+        let admission = &runtime.native;
+        let grant = admission
+            .central(async { Ok(admission.authorize(admission.observe(&id).await?)?) })
+            .await?;
+        run_durable_tenant(grant, work).await
     }
 }

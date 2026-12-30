@@ -18,38 +18,10 @@ impl RegistryHandle {
     }
 }
 
-// Provision with the schema owner. The restricted V5 writer never runs DDL.
 #[allow(dead_code)]
-pub(crate) async fn install_native(db: &laravel::db::Connection) -> laravel::Result<()> {
-    for sql in replay_schema(db.driver()) {
-        db.query(sql).unprepared().await?;
-    }
-    Ok(())
-}
-
-fn replay_schema(driver: Driver) -> [&'static str; 3] {
-    [
-        "CREATE TABLE IF NOT EXISTS tenancy_queue_dispatches (
-        dispatch VARCHAR(36) PRIMARY KEY, native_job VARCHAR(64) NOT NULL,
-        attempt BIGINT NOT NULL, receipt VARCHAR(36) NOT NULL, expires BIGINT NOT NULL,
-        state VARCHAR(16) NOT NULL CHECK (state IN ('reserved','running','retryable','released'))
-    )",
-        match driver {
-            Driver::Postgres => {
-                "CREATE TABLE IF NOT EXISTS tenancy_queue_unique(fingerprint BYTEA PRIMARY KEY, dispatch VARCHAR(36) NOT NULL, expires BIGINT NOT NULL)"
-            }
-            Driver::Sqlite => {
-                "CREATE TABLE IF NOT EXISTS tenancy_queue_unique(fingerprint BLOB PRIMARY KEY, dispatch VARCHAR(36) NOT NULL, expires BIGINT NOT NULL)"
-            }
-            _ => {
-                "CREATE TABLE IF NOT EXISTS tenancy_queue_unique(fingerprint BINARY(32) PRIMARY KEY, dispatch VARCHAR(36) NOT NULL, expires BIGINT NOT NULL)"
-            }
-        },
-        "CREATE TABLE IF NOT EXISTS tenancy_queue_steps(
-        dispatch VARCHAR(36) NOT NULL,step BIGINT NOT NULL,PRIMARY KEY(dispatch,step)
-    )",
-    ]
-}
+#[path = "../../installer/templates/create_native_runtime.rs"]
+pub(crate) mod runtime;
+use runtime::replay_schema;
 
 enum ClaimState {
     Claimed,

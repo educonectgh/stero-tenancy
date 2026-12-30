@@ -162,7 +162,7 @@ impl ServiceProvider for TenancyConsoleProvider {
     }
 }
 
-/// Create or upgrade the package's protected fields in central storage.
+/// Initialize or verify protected central tenancy storage.
 #[derive(clap::Parser)]
 #[command(name = "tenancy:install")]
 struct Install;

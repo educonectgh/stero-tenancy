@@ -10,7 +10,7 @@ mod native;
 mod selection;
 mod sqlite;
 pub use cleanup::{Pending, PendingState, Purge};
-pub(crate) use native::NativeMaintenance;
+pub use native::NativeMaintenance;
 pub use native::NativePool;
 pub use sqlite::{SqliteFiles, SqliteTemplate};
 

@@ -106,6 +106,7 @@ impl CentralTenancy {
 }
 
 pub(super) struct ConfiguredInstaller {
+    tenancy: Option<super::TenancyConfig>,
     config: CentralTenancy,
     database: Database,
     settings: DatabaseSettings,
@@ -115,13 +116,15 @@ pub(super) struct ConfiguredInstaller {
 }
 
 #[derive(Debug)]
-pub(super) enum InstallError {
+pub(crate) enum InstallError {
     Missing,
     Denied,
     Invalid,
     Scope,
     Ambiguous,
     Busy,
+    Migrations,
+    Recovery,
     Layout,
     TriggerVisibility,
     Database,
@@ -143,6 +146,8 @@ impl fmt::Display for InstallError {
             Self::Scope => "tenancy:install requires an unscoped operator command",
             Self::Ambiguous => "tenancy:install has multiple central schema adapters configured",
             Self::Busy => "tenancy:install could not acquire the exclusive central schema lock",
+            Self::Migrations => "tenancy:install requires the published central migrations. Run migrate --database central, then tenancy:install",
+            Self::Recovery => "tenancy:install cannot verify the native registry. Check schema, restricted writer and protection state. Preserve evidence and reconcile before retrying",
             Self::Layout => "tenancy:install found an unexpected central schema; inspect before retrying",
             Self::TriggerVisibility => "tenancy:install requires a direct TRIGGER grant covering the central database to verify its schema",
             Self::Database => "tenancy:install central database unavailable or operation unconfirmed; check connection, privileges and schema before retrying",
@@ -167,6 +172,7 @@ pub(super) fn bind(app: &mut Registrar) {
             .and_then(|tenancy| tenancy.database.tenant_template.as_ref())
             .and_then(|name| config.get::<Database>()?.connections.get(name));
         Ok(ConfiguredInstaller {
+            tenancy: config.get::<super::TenancyConfig>().cloned(),
             config: CentralTenancy::settings(config)?
                 .cloned()
                 .unwrap_or_default(),
@@ -228,7 +234,7 @@ impl ConfiguredInstaller {
         self.config.is_configured()
     }
 
-    pub(super) async fn run(&self) -> Result<()> {
+    fn authorize(&self) -> Result<()> {
         if current_tenant() != Err(ScopeError::Missing) {
             return Err(InstallError::Scope.into());
         }
@@ -239,6 +245,11 @@ impl ConfiguredInstaller {
         if uid != rustix::process::geteuid() || !self.config.install_uids.contains(&uid.as_raw()) {
             return Err(InstallError::Denied.into());
         }
+        Ok(())
+    }
+
+    pub(super) async fn run(&self) -> Result<()> {
+        self.authorize()?;
         let requested =
             self.config
                 .resolve_connection(&self.database, &self.settings, &self.base_path)?;
@@ -246,7 +257,7 @@ impl ConfiguredInstaller {
         run_central(authority.grant_central()?, async {
             let verifier = authority.verifier();
             verifier.require_central()?;
-            self.install(&requested, &verifier).await
+            self.install(&requested, &authority).await
         })
         .await?
     }
@@ -426,12 +437,18 @@ impl ConfiguredInstaller {
         Ok((connection, lock))
     }
 
-    async fn install(
-        &self,
-        requested: &ConnectionConfig,
-        verifier: &AuthorityVerifier,
-    ) -> Result<()> {
+    async fn install(&self, requested: &ConnectionConfig, authority: &Authority) -> Result<()> {
         let (config, file_lock) = self.validate(requested, true)?;
+        let native = async |tenancy: &super::TenancyConfig| {
+            let mut settings = tenancy.clone();
+            settings.installation = self.config.clone();
+            Box::pin(settings.install_registry(&self.database, &self.base_path, authority)).await
+        };
+        // SQLite holds the exclusive file lock across the native transactions.
+        // An additional read transaction here would block their commit.
+        if let (Some(tenancy), Some(_)) = (&self.tenancy, &file_lock) {
+            return native(tenancy).await;
+        }
         let manager = DatabaseManager::new(&Database::default(), ".");
         let connection = manager
             .connect(config.clone())
@@ -464,7 +481,11 @@ impl ConfiguredInstaller {
                     }
                     Driver::Sqlite => {}
                 }
-                let result = upgrade(tx, verifier).await;
+                let result = if let Some(tenancy) = &self.tenancy {
+                    native(tenancy).await
+                } else {
+                    upgrade(tx, &authority.verifier()).await
+                };
                 if matches!(driver, Driver::MySql | Driver::MariaDb) {
                     // Named locks survive implicit DDL commits. The pinned
                     // transaction session owns the lock, and closing its
@@ -525,6 +546,7 @@ pub(crate) fn registry_target(
         }
     }
     let installer = ConfiguredInstaller {
+        tenancy: None,
         config: CentralTenancy::default(),
         database: Database::default(),
         settings: DatabaseSettings::default(),

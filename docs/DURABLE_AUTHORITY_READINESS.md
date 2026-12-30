@@ -4,13 +4,14 @@ The seven roadmap increments are sequential review candidates, not seven
 production sign-offs. Native V1–V4 are staging stores. The separate
 [V5 experiment](NATIVE_CENTRAL_REGISTRY.md#v5-admission-experiment)
 binds dedicated tenant databases to each supported central driver in lab tests.
-Do not configure multiple stores for the same tenants, rewrite a store
-marker, enable provider cutover or migrate production data.
+Owner approval covers initial V5 enrollment on one trusted Linux application
+host. The generated provider uses native authority after explicit installation.
+Do not configure concurrent authorities, rewrite a store marker, promote an
+inspection copy or migrate production data.
 
 ## Review order
 
-The final provider will select native authority automatically after owner
-approval. The following gates still apply. The private pre-release policy
+The following gates still apply to broader release. The private pre-release policy
 allows explicit refusal of historical stores, pending an inventory of real
 consumers and owner agreement on any change to gate 7.
 
@@ -33,7 +34,7 @@ also checks conflicting console installation at boot. The
 [receipt fixture](../src/persistent_registry/native/receipt_tests.rs)
 exercises V4 refusal under V5, central scope, quarantine and recovery
 through the shared administrative API. The [published fixture](../installer/tests/support/published.rs)
-checks all five migration identities and reopens the named connection.
+checks published migrations and reopens the named connection.
 These checks do not retire any gate, including full-state transition.
 
 ### Recovery evidence · 2026-12-30

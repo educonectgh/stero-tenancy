@@ -120,8 +120,15 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         db.query("SELECT COUNT(*) FROM migrations")
             .scalar::<i64>()
             .await?,
-        Some(5)
+        Some(6)
     );
+    for table in [
+        "tenancy_queue_dispatches", "tenancy_queue_unique", "tenancy_queue_steps",
+        "tenancy_sync_master", "tenancy_sync_links", "tenancy_sync_events",
+        "tenancy_sync_claims", "tenancy_sync_failures",
+    ] {
+        assert!(db.schema().has_table(table).await?, "{table}");
+    }
     assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts')").scalar::<i64>().await?,Some(5));
     assert_eq!(
         db.query("SELECT COUNT(*) FROM tenancy_meta")

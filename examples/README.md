@@ -2,11 +2,12 @@
 
 ## Read-only tenant report
 
-The [report host](tenant_report/main.rs) uses the console provider and a
-[tenancy config file](tenant_report/config/tenancy.rs). On Unix, set the UID
-in that file to the intended operator's `id -u`. With the SQLite CLI installed,
-run the following from the repository root to create two disposable application
-databases and run the report.
+The [report host](tenant_report/main.rs) opens an installed SQLite V5 registry.
+Use a disposable [application](../installer/README.md#secure-initialization)
+with two active UUID tenants matching [the example config](tenant_report/config/tenancy.rs).
+Set the report UID to the intended operator’s `id -u`. Set `SCHOOL_CENTRAL_DB`
+and `SCHOOL_PROTECTION` to the absolute central file and protection directory.
+For a self-contained fixture use `cargo test --locked --test configured_run`.
 
 ```sh
 dir=$(mktemp -d)
@@ -14,11 +15,11 @@ export SCHOOL_A_DB="$dir/a.sqlite" SCHOOL_B_DB="$dir/b.sqlite"
 sqlite3 "$SCHOOL_A_DB" "CREATE TABLE records(id INTEGER PRIMARY KEY, marker TEXT); INSERT INTO records VALUES(1, 'alpha');"
 sqlite3 "$SCHOOL_B_DB" "CREATE TABLE records(id INTEGER PRIMARY KEY, marker TEXT); INSERT INTO records VALUES(1, 'beta');"
 cargo run --locked --example tenant_report -- list
-cargo run --locked --example tenant_report -- tenancy:run --tenant school-a -- school:report --label 'Morning report'
-cargo run --locked --example tenant_report -- tenancy:run --tenant school-b -- school:report --label 'Morning report'
+cargo run --locked --example tenant_report -- tenancy:run --tenant 00000000-0000-4000-8000-000000000001 -- school:report --label 'Morning report'
+cargo run --locked --example tenant_report -- tenancy:run --tenant 00000000-0000-4000-8000-000000000002 -- school:report --label 'Morning report'
 ```
 
-The first report prints `Morning report school-a alpha`. The second exits
+The first report prints the label, school A’s UUID and `alpha`. The second exits
 with an error because only school A is authorized. See the [configuration
 guide](../src/README.md#running-a-tenant-report) for the supported commands
 and security boundaries. Run `cargo test --locked --test configured_run`

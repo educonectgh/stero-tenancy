@@ -11,7 +11,7 @@ use crate::{
 };
 use laravel::str::Uuid;
 
-pub(crate) trait NativeMaintenance: Provisioner {
+pub trait NativeMaintenance: Provisioner {
     fn execute_plan(
         &self,
         verifier: &crate::AuthorityVerifier,
@@ -216,6 +216,16 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         let steps = migrations.for_target(self.admission.issuer(), expected.tenant_id())?;
         let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
         self.apply_migration(expected, operation, &plan).await
+    }
+
+    pub(crate) async fn preview_migration(&self, id: &TenantId, plan: &Plan<'_>) -> Result<Report>
+    where
+        P: NativeMaintenance,
+    {
+        self.published(id).await?;
+        self.backend
+            .execute_plan(self.registry().admission_verifier()?, id, plan)
+            .await
     }
 
     pub(crate) async fn apply_migration(

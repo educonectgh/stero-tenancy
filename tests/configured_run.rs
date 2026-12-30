@@ -59,6 +59,82 @@ impl Report {
     }
 }
 
+#[path = "../installer/templates/create_domains.rs"]
+mod domains;
+#[path = "../installer/templates/create_native_fleet.rs"]
+mod native_fleet;
+#[path = "../installer/templates/create_native_leases.rs"]
+mod native_leases;
+#[path = "../installer/templates/create_native_receipts.rs"]
+mod native_receipts;
+#[path = "../installer/templates/create_native_runtime.rs"]
+mod native_runtime;
+#[path = "../installer/templates/create_tenants.rs"]
+mod tenants;
+
+fn registry_config(root: &Path, settings: &mut TenancyConfig) -> Database {
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(DatabaseAdapter::Sqlite);
+    settings.protection_directory = root.join("protection");
+    let mut database = Database::default();
+    database.add_connection(
+        "central",
+        ConnectionConfig::sqlite(SqliteOptions::new().filename(root.join("report-central.sqlite"))),
+    );
+    database
+}
+
+async fn enroll(root: &Path) -> laravel::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    let database = registry_config(root, &mut settings);
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(root.join("report-central.sqlite"))?;
+    let db =
+        DatabaseManager::new(&database, ".").connect(database.connections["central"].clone())?;
+    tenants::migrate(&db).await?;
+    domains::migrate(&db).await?;
+    native_leases::migrate(&db).await?;
+    native_fleet::migrate(&db).await?;
+    native_receipts::migrate(&db).await?;
+    native_runtime::migrate(&db).await?;
+    db.close().await;
+    settings.installation.install_uids = vec![rustix::process::getuid().as_raw()];
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(ConfiguredTenancyProvider::default());
+        })
+        .with_config({
+            let db = database.clone();
+            let config = settings.clone();
+            move |sections, _| {
+                sections.set(db);
+                sections.set(config);
+            }
+        })
+        .create();
+    app.boot().await?;
+    app.command("tenancy:install").await.assert_successful();
+    app.command("tenancy:install").await.assert_successful();
+    let manager = settings.open_registry(&database, root).await?;
+    manager
+        .central(async {
+            for name in ["a", "b"] {
+                manager
+                    .registry()
+                    .create(&name.parse()?, &Default::default())
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 fn host(config: Tenancy) -> Application {
     host_with_servers(config, vec![])
 }
@@ -78,10 +154,13 @@ fn host_with_profile(
             providers.add(TenancyConsoleProvider::default());
         })
         .with_config(move |app, _| {
-            app.set(Tenancy { servers, ..config });
-            if let Some(profile) = profile {
-                app.set(profile);
-            }
+            let mut settings = TenancyConfig::new(
+                profile.unwrap_or_else(|| text_profile(DatabaseAdapter::Sqlite)),
+            );
+            let database = registry_config(config.tenants[0].1.parent().unwrap(), &mut settings);
+            settings.reports = Tenancy { servers, ..config };
+            app.set(database);
+            app.set(settings);
             app.set(AtomicUsize::new(0));
         })
         .create()
@@ -121,6 +200,7 @@ async fn unified_config_selects_report_and_only_registered_extensions() -> larav
     let root = tempfile::tempdir()?;
     let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
     settings.reports = fixture(root.path()).await?;
+    let database = registry_config(root.path(), &mut settings);
     settings
         .extensions
         .push(Selection::new(Facility::Feature, "selected"));
@@ -141,6 +221,7 @@ async fn unified_config_selects_report_and_only_registered_extensions() -> larav
         })
         .with_config(move |config, _| {
             config.set(settings);
+            config.set(database);
             config.set(AtomicUsize::new(0));
         })
         .create();
@@ -349,7 +430,9 @@ async fn named_central_url_takes_precedence_over_default_and_rejects_override_co
     let root = tempfile::tempdir()?;
     let central = root.path().join("central.sqlite");
     let tenant = root.path().join("tenant.sqlite");
-    std::fs::File::create(&central)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::File::create(&central)?.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     std::fs::File::create(&tenant)?;
     let mut db = Database {
         default: "default".into(),
@@ -421,8 +504,15 @@ async fn named_central_url_takes_precedence_over_default_and_rejects_override_co
     app.boot().await?;
     app.command("list").await.assert_successful();
     assert_eq!(std::fs::metadata(&central)?.len(), 0);
-    app.command("tenancy:install").await.assert_successful();
-    assert!(std::fs::metadata(central)?.len() > 0);
+    let missing = app.command("tenancy:install").await;
+    missing.assert_failed();
+    assert!(
+        missing
+            .error_output()
+            .contains("migrate --database central"),
+        "{}",
+        missing.error_output()
+    );
     assert_eq!(std::fs::metadata(tenant)?.len(), 0);
     Ok(())
 }
@@ -616,8 +706,7 @@ async fn exercise_servers(
 ) -> laravel::Result<()> {
     let uid = rustix::process::getuid().as_raw();
     let root = tempfile::tempdir()?;
-    let central = root.path().join("central.sqlite");
-    std::fs::File::create(&central)?;
+    enroll(root.path()).await?;
     let host = |bindings: Vec<(String, ConnectionConfig)>| {
         let mut settings = TenancyConfig::new(text_profile(adapter));
         settings.database.central_connection = Some("central".into());
@@ -625,11 +714,7 @@ async fn exercise_servers(
         settings.reports.permissions =
             vec![allow(uid, "a", "Morning report"), allow(uid, "b", "fail")];
         settings.reports.servers = bindings;
-        let mut database = Database::default();
-        database.connections.insert(
-            "central".into(),
-            ConnectionConfig::sqlite(SqliteOptions::new().filename(&central)),
-        );
+        let database = registry_config(root.path(), &mut settings);
         Application::configure()
             .replace_env(Env::default())
             .with_providers(|providers| {
@@ -677,7 +762,17 @@ async fn exercise_servers(
         denied.command(RUN).await.assert_failed();
         assert_eq!(calls(&denied), 0);
     }
-    assert_eq!(std::fs::metadata(central)?.len(), 0);
+    let db = DatabaseManager::new(&Database::default(), ".").connect(ConnectionConfig::sqlite(
+        SqliteOptions::new().filename(root.path().join("report-central.sqlite")),
+    ))?;
+    assert!(!db.schema().has_table("records").await?);
+    assert_eq!(
+        db.query("SELECT COUNT(*) FROM tenants")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+    db.close().await;
     Ok(())
 }
 
@@ -805,6 +900,7 @@ fn allow(uid: u32, tenant: &str, label: &str) -> RunPermission {
 }
 
 async fn fixture(root: &Path) -> laravel::Result<Tenancy> {
+    enroll(root).await?;
     let seed = DatabaseManager::new(&Database::default(), root);
     let mut tenants = Vec::new();
     for (id, marker) in [("a", "alpha"), ("b", "beta")] {
@@ -890,7 +986,11 @@ async fn configured_report_coexists_with_a_host_connection_binding() -> laravel:
             providers.add(TenancyConsoleProvider::default());
         })
         .with_config(move |app, _| {
-            app.set(config);
+            let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+            let database = registry_config(config.tenants[0].1.parent().unwrap(), &mut settings);
+            settings.reports = config;
+            app.set(database);
+            app.set(settings);
             app.set(AtomicUsize::new(0));
         })
         .with_services(|services| {

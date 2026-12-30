@@ -43,12 +43,11 @@ for `tenancy:install`. With `--features postgres` the list also includes
 the [tenant commands](../docs/TENANT_COMMANDS.md) and the compatibility
 entry point `tenancy:fleet` because PostgreSQL enables the SQLite feature.
 
-For installation in a console-only host with a package database driver,
-configure [tenancy.installation](../installer/README.md#enable-central-schema-installation)
-with the explicit central connection and authorized operator UIDs. The
-package delegates the two protected-field changes to Laravel's native
-schema builder, without running unrelated application migrations. For a
-custom schema adapter, call
+For native applications follow the [authorized installation procedure](../installer/README.md#secure-initialization).
+Run the central migrations before `tenancy:install`. The operator command
+initializes or verifies the protected registry. Only a standalone
+`CentralTenancy` installation without `TenancyConfig` runs the two protected
+field changes through Laravel's schema builder. For a custom schema adapter, call
 `.with_schema(issuer.verifier(), central_store)` instead. If the host
 already uses `TenancyProvider`, register the default console provider and let
 the HTTP provider supply the schema. `tenancy:install` rejects configurations
@@ -63,11 +62,11 @@ their existing feature gates and update the expected list in `tests/provider.rs`
 Use the default `sqlite` feature on a Unix host with Laravel for Rust 0.7.0.
 Start with the [application](../examples/tenant_report/main.rs) and its
 [config/tenancy.rs](../examples/tenant_report/config/tenancy.rs). Register
-`TenancyConsoleProvider::default()` once and load the file with
-`.with_config(tenancy::configure)`. The file uses Laravel's `Config::set`
-to supply a `rust_tenancy_lab::provider::Tenancy` section.
+`ConfiguredTenancyProvider::default()` once and load the file with
+`.with_config(tenancy::configure)`. Set `TenancyConfig.reports` and use an
+installed central registry with matching tenant identities.
 
-- `tenants: Vec<(String, PathBuf)>` maps unique text IDs to distinct, existing
+- `tenants: Vec<(String, PathBuf)>` maps canonical IDs to distinct, existing
   SQLite files by absolute path. The example reads `SCHOOL_A_DB` and
   `SCHOOL_B_DB` from `Env`. Keep these paths and their parent directories
   under trusted control, separate from the central database and stable for
@@ -76,7 +75,7 @@ to supply a `rust_tenancy_lab::provider::Tenancy` section.
   or permission to create them in the parent directory. For a read-only
   directory, prepare a report copy in rollback journal mode before deployment.
 - `permissions: Vec<RunPermission>` grants exact invocations.
-  `RunPermission::new::<Report>(1000, "school-a", &["--label", "Morning report"])`
+  `RunPermission::new::<Report>(1000, A, &["--label", "Morning report"])`
   authorizes only the specified command type, tenant and ordered arguments.
   Replace 1000 with the trusted operator's numeric Unix UID. Both real and
   effective UIDs must match. Accounts sharing a UID share permissions.
@@ -84,15 +83,8 @@ to supply a `rust_tenancy_lab::provider::Tenancy` section.
   identity or database paths from forwarded arguments.
 
 Each existing application database in the example has a `records` table
-with an integer primary key `id` and a text `marker` at ID 1. No package
-schema, registry setup or `tenancy:install` step is required. Listing commands
-does not open the catalog. Run the example from this repository with
-
-```sh
-export SCHOOL_A_DB=/srv/schools/a.sqlite SCHOOL_B_DB=/srv/schools/b.sqlite
-cargo run --locked --example tenant_report -- list
-cargo run --locked --example tenant_report -- tenancy:run --tenant school-a -- school:report --label 'Morning report'
-```
+with an integer primary key `id` and a text `marker` at ID 1. Follow the
+[report example](../examples/README.md) for registry and tenant configuration.
 
 In the host binary the syntax is
 `cargo run --locked -- tenancy:run --tenant ID -- COMMAND [ARG ...]`.
