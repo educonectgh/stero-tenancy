@@ -62,6 +62,9 @@ pub async fn grant(db: &Connection) -> laravel::Result<()> {
             }
         };
     }
+    allow!("tenancy_queue_dispatches");
+    allow!("tenancy_queue_unique");
+    allow!("tenancy_queue_steps");
     allow!("tenants");
     allow!("domains");
     allow!("tenancy_native_leases");

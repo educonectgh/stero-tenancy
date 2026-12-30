@@ -99,6 +99,58 @@ impl FleetConsole {
             link: None,
         }
     }
+    /// A V5 migration has one trusted allocation, revision and operation ID.
+    /// Never generate a new operation ID on console retry.
+    #[allow(dead_code)]
+    pub(crate) fn native_migration<F, Fut>(
+        admission: &crate::durable::NativeAdmission,
+        operator: Arc<dyn Operator>,
+        expected: crate::persistent_registry::RegistryRevision,
+        migrate: F,
+    ) -> Result<Self>
+    where
+        F: Fn(crate::durable::NativeAdmission, crate::persistent_registry::RegistryRevision) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<crate::persistent_registry::Recorded<Report>>> + Send + 'static,
+    {
+        if admission.registry().store_id() != expected.store_id() {
+            return Err(ScopeError::Conflict.into());
+        }
+        let mut console = Self::new(admission.runtime(), operator);
+        let admission = admission.clone();
+        let migrate = Arc::new(migrate);
+        console.migrations = Some(Box::new(move |ids, all, request, operator| {
+            let admission = admission.clone();
+            let expected = expected.clone();
+            let migrate = migrate.clone();
+            Box::pin(async move {
+                let id = expected.tenant_id().clone();
+                if all
+                    || ids != [id.clone()]
+                    || request.pending
+                    || request.operation != Operation::Migrate
+                    || request.mode != Mode::Apply
+                    || !operator.permit("migrate", &request.args, Some(&id))
+                {
+                    return Err(ScopeError::Conflict.into());
+                }
+                admission.registry().verify_current(&expected).await?;
+                let report = match migrate(admission, expected).await? {
+                    crate::persistent_registry::Recorded::Completed(report) => report,
+                    crate::persistent_registry::Recorded::AlreadyCompleted => Report {
+                        tenant: id.clone(),
+                        applied: false,
+                        changes: vec![],
+                    },
+                };
+                Ok(vec![(id, Ok(report))])
+            })
+        }));
+        Ok(console)
+    }
+
     /// Register the central expired-token service. No application arguments
     /// can supply a cutoff or an alternative store.
     pub fn with_expiry_service<F, Fut>(mut self, service: F) -> Self
@@ -139,7 +191,11 @@ impl FleetConsole {
         seeders: Vec<Seeder>,
         central: Vec<Migration>,
     ) -> Self {
-        if !pool.belongs_to(self.issuer.registry())
+        if !self
+            .issuer
+            .registry()
+            .legacy()
+            .is_ok_and(|store| pool.belongs_to(store))
             || (self.migrations.is_some() && self.central_steps.is_none())
         {
             self.lifecycle_conflict = true;
@@ -231,7 +287,8 @@ impl FleetConsole {
         tenant: TenantMigrations,
         seeders: Vec<Seeder>,
     ) -> Result<Self> {
-        if self.migrations.is_some() || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry())
+        if self.migrations.is_some()
+            || !Arc::ptr_eq(provisioner.registry(), self.issuer.registry().legacy()?)
         {
             return Err(ScopeError::Conflict.into());
         }
@@ -470,7 +527,7 @@ impl FleetCommand {
                 return Ok(1);
             }
             let count = service.purge.as_ref().ok_or(ScopeError::Conflict)?(
-                service.issuer.registry().clone(),
+                service.issuer.registry().legacy()?.clone(),
                 self.args == ["--preview"],
             )
             .await?;
@@ -504,7 +561,7 @@ impl FleetCommand {
                                     .statement()
                                     .await?;
                             }
-                            service.issuer.registry().verifier().require_central()?;
+                            service.issuer.registry().verifier()?.require_central()?;
                             Ok(())
                         })
                         .await?;
@@ -551,6 +608,7 @@ impl FleetCommand {
                 let report = service
                     .issuer
                     .registry()
+                    .legacy()?
                     .maintain_central(steps, &[], Operation::Migrate, mode)
                     .await?;
                 console.line(format!("central {} changes", report.changes.len()));

@@ -28,7 +28,7 @@ impl Tokens {
         guard: &str,
         ttl: Duration,
     ) -> laravel::Result<Self> {
-        store.registry().verifier().require_central()?;
+        store.registry().verifier()?.require_central()?;
         for value in [issuer, audience, guard] {
             label(value)?;
         }

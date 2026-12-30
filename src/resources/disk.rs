@@ -27,13 +27,10 @@ impl Disk {
         for name in &allowed {
             filename(name)?;
         }
-        let root = self
-            .registry
-            .background_url(
-                owner,
-                &format!("/{prefix}/{}", hex(&owner.tenant_id().canonical_bytes())),
-            )
-            .await?;
+        let root = crate::persistent_registry::urls::background_url(
+            &self.registry.domains(owner).await?,
+            &format!("/{prefix}/{}", hex(&owner.tenant_id().canonical_bytes())),
+        )?;
         let info = self.root.metadata()?;
         Ok(AssetPolicy {
             disk: (info.dev(), info.ino()),
@@ -101,7 +98,7 @@ impl Disk {
                 || headers.keys().any(|name| {
                     name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-")
                 })
-                || !Arc::ptr_eq(authority.registry(), &self.registry)
+                || !authority.registry().same(&self.registry)
                 || !permit(request, &policy.revision)
             {
                 return Err(denied());
@@ -207,7 +204,7 @@ use std::{
 };
 
 pub struct Disk {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     root: File,
     binding: String,
 }
@@ -276,7 +273,15 @@ impl Disk {
         disk: &str,
         suffix: &str,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        Self::bound_new(RegistryHandle::Legacy(registry), root, disk, suffix)
+    }
+    pub(crate) fn bound_new(
+        registry: RegistryHandle,
+        root: &Path,
+        disk: &str,
+        suffix: &str,
+    ) -> laravel::Result<Self> {
+        registry.verifier()?.require_central()?;
         label(disk)?;
         label(suffix)?;
         if !root.is_absolute() || root.canonicalize()? != root {
@@ -313,8 +318,8 @@ impl Disk {
         })
     }
 
-    pub(super) fn binding(&self, registry: &Arc<SqliteRegistry>) -> laravel::Result<&str> {
-        if !Arc::ptr_eq(registry, &self.registry) {
+    pub(super) fn binding(&self, registry: &RegistryHandle) -> laravel::Result<&str> {
+        if !registry.same(&self.registry) {
             return Err(denied());
         }
         Ok(&self.binding)

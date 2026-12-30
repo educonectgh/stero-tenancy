@@ -1,7 +1,7 @@
 //! Standalone, ID-only jobs on a dedicated Laravel queue connection.
 
 mod driver;
-mod replay;
+pub(crate) mod replay;
 mod sqlite;
 pub use sqlite::SqliteTransport;
 
@@ -211,14 +211,17 @@ pub struct IdQueue {
 }
 
 impl IdQueue {
-    pub(crate) fn sync_registry(&self) -> &crate::persistent_registry::SqliteRegistry {
+    pub(crate) fn sync_registry(&self) -> &crate::durable::RegistryHandle {
         self.authority.registry()
     }
     pub(crate) fn uses_registry(
         &self,
         registry: &Arc<crate::persistent_registry::SqliteRegistry>,
     ) -> bool {
-        Arc::ptr_eq(self.authority.registry(), registry)
+        self.authority
+            .registry()
+            .legacy()
+            .is_ok_and(|r| Arc::ptr_eq(r, registry))
     }
     pub fn new(
         authority: DurableAuthority,
@@ -275,7 +278,7 @@ impl IdQueue {
     /// Apply the same ordered bootstrap and reverse cleanup as HTTP on every
     /// tenant attempt. Central jobs never run tenant bootstrappers.
     pub fn bootstrap(&mut self, pipeline: crate::lifecycle::Pipeline) -> laravel::Result<()> {
-        if self.bootstrap.is_some() || !pipeline.belongs_to(self.authority.registry().verifier()) {
+        if self.bootstrap.is_some() || !pipeline.belongs_to(self.authority.registry().verifier()?) {
             return Err(rejected());
         }
         self.bootstrap = Some(pipeline);
@@ -336,6 +339,7 @@ impl IdQueue {
                     .authority
                     .registry()
                     .verifier()
+                    .map_err(ListenerError::Registry)?
                     .require_central()
                     .map_err(|e| ListenerError::Registry(e.into()))?,
                 JobScope::Tenant => (),
@@ -356,10 +360,6 @@ impl IdQueue {
         for (index, step) in operation.steps.iter().enumerate() {
             // Registration caps the plan at 32 steps.
             let index = index as i64;
-            self.authority
-                .dispatch_revision()
-                .await
-                .map_err(ListenerError::Registry)?;
             if self
                 .completed(&input.dispatch_id, index, false)
                 .await
@@ -405,7 +405,7 @@ impl IdQueue {
         authorize: impl FnOnce(&[BatchMember<'_>]) -> bool,
     ) -> laravel::Result<Vec<laravel::Result<JobId>>> {
         let registry = self.authority.registry();
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         if members.is_empty()
             || members.len() > 128
             || lifetime.as_secs() == 0
@@ -429,7 +429,7 @@ impl IdQueue {
         }
         let mut results = Vec::with_capacity(members.len());
         for job in jobs {
-            registry.verifier().require_central()?;
+            registry.verifier()?.require_central()?;
             results.push(self.send_prepared(job).await);
         }
         Ok(results)
@@ -460,7 +460,7 @@ impl IdQueue {
         ids: &[TenantId],
         lifetime: Duration,
     ) -> laravel::Result<JobId> {
-        self.authority.registry().verifier().require_central()?;
+        self.authority.registry().verifier()?.require_central()?;
         self.send(Target::Central, operation, ids, lifetime).await
     }
 

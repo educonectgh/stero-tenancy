@@ -151,7 +151,7 @@ impl TenancyProfile {
         Ok(selection)
     }
 
-    fn checked_id(&self, id: TenantId) -> Result<TenantId, InvalidTenantId> {
+    pub(super) fn checked_id(&self, id: TenantId) -> Result<TenantId, InvalidTenantId> {
         let selection = self.selection()?;
         if id.key_kind() != &selection.kind || id.namespace() != selection.namespace.as_ref() {
             return Err(InvalidTenantId);

@@ -149,16 +149,20 @@ impl SqliteRegistry {
         owner: &RegistryRevision,
         path: &str,
     ) -> laravel::Result<String> {
-        if !safe_path(path) {
-            return Err(ScopeError::Conflict.into());
-        }
-        let hosts = self.domains(owner).await?;
-        let [host] = hosts.as_slice() else {
-            return Err(ScopeError::Conflict.into());
-        };
-        Ok(format!("https://{host}{path}"))
+        background_url(&self.domains(owner).await?, path)
     }
+}
+pub(crate) fn background_url(hosts: &[String], path: &str) -> laravel::Result<String> {
+    if !safe_path(path) {
+        return Err(ScopeError::Conflict.into());
+    }
+    let [host] = hosts else {
+        return Err(ScopeError::Conflict.into());
+    };
+    Ok(format!("https://{host}{path}"))
+}
 
+impl SqliteRegistry {
     /// Accept only a registered destination and an application-approved
     /// literal path. The only forwarded query is a bounded page number.
     pub async fn redirect_url(

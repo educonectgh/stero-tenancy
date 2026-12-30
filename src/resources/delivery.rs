@@ -8,7 +8,7 @@ use laravel::{
 };
 
 pub struct Delivery {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     routes: HashMap<TenantId, (RegistryRevision, String, String)>,
 }
 struct Notice {
@@ -31,11 +31,19 @@ impl Delivery {
         registry: Arc<SqliteRegistry>,
         routes: Vec<(RegistryRevision, String, String)>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        Self::bound_new(RegistryHandle::Legacy(registry), routes)
+    }
+    pub(crate) fn bound_new(
+        registry: RegistryHandle,
+        routes: Vec<(RegistryRevision, String, String)>,
+    ) -> laravel::Result<Self> {
+        registry.verifier()?.require_central()?;
         let mut names = std::collections::HashSet::new();
         let mut map = HashMap::new();
         for (rev, name, from) in routes {
-            registry.verify_store_revision(&rev)?;
+            if registry.store_id() != rev.store_id() {
+                return Err(crate::persistent_registry::RegistryError::ForeignStore.into());
+            }
             label(&name)?;
             if !names.insert(name.clone())
                 || from.contains(['\n', '\r'])

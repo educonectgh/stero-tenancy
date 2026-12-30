@@ -1,5 +1,12 @@
 # Tenant commands
 
+The internal [V5 application fixture](NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime)
+uses the same `tenancy:run` permissions and `tenancy:migrate` command as
+the existing provider. Reports acquire a fresh durable grant and verify
+the configured database before dispatch. The migration test pins one
+published allocation and reuses its operation receipt on replay. This
+does not enable a public V5 command mode.
+
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.
 The operator application supplies its trusted registry, allowed operators and

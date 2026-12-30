@@ -2,6 +2,7 @@
 //! resource is a distinct explicit handle, never an automatic fallback.
 use crate::{
     ScopeError, TenantId,
+    durable::RegistryHandle,
     persistent_registry::{RegistryRevision, SqliteRegistry},
     scope::current_durable,
 };
@@ -74,14 +75,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 async fn scoped<T>(
-    registry: &Arc<SqliteRegistry>,
+    registry: &RegistryHandle,
     work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<T>,
 ) -> laravel::Result<T> {
     scoped_operation(registry, async |revision| Ok(work(revision).await)).await
 }
 
 async fn scoped_operation<T>(
-    registry: &Arc<SqliteRegistry>,
+    registry: &RegistryHandle,
     work: impl AsyncFnOnce(&RegistryRevision) -> laravel::Result<laravel::Result<T>>,
 ) -> laravel::Result<T> {
     current_durable()?
@@ -119,7 +120,7 @@ pub struct LogEvent {
 }
 
 pub struct Context {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     profiles: HashMap<TenantId, Preferences>,
     sink: Box<dyn Fn(LogEvent) + Send + Sync>,
 }
@@ -132,7 +133,14 @@ impl Context {
         profiles: HashMap<TenantId, Preferences>,
         sink: impl Fn(LogEvent) + Send + Sync + 'static,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        Self::bound_new(RegistryHandle::Legacy(registry), profiles, sink)
+    }
+    pub(crate) fn bound_new(
+        registry: RegistryHandle,
+        profiles: HashMap<TenantId, Preferences>,
+        sink: impl Fn(LogEvent) + Send + Sync + 'static,
+    ) -> laravel::Result<Self> {
+        registry.verifier()?.require_central()?;
         for p in profiles.values() {
             label(&p.locale)?;
             label(&p.profile)?;
@@ -162,7 +170,7 @@ impl Context {
         scoped(&self.registry, async |revision| {
             (self.sink)(LogEvent {
                 channel,
-                tenant_tag: Some(self.registry.verifier().tag(revision.tenant_id())),
+                tenant_tag: Some(self.registry.verifier()?.tag(revision.tenant_id())),
                 outcome,
             });
             Ok(())
@@ -170,7 +178,7 @@ impl Context {
         .await
     }
     pub fn log_central(&self, channel: Channel, outcome: Outcome) -> laravel::Result<()> {
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         (self.sink)(LogEvent {
             channel,
             tenant_tag: None,

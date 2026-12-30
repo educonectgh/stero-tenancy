@@ -16,7 +16,10 @@ fn directory(parent: &File, name: &str) -> laravel::Result<Option<File>> {
 
 impl Disk {
     pub(crate) fn placement(&self, registry: &Arc<SqliteRegistry>) -> laravel::Result<String> {
-        if !Arc::ptr_eq(&self.registry, registry) {
+        if !self
+            .registry
+            .same(&RegistryHandle::Legacy(registry.clone()))
+        {
             return Err(denied());
         }
         let m = self.root.metadata()?;

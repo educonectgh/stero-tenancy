@@ -24,6 +24,15 @@ consumers and owner agreement on any change to gate 7.
 | 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
 | 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
 
+### Internal runtime evidence · 2026-12-30
+
+The [Phase 3 fixture](PROJECT_STATUS.md#native-application-runtime--2026-12-30)
+now exercises the provider, HTTP, queue, worker, command and resource
+boundaries against V5. The [runtime notes](NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime)
+describe the exercised subset. The historical inventory below predates
+these changes. Public boot, recovery and deployment-wide quiescence still
+require their separate gates.
+
 ### Integration inventory after PR #77
 
 | Classification | Existing owner and evidence | Acceptance still required |

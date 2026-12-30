@@ -6,7 +6,7 @@ use std::{path::Path, sync::Mutex};
 /// database or Redis command handle escapes to a consumer.
 #[derive(Clone)]
 pub struct Store {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     backend: Arc<Backend>,
     prefix: String,
     owner: Option<TenantId>,
@@ -22,13 +22,13 @@ const MAX_BYTES: usize = 1024 * 1024;
 
 impl Store {
     fn new(
-        registry: Arc<SqliteRegistry>,
+        registry: RegistryHandle,
         name: &str,
         driver: &str,
         backend: Backend,
         owner: Option<TenantId>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         label(name)?;
         let prefix = format!("tenancy:v1:{}:{driver}:{name}", registry.store_id());
         Ok(Self {
@@ -39,6 +39,9 @@ impl Store {
         })
     }
     pub fn memory(registry: Arc<SqliteRegistry>, name: &str) -> laravel::Result<Self> {
+        Self::bound_memory(RegistryHandle::Legacy(registry), name)
+    }
+    pub(crate) fn bound_memory(registry: RegistryHandle, name: &str) -> laravel::Result<Self> {
         Self::new(
             registry,
             name,
@@ -56,7 +59,15 @@ impl Store {
         path: &Path,
         owner: Option<TenantId>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        Self::bound_sqlite(RegistryHandle::Legacy(registry), name, path, owner).await
+    }
+    pub(crate) async fn bound_sqlite(
+        registry: RegistryHandle,
+        name: &str,
+        path: &Path,
+        owner: Option<TenantId>,
+    ) -> laravel::Result<Self> {
+        registry.verifier()?.require_central()?;
         label(name)?;
         let conn = crate::persistent_registry::private_connection(path)?;
         let binding = format!(
@@ -80,6 +91,14 @@ impl Store {
     #[cfg(feature = "redis")]
     pub fn redis(
         registry: Arc<SqliteRegistry>,
+        manager: &laravel::redis::RedisManager,
+        connection: &str,
+    ) -> laravel::Result<Self> {
+        Self::bound_redis(RegistryHandle::Legacy(registry), manager, connection)
+    }
+    #[cfg(feature = "redis")]
+    pub(crate) fn bound_redis(
+        registry: RegistryHandle,
         manager: &laravel::redis::RedisManager,
         connection: &str,
     ) -> laravel::Result<Self> {
@@ -229,7 +248,7 @@ impl Store {
                 return Err(denied());
             }
             let key = format!("{}:{class}:central", self.prefix);
-            return crate::scope::within_central(self.registry.verifier(), edit(key)).await??;
+            return crate::scope::within_central(self.registry.verifier()?, edit(key)).await??;
         }
         scoped_operation(&self.registry, async |rev| {
             if self.owner.as_ref().is_some_and(|id| id != rev.tenant_id()) {
@@ -239,7 +258,7 @@ impl Store {
         })
         .await
     }
-    pub(super) fn registry(&self) -> &Arc<SqliteRegistry> {
+    pub(super) fn registry(&self) -> &RegistryHandle {
         &self.registry
     }
     pub(super) fn binding(&self) -> &str {

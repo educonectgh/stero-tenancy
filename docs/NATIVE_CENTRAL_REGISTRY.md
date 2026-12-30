@@ -25,6 +25,35 @@ revision checks. Denied and uncertain administrative attempts are recorded
 in the existing bounded issuer-local redacted audit, not in a durable log.
 Existing active/tombstone status remains unchanged.
 
+## Internal application runtime
+
+The Phase 3 fixture supplies one verified V5 admission handle to the existing
+configured provider. The provider rejects competing central configuration
+and staging or installation bindings. Laravel builds its report singleton
+on a separate task, so the catalog opens under an explicit central grant
+inside that task. A command still needs its exact operator, tenant and
+argument permission. An HTTP request still needs a policy decision.
+
+The built-in lab directory resolves registered domains and typed ID columns.
+It rejects unsupported hints and projections. Custom directories must retain
+their own binding checks and supply the authoritative revision. The gateway
+checks that revision before policy, repeats resolution and consumes the
+original observation through durable admission. Bootstrappers and handlers
+run inside the lease.
+
+The queue fixture provisions replay, uniqueness and listener checkpoint
+tables with the schema owner before granting the restricted writer access.
+These tables are internal fixture setup and are absent from the public
+installer. A dedicated SQLite file holds transport messages. The worker
+checks the signed store and revision, reopens tenant scope on each attempt
+and requires settled operations before retry. A central job uses a central
+grant. Unconfirmed work remains quarantined.
+
+For migrations the trusted operator binds an exact allocation revision,
+manifest and stable operation ID to the existing fleet console. The fixture
+uses a single published SQLite allocation and verifies the pool receipt.
+The binding rejects bulk, pending, preview and destructive requests.
+
 ## V5 admission experiment
 
 Use a new disposable central store, the five published migration templates

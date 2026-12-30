@@ -3,7 +3,8 @@ use super::{DatabaseAdapter, TenancyConfig, TenancyProfile};
 use crate::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
-    run_tenant,
+    durable::{NativeAdmission, run_durable_tenant},
+    run_central, run_tenant,
 };
 use laravel::{
     Result,
@@ -82,7 +83,11 @@ impl RunPermission {
     }
 }
 
-struct Runtime {
+#[derive(Default)]
+pub(super) struct NativeBinding(pub Option<NativeAdmission>);
+
+pub(super) struct Runtime {
+    native: Option<NativeAdmission>,
     authority: Authority,
     profile: Option<TenancyProfile>,
     databases: TenantDatabases,
@@ -99,7 +104,8 @@ impl Runtime {
         })
     }
 
-    fn build(
+    async fn build(
+        native: Option<NativeAdmission>,
         config: &Tenancy,
         servers: Option<&ServerTenancy>,
         profile: Option<&TenancyProfile>,
@@ -118,7 +124,9 @@ impl Runtime {
                 adapter.validate_connection(connection)?;
             }
         }
-        let authority = Authority::new();
+        let authority = native
+            .as_ref()
+            .map_or_else(Authority::new, |a| a.issuer().clone());
         let mut files = Vec::new();
         let mut ids = HashSet::new();
         for (name, path) in &config.tenants {
@@ -126,7 +134,9 @@ impl Runtime {
             if !path.is_absolute() || !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
             }
-            authority.activate(&id)?;
+            if native.is_none() {
+                authority.activate(&id)?;
+            }
             files.push((id, name.clone(), path.clone()));
         }
         let mut server_ids = HashSet::new();
@@ -135,7 +145,9 @@ impl Runtime {
             if !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
             }
-            authority.activate(&id)?;
+            if native.is_none() {
+                authority.activate(&id)?;
+            }
             server_ids.insert(id);
         }
         #[cfg(not(any(feature = "postgres", feature = "mysql")))]
@@ -154,10 +166,14 @@ impl Runtime {
             }
         }
         Ok(Self {
-            databases: TenantDatabases::sqlite(&verifier, files)?,
+            databases: match &native {
+                Some(admission) => TenantDatabases::sqlite_native(admission, files).await?,
+                None => TenantDatabases::sqlite(&verifier, files)?,
+            },
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             servers: TenantDatabases::configured_servers(
                 &verifier,
+                native.as_ref(),
                 servers
                     .into_iter()
                     .flat_map(|s| &s.tenants)
@@ -165,7 +181,9 @@ impl Runtime {
                         Ok((Self::parse_id(profile, name)?, name.clone(), config.clone()))
                     })
                     .collect::<Result<Vec<_>>>()?,
-            )?,
+            )
+            .await?,
+            native,
             server_ids,
             authority,
             profile: profile.cloned(),
@@ -184,6 +202,7 @@ impl Runtime {
 }
 
 pub(super) fn bind(app: &mut Registrar) {
+    app.builder::<NativeBinding>();
     app.singleton(|app| async move {
         let host = app.config();
         let central_section = host.get::<super::CentralTenancy>();
@@ -207,8 +226,18 @@ pub(super) fn bind(app: &mut Registrar) {
             if let Some(central) = central.as_ref() {
                 super::configured::reject_report_overlap(central, &config.reports, Some(&config.servers))?;
             }
-            return Runtime::build(&config.reports, Some(&config.servers), Some(&config.identity))
-                .map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
+            let native = app.resolve::<NativeBinding>().await?.0.clone();
+            let build = Runtime::build(
+                native.clone(),
+                &config.reports,
+                Some(&config.servers),
+                Some(&config.identity),
+            );
+            // Laravel initializes singletons on a separate task. Enter central scope there.
+            return match native {
+                Some(admission) => run_central(admission.issuer().grant_central()?, build).await?,
+                None => build.await,
+            }.map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
         }
         let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
         let servers = app.config().get::<ServerTenancy>();
@@ -216,7 +245,7 @@ pub(super) fn bind(app: &mut Registrar) {
             super::configured::reject_report_overlap(central, config, servers)?;
         }
         let profile = app.config().get::<TenancyProfile>();
-        Runtime::build(config, servers, profile).map_err(|_| {
+        Runtime::build(None, config, servers, profile).await.map_err(|_| {
             std::io::Error::other("invalid tenancy configuration, unavailable driver (enable postgres or mysql), or unavailable database").into()
         })
     });
@@ -266,19 +295,23 @@ impl Run {
             .ok_or_else(|| std::io::Error::other("tenancy:run denied"))?;
 
         let runtime = laravel::resolve::<Runtime>().await?;
-        let owner = runtime
-            .authority
-            .verifier()
-            .snapshot_tenant(&Runtime::parse_id(runtime.profile.as_ref(), &self.tenant)?)?;
-        let grant = runtime.authority.grant_tenant(owner)?;
-        run_tenant(grant, async {
+        let id = Runtime::parse_id(runtime.profile.as_ref(), &self.tenant)?;
+        let work = async {
             runtime
                 .current()?
                 .verify_configured()
                 .await
                 .map_err(|_| std::io::Error::other("tenant database unavailable"))?;
             (rule.dispatch)(&self.argv, console).await
-        })
-        .await?
+        };
+        if let Some(admission) = &runtime.native {
+            let grant = run_central(runtime.authority.grant_central()?, async {
+                Ok::<_, laravel::Error>(admission.authorize(admission.observe(&id).await?)?)
+            })
+            .await??;
+            return run_durable_tenant(grant, work).await;
+        }
+        let owner = runtime.authority.verifier().snapshot_tenant(&id)?;
+        run_tenant(runtime.authority.grant_tenant(owner)?, work).await?
     }
 }

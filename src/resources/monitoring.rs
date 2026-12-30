@@ -1,5 +1,5 @@
 //! Bounded, process-local diagnostics for admitted requests and queue attempts.
-use super::{Outcome, clock, scoped};
+use super::{Outcome, RegistryHandle, clock, scoped};
 use crate::{ScopeError, TenantId, persistent_registry::SqliteRegistry};
 use laravel::queue::JobId;
 use serde::Serialize;
@@ -44,22 +44,25 @@ struct Events {
 }
 
 pub struct Monitor {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     events: Mutex<Events>,
 }
 
 impl Monitor {
     /// Create one monitor for a trusted application and its matching registry.
     pub fn new(registry: Arc<SqliteRegistry>) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        Self::bound_new(RegistryHandle::Legacy(registry))
+    }
+    pub(crate) fn bound_new(registry: RegistryHandle) -> laravel::Result<Self> {
+        registry.verifier()?.require_central()?;
         Ok(Self {
             registry,
             events: Mutex::default(),
         })
     }
 
-    pub(crate) fn check_registry(&self, registry: &Arc<SqliteRegistry>) -> laravel::Result<()> {
-        if !Arc::ptr_eq(&self.registry, registry) {
+    pub(crate) fn check_registry(&self, registry: &RegistryHandle) -> laravel::Result<()> {
+        if !self.registry.same(registry) {
             return Err(ScopeError::Conflict.into());
         }
         Ok(())
@@ -75,19 +78,19 @@ impl Monitor {
 
     /// Read an explicitly selected active tenant as a trusted central operator.
     pub async fn tenant_events_central(&self, id: &TenantId) -> laravel::Result<Vec<Event>> {
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         let row = self
             .registry
             .get(id)
             .await?
             .filter(|row| row.is_active())
             .ok_or(ScopeError::Stale)?;
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         self.read_tenant(id, row.revision().number())
     }
 
     pub fn central_events(&self) -> laravel::Result<Vec<Event>> {
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         let events = self.events.lock().map_err(|_| ScopeError::Unavailable)?;
         Ok(events.central.iter().copied().collect())
     }
@@ -126,7 +129,7 @@ impl Monitor {
     }
 
     pub(crate) fn record_central(&self, kind: EventKind) -> laravel::Result<()> {
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         let event = Event {
             at_ms: clock()?,
             kind,

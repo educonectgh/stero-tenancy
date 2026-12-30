@@ -66,28 +66,31 @@ where
         }
         crate::scope::current_durable()?
             .ok_or(ScopeError::Conflict)?
-            .resource(&self.registry, async |revision| {
-                Ok(async {
-                    let (actor, user) =
-                        (self.policy)(request, revision).ok_or(ScopeError::Conflict)?;
-                    let who = Subject {
-                        owner: revision,
-                        actor,
-                        user,
-                    };
-                    let next = Secret::generate()?;
-                    self.update(who, token, Some(&next)).await?;
-                    Ok((
-                        ActingAs {
+            .resource(
+                &crate::durable::RegistryHandle::Legacy(self.registry.clone()),
+                async |revision| {
+                    Ok(async {
+                        let (actor, user) =
+                            (self.policy)(request, revision).ok_or(ScopeError::Conflict)?;
+                        let who = Subject {
+                            owner: revision,
                             actor,
                             user,
-                            logout: Arc::default(),
-                        },
-                        next,
-                    ))
-                }
-                .await)
-            })
+                        };
+                        let next = Secret::generate()?;
+                        self.update(who, token, Some(&next)).await?;
+                        Ok((
+                            ActingAs {
+                                actor,
+                                user,
+                                logout: Arc::default(),
+                            },
+                            next,
+                        ))
+                    }
+                    .await)
+                },
+            )
             .await
     }
 
@@ -123,19 +126,22 @@ where
                 let header = if identity.logout.load(Ordering::Acquire) {
                     crate::scope::current_durable()?
                         .ok_or(ScopeError::Conflict)?
-                        .resource(&self.registry, async |owner| {
-                            Ok(self
-                                .update(
-                                    Subject {
-                                        owner,
-                                        actor: identity.actor,
-                                        user: identity.user,
-                                    },
-                                    secret.expose(),
-                                    None,
-                                )
-                                .await)
-                        })
+                        .resource(
+                            &crate::durable::RegistryHandle::Legacy(self.registry.clone()),
+                            async |owner| {
+                                Ok(self
+                                    .update(
+                                        Subject {
+                                            owner,
+                                            actor: identity.actor,
+                                            user: identity.user,
+                                        },
+                                        secret.expose(),
+                                        None,
+                                    )
+                                    .await)
+                            },
+                        )
                         .await?;
                     cookie("; Max-Age=0")?
                 } else {

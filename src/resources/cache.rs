@@ -239,7 +239,7 @@ pub struct Resolver {
 impl Resolver {
     pub fn new(store: Store, ttl: Duration) -> laravel::Result<Self> {
         expires(ttl)?;
-        store.registry().verifier().require_central()?;
+        store.registry().verifier()?.require_central()?;
         Ok(Self { store, ttl })
     }
 
@@ -247,7 +247,7 @@ impl Resolver {
     /// but still requires a live read of the authoritative registry revision.
     pub async fn resolve(&self, host: &str) -> laravel::Result<Option<RegistryRecord>> {
         let registry = self.store.registry();
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         if host.len() > 253 {
             return Err(denied());
         }

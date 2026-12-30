@@ -17,7 +17,7 @@ pub mod impersonation;
 mod leases;
 pub mod native;
 pub mod sync;
-mod urls;
+pub(crate) mod urls;
 pub use database_events::{
     DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
     ReviewedOutcome,
@@ -171,6 +171,9 @@ pub struct RegistryRevision {
 }
 
 impl RegistryRevision {
+    pub(crate) fn store_id(&self) -> &str {
+        &self.registry_id
+    }
     pub fn tenant_id(&self) -> &TenantId {
         &self.id
     }

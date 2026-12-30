@@ -170,8 +170,9 @@ impl TenantDatabases {
     /// Static, read-only configured console databases. A typed source is
     /// mandatory; discard no endpoint overrides silently. The host must
     /// provision distinct dedicated databases and read-only logins.
-    pub(crate) fn configured_servers(
+    pub(crate) async fn configured_servers(
         authority: &AuthorityVerifier,
+        native: Option<&NativeAdmission>,
         bindings: Vec<(TenantId, String, ConnectionConfig)>,
     ) -> laravel::Result<Self> {
         let mut config = Database::default();
@@ -179,7 +180,15 @@ impl TenantDatabases {
         let mut owners = HashMap::new();
         let mut databases = HashSet::new();
         let mut accounts = HashSet::new();
+        let mut fences = HashMap::new();
         for (tenant, name, requested) in bindings {
+            if let Some(admission) = native {
+                admission.registry().require_separate_server(&requested)?;
+                fences.insert(
+                    name.clone(),
+                    ResourceFence::current(admission.runtime().registry(), &tenant).await?,
+                );
+            }
             if requested.write.is_some()
                 || requested.read.is_some()
                 || requested.password_provider.is_some()
@@ -253,7 +262,7 @@ impl TenantDatabases {
             manager: DatabaseManager::new(&config, "."),
             names,
             owners,
-            fences: HashMap::new(),
+            fences,
             sqlite_files: HashMap::new(),
             readers: HashMap::new(),
             update_count: UpdateCount::Native,

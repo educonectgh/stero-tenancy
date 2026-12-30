@@ -24,7 +24,7 @@ impl Permissions {
         name: &str,
         roles: BTreeMap<String, BTreeSet<String>>,
     ) -> laravel::Result<Self> {
-        store.registry().verifier().require_central()?;
+        store.registry().verifier()?.require_central()?;
         label(name)?;
         if roles.is_empty() {
             return Err(denied());
@@ -152,7 +152,7 @@ impl Media {
         disk: std::sync::Arc<super::Disk>,
     ) -> laravel::Result<Self> {
         let registry = permissions.store.registry();
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         let binding = disk.binding(registry)?.to_owned();
         Ok(Self {
             permissions,

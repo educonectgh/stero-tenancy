@@ -809,7 +809,7 @@ impl NativeRegistry {
         Ok(())
     }
 
-    async fn transact<T>(
+    pub(crate) async fn transact<T>(
         &self,
         write: bool,
         operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,

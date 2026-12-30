@@ -159,6 +159,16 @@ After publication use existing tenant revisions, drain checks and operation
 receipts. This preserves the separation between V3 staging and V5 authority
 without changing the schema or enabling provider boot.
 
+## Internal application integration (2026-12-30)
+
+Use the existing registry handle in durable execution, queue replay,
+commands and scoped resources. Only a verified V5 admission can supply
+the internal native issuer. Sharing a store identifier does not make
+independently opened handles interchangeable. The provider must preserve
+the issuer when constructing the configured catalog, including on a
+Laravel singleton task. Keep legacy-specific administration and staging
+outside this path. Public activation remains gated.
+
 ## Roadmap increments (in dependency order)
 
 2. Tenant lifecycle, revision CAS and authority.

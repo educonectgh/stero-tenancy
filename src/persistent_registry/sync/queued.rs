@@ -24,7 +24,7 @@ where
     F: Fn(GlobalId, Delivery) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    if !valid(kind) || !queue.uses_registry(authority.registry()) {
+    if !valid(kind) || !queue.uses_registry(authority.registry().legacy()?) {
         return Err(ScopeError::Conflict.into());
     }
     let apply = Arc::new(apply);
@@ -48,7 +48,7 @@ where
                     return Err(ScopeError::Conflict.into());
                 }
                 let grant = authority.authorize(candidate)?;
-                let registry = authority.registry();
+                let registry = authority.registry().legacy()?;
                 let Some(event) = registry.claim_sync(key, &owner, version).await? else {
                     return Ok(());
                 };

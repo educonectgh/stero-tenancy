@@ -41,7 +41,7 @@ impl IdQueue {
         self: &Arc<Self>,
         path: &Path,
     ) -> laravel::Result<GuardedDriver<SqliteTransport>> {
-        self.authority.registry().verifier().require_central()?;
+        self.authority.registry().verifier()?.require_central()?;
         let connection = private_connection(path)?;
         let binding = serde_json::to_string(&(
             self.authority.registry().store_id(),

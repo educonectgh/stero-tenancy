@@ -88,7 +88,7 @@ impl Sessions {
         issuer: Option<&str>,
         ttl: Duration,
     ) -> laravel::Result<Self> {
-        store.registry().verifier().require_central()?;
+        store.registry().verifier()?.require_central()?;
         label(name)?;
         if !name.starts_with("__Host-") || name.len() == 7 {
             return Err(denied());
@@ -162,7 +162,7 @@ impl Sessions {
     /// Identity hint only. A fresh grant and membership check are still required.
     pub async fn candidate(&self, cookie: &str) -> laravel::Result<TenantId> {
         let registry = self.store.registry();
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         let stamp = self.open(cookie)?;
         let id = TenantId::from_canonical_bytes(&stamp.tenant)?;
         let record = registry.get(&id).await?.ok_or_else(denied)?;

@@ -47,7 +47,7 @@ impl Workflow {
     where
         F: Future<Output = laravel::Result<()>>,
     {
-        issuer.registry().verifier().require_central()?;
+        issuer.registry().verifier()?.require_central()?;
         let mut completed = 0;
         for (rev, done) in &mut self.steps {
             if *done {

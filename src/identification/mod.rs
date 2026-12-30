@@ -1,5 +1,7 @@
 //! Strict ingress for a dedicated Laravel application. Declare every route.
 mod input;
+#[cfg(feature = "sqlite")]
+use crate::durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant};
 use crate::{Authority, TenantGrant, TenantId, lifecycle::Pipeline, run_central};
 use input::Selection;
 pub use input::{Config, Host, Mode, Route};
@@ -67,6 +69,8 @@ pub trait Policy: Send + Sync + 'static {
 
 pub struct Gateway<D, P> {
     issuer: Authority,
+    #[cfg(feature = "sqlite")]
+    durable: Option<DurableAuthority>,
     directory: D,
     policy: P,
     config: Config,
@@ -74,9 +78,15 @@ pub struct Gateway<D, P> {
     failure: Box<dyn Fn(Failure) -> StatusCode + Send + Sync>,
 }
 
+enum Grant {
+    Local(TenantGrant),
+    #[cfg(feature = "sqlite")]
+    Durable(Box<DurableTenantGrant>),
+}
+
 enum Decision<T> {
     Central,
-    Tenant(TenantGrant, Box<Observation>, T),
+    Tenant(Grant, Box<Observation>, T),
 }
 
 impl<D: Directory, P: Policy> Gateway<D, P> {
@@ -93,6 +103,8 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
         }
         Ok(Self {
             issuer,
+            #[cfg(feature = "sqlite")]
+            durable: None,
             directory,
             policy,
             config,
@@ -103,6 +115,18 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
             }),
         })
     }
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn with_admission(
+        mut self,
+        admission: &crate::durable::NativeAdmission,
+    ) -> Result<Self, Failure> {
+        if !self.issuer.verifier().same(&admission.issuer().verifier()) {
+            return Err(Failure::Rejected);
+        }
+        self.durable = Some(admission.runtime());
+        Ok(self)
+    }
+
     pub(crate) fn verifier(&self) -> crate::AuthorityVerifier {
         self.issuer.verifier()
     }
@@ -184,6 +208,19 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
                 .ok_or(Failure::Rejected);
         }
         let owner = self.resolve(s).await?;
+        #[cfg(feature = "sqlite")]
+        let candidate = if let Some(runtime) = &self.durable {
+            let candidate = runtime
+                .observe(&owner.id)
+                .await
+                .map_err(|_| Failure::Unavailable)?;
+            if u64::try_from(candidate.revision().number()).ok() != Some(owner.revision) {
+                return Err(Failure::Rejected);
+            }
+            Some((runtime, candidate))
+        } else {
+            None
+        };
         let snapshot = self
             .issuer
             .verifier()
@@ -201,10 +238,23 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
             return Err(Failure::Rejected);
         }
         let permit = self.directory.admit(&s.hints, &owner).await?;
-        let grant = self
-            .issuer
-            .grant_tenant(snapshot)
-            .map_err(|_| Failure::Rejected)?;
+        let local = || {
+            self.issuer
+                .grant_tenant(snapshot)
+                .map(Grant::Local)
+                .map_err(|_| Failure::Rejected)
+        };
+        #[cfg(feature = "sqlite")]
+        let grant = match candidate {
+            Some((runtime, candidate)) => Grant::Durable(Box::new(
+                runtime
+                    .authorize(candidate)
+                    .map_err(|_| Failure::Rejected)?,
+            )),
+            None => local()?,
+        };
+        #[cfg(not(feature = "sqlite"))]
+        let grant = local()?;
         Ok(Decision::Tenant(grant, Box::new(owner), permit))
     }
     async fn dispatch(&self, mut request: Request, next: Next) -> Result<Response, Failure> {
@@ -237,10 +287,18 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
                         request = Request::from_http(raw);
                     }
                     request.extensions_mut().insert(*owner);
-                    self.pipeline
-                        .run(grant, async { Ok(next.run(request).await) })
-                        .await
-                        .map_err(|_| Failure::Unavailable)
+                    let handler = async { Ok(next.run(request).await) };
+                    match grant {
+                        Grant::Local(grant) => self.pipeline.run(grant, handler).await,
+                        #[cfg(feature = "sqlite")]
+                        Grant::Durable(grant) => {
+                            run_durable_tenant(*grant, async {
+                                self.pipeline.run_current(handler).await?
+                            })
+                            .await
+                        }
+                    }
+                    .map_err(|_| Failure::Unavailable)
                 }
             }
         })

@@ -471,6 +471,7 @@ struct Extension {
 /// Register service constructors, not DDL, in extension callbacks.
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
+    native: Option<crate::durable::NativeAdmission>,
     extensions: Vec<Extension>,
     staging: Option<(NativeProtection, AuthorityVerifier, Vec<ConnectionConfig>)>,
     installer: Option<super::Installer>,
@@ -528,11 +529,18 @@ impl ConfiguredTenancyProvider {
         + Sync
         + 'static,
     ) -> Self {
+        let native = self.native.clone();
         let register = move |app: &mut Registrar, settings: &TenancyConfig| {
             let config = settings.identification.clone().ok_or(ScopeError::Missing)?;
             let (issuer, directory, policy, pipeline) = factory(settings)?;
             let gateway = Gateway::new(issuer, directory, policy, config, pipeline)
                 .map_err(|_| ScopeError::Conflict)?;
+            let gateway = match &native {
+                Some(admission) => gateway
+                    .with_admission(admission)
+                    .map_err(|_| ScopeError::Conflict)?,
+                None => gateway,
+            };
             app.middleware().prepend(Ingress(Arc::new(gateway)));
             Ok(())
         };
@@ -542,6 +550,71 @@ impl ConfiguredTenancyProvider {
             ingress: true,
         });
         self
+    }
+
+    // Keep the issuer out of Laravel's general-purpose container.
+    #[allow(dead_code)]
+    pub(crate) fn native(admission: crate::durable::NativeAdmission) -> Self {
+        Self {
+            native: Some(admission),
+            ..Self::default()
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn native_queue(
+        self,
+        connection: &str,
+        queue: &str,
+        keys: crate::queue::QueueKeys,
+        transport: &std::path::Path,
+        configure: impl FnOnce(&mut crate::queue::IdQueue) -> laravel::Result<()>,
+    ) -> laravel::Result<Self> {
+        let admission = self.native.as_ref().ok_or(ScopeError::Missing)?;
+        admission.issuer().verifier().require_central()?;
+        if admission.registry().is_registry_file(transport)? {
+            return Err(ScopeError::Conflict.into());
+        }
+        let mut service =
+            crate::queue::IdQueue::new(admission.runtime(), keys, connection.into(), queue.into())?;
+        configure(&mut service)?;
+        let service = Arc::new(service);
+        let driver = service.sqlite_driver(transport).await?;
+        let name = connection.to_owned();
+        Ok(self.extension(Facility::Queue, connection, move |app, _| {
+            app.instance(service.clone());
+            let driver = driver.clone();
+            app.queue().extend(&name, move |_, _| {
+                let driver = driver.clone();
+                async move { Ok(driver) }
+            });
+            Ok(())
+        }))
+    }
+
+    // Reserved for internal V5 composition until public activation.
+    #[allow(dead_code)]
+    pub(crate) fn native_ingress<P: Policy>(
+        self,
+        name: &str,
+        policy: impl Fn() -> P + Send + Sync + 'static,
+        pipeline: impl Fn(&AuthorityVerifier) -> laravel::Result<Pipeline> + Send + Sync + 'static,
+    ) -> Self {
+        let native = self.native.clone();
+        self.ingress(name, move |settings| {
+            let admission = native.as_ref().ok_or(ScopeError::Missing)?;
+            let issuer = admission.issuer();
+            let directory = NativeDirectory {
+                registry: admission.registry().clone(),
+                profile: settings.identity.clone(),
+            };
+            Ok((
+                issuer.clone(),
+                directory,
+                policy(),
+                pipeline(&issuer.verifier())?,
+            ))
+        })
     }
 
     fn selected(&self, config: &TenancyConfig) -> laravel::Result<Vec<&Extension>> {
@@ -586,7 +659,7 @@ impl ServiceProvider for ConfiguredTenancyProvider {
         }
         let config = app.config().get::<TenancyConfig>().cloned();
         let result = match config {
-            None if self.extensions.is_empty() => Ok(()), // legacy generated host
+            None if self.native.is_none() && self.extensions.is_empty() => Ok(()), // legacy generated host
             None => Err(invalid("missing TenancyConfig")),
             Some(config) => {
                 if app.config().get::<Tenancy>().is_some()
@@ -598,6 +671,19 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     ))
                 } else {
                     self.selected(&config).and_then(|selected| {
+                        if let Some(native) = &self.native {
+                            if config.database.central_registry != CentralRegistryMode::HostOwned
+                                || config.database.strategy != DatabaseStrategy::Dedicated
+                                || config.database.central_connection.is_some()
+                                || config.database.central_adapter.is_some()
+                                || app.config().get::<super::CentralTenancy>().is_some_and(super::CentralTenancy::is_configured)
+                                || self.installer.is_some()
+                                || self.staging.is_some()
+                            {
+                                return Err(ScopeError::Conflict.into());
+                            }
+                            app.builder::<super::run::NativeBinding>().0 = Some(native.clone());
+                        }
                         config.validate_host_database(
                             app.config().get::<Database>(),
                             app.config().get::<super::CentralTenancy>(),
@@ -623,6 +709,9 @@ impl ServiceProvider for ConfiguredTenancyProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         if let Some(message) = &app.resolve::<RegistrationResult>().await?.0 {
             return Err(std::io::Error::other(message.clone()).into());
+        }
+        if self.native.is_some() {
+            app.resolve::<super::run::Runtime>().await?;
         }
         let config = app.config().get::<TenancyConfig>();
         match (
@@ -660,4 +749,61 @@ fn label(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+struct NativeDirectory {
+    registry: Arc<NativeRegistry>,
+    profile: TenancyProfile,
+}
+impl Directory for NativeDirectory {
+    type Permit = ();
+    async fn find(
+        &self,
+        hint: &identification::Hint,
+        relations: &[&str],
+    ) -> Result<Vec<identification::Observation>, identification::Failure> {
+        use identification::{Failure, Hint, Observation};
+        if !relations.is_empty() {
+            return Err(Failure::Rejected);
+        }
+        let row = match hint {
+            Hint::Domain(host) => self.registry.resolve_domain(host).await,
+            Hint::Column("id", value) => {
+                self.registry
+                    .get(
+                        &self
+                            .profile
+                            .parse_id(value)
+                            .map_err(|_| Failure::Rejected)?,
+                    )
+                    .await
+            }
+            _ => return Err(Failure::Rejected),
+        }
+        .map_err(|_| Failure::Unavailable)?;
+        let Some(row) = row.filter(|r| r.is_active()) else {
+            return Ok(vec![]);
+        };
+        let id = self
+            .profile
+            .checked_id(row.tenant_id().clone())
+            .map_err(|_| Failure::Rejected)?;
+        Ok(vec![Observation {
+            id,
+            revision: row
+                .revision()
+                .number()
+                .try_into()
+                .map_err(|_| Failure::Unavailable)?,
+            related: Default::default(),
+        }])
+    }
+    // The gateway consumes the exact observed revision in V5 acquire_execution.
+    async fn admit(
+        &self,
+        _: &[identification::Hint],
+        _: &identification::Observation,
+    ) -> Result<(), identification::Failure> {
+        Ok(())
+    }
 }

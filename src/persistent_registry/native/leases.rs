@@ -120,7 +120,7 @@ impl NativeRegistry {
         Ok(())
     }
 
-    async fn lease_transaction<T>(
+    pub(crate) async fn lease_transaction<T>(
         &self,
         owner: &TenantSnapshot,
         expected: &RegistryRevision,
@@ -154,7 +154,7 @@ impl NativeRegistry {
         Ok(rows)
     }
 
-    async fn active_for_lease(
+    pub(crate) async fn active_for_lease(
         &self,
         tx: &mut Transaction<'_>,
         expected: &RegistryRevision,

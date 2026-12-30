@@ -1,5 +1,20 @@
 # Project status
 
+## Native application runtime · 2026-12-30
+
+Phase 3 connects the configured provider, ingress, dedicated reports,
+guarded jobs, fleet commands and scoped resources to one internal V5
+admission handle. The [integration fixture](../src/persistent_registry/native/admission_tests.rs)
+exercises policy denial, a configured database read, an authorized command,
+HTTP dispatch, listener checkpoints across retry, failure callbacks, central
+work on the same worker and rejection after rotation. It also runs a real
+tenant migration through the console and verifies the recorded operation on replay.
+
+The application fixture uses SQLite for its report and transport on each
+central driver. The separate dedicated catalog tests cover all 16 driver
+pairings. [Public activation remains disabled](TENANCY_CONFIG.md#temporary-lab-configuration).
+No recovery or cutover behavior changed.
+
 ## Native provisioning and fleet management · 2026-12-30
 
 Phase 2 connects the [V5 allocation pool](../src/persistent_registry/fleet/pool/native.rs)
