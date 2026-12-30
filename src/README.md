@@ -7,9 +7,11 @@ reference. Obtain a new connection inside each grant, including retries for
 the same tenant. The [V5 fixture](persistent_registry/native/admission_tests.rs)
 exercises this boundary independently of public provider activation.
 
-The crate-private [configured provider](provider/configured.rs) shares
-`NativeAdmission` with the gateway, configured report catalog and guarded
-queue. The local issuer and registry stay inside the package. Handlers
+The crate-private [configured provider](provider/configured.rs) builds
+`NativeAdmission` from trusted configuration and shares it with the gateway,
+report catalog, guarded queue, projection listener and fleet console.
+It binds the memory store and filesystem to that registry.
+The local issuer and registry stay inside the package. Handlers
 resolve the configured connection per execution. Resources compare the
 exact registry handle before acquiring an operation lease. See the
 [internal runtime boundaries](../docs/NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime).

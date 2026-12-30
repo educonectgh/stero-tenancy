@@ -201,28 +201,50 @@ fn single_step() -> usize {
 /// application authorizes its dispatch call sites to request. Handlers must
 /// enforce any application-specific policy and make retried effects idempotent.
 pub struct IdQueue {
-    authority: DurableAuthority,
+    authority: Arc<DurableAuthority>,
     keys: QueueKeys,
     connection: String,
     queue: String,
     operations: HashMap<String, Operation>,
-    bootstrap: Option<crate::lifecycle::Pipeline>,
+    bootstrap: Option<Arc<crate::lifecycle::Pipeline>>,
     monitor: Option<Arc<Monitor>>,
 }
 
 impl IdQueue {
+    #[allow(dead_code)]
+    pub(crate) fn listen_sync<F, Fut>(
+        &mut self,
+        kind: &'static str,
+        permit: impl Fn(
+            crate::persistent_registry::sync::GlobalId,
+            &crate::persistent_registry::RegistryRevision,
+        ) -> bool
+        + Send
+        + Sync
+        + 'static,
+        apply: F,
+    ) -> laravel::Result<()>
+    where
+        F: Fn(
+                crate::persistent_registry::sync::GlobalId,
+                crate::persistent_registry::sync::Delivery,
+            ) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        crate::persistent_registry::sync::listen(self, self.authority.clone(), kind, permit, apply)
+    }
+
     pub(crate) fn sync_registry(&self) -> &crate::durable::RegistryHandle {
         self.authority.registry()
     }
-    pub(crate) fn uses_registry(
-        &self,
-        registry: &Arc<crate::persistent_registry::SqliteRegistry>,
-    ) -> bool {
-        self.authority
-            .registry()
-            .legacy()
-            .is_ok_and(|r| Arc::ptr_eq(r, registry))
+
+    pub(crate) fn sync_pipeline(&self) -> Option<Arc<crate::lifecycle::Pipeline>> {
+        self.bootstrap.clone()
     }
+
     pub fn new(
         authority: DurableAuthority,
         keys: QueueKeys,
@@ -233,7 +255,7 @@ impl IdQueue {
             return Err(rejected());
         }
         Ok(Self {
-            authority,
+            authority: Arc::new(authority),
             keys,
             connection,
             queue,
@@ -281,7 +303,7 @@ impl IdQueue {
         if self.bootstrap.is_some() || !pipeline.belongs_to(self.authority.registry().verifier()?) {
             return Err(rejected());
         }
-        self.bootstrap = Some(pipeline);
+        self.bootstrap = Some(Arc::new(pipeline));
         Ok(())
     }
 

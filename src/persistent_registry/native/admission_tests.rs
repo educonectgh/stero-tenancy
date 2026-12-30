@@ -57,6 +57,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
         crate::queue::replay::install_native(&db).await?;
+        crate::persistent_registry::sync::install_native(&db).await?;
         fixture::grant(&db).await?;
         let registry =
             NativeRegistry::initialize_for_admission(&protection, &a.verifier(), &config, &[])
@@ -139,13 +140,14 @@ async fn provisioning(
     let id: TenantId = "native-pool".parse()?;
     let spare: TenantId = "spare-pool".parse()?;
     issuer.activate(&id)?;
-    run_central(issuer.grant_central()?, async {
-        let reopen = async || -> laravel::Result<NativeAdmission> {
-            let store =
-                NativeRegistry::open_for_admission(protection, &issuer.verifier(), config, &[])
-                    .await?;
-            NativeAdmission::new(issuer.clone(), Arc::new(store))
-        };
+    let second: TenantId = "second-pool".parse()?;
+    issuer.activate(&second)?;
+    let reopen = async || -> laravel::Result<NativeAdmission> {
+        let store =
+            NativeRegistry::open_for_admission(protection, &issuer.verifier(), config, &[]).await?;
+        NativeAdmission::new(issuer.clone(), Arc::new(store))
+    };
+    let (maintenance,other)=run_central(issuer.grant_central()?,async{
         let request = "018f0000-0000-7000-8000-000000000101".parse()?;
         {
             let admission = reopen().await?;
@@ -218,8 +220,14 @@ async fn provisioning(
         admission.observe(&id).await?;
         drop(pool.catalog(&id).await?);
         let maintenance = initial.set_maintenance(row.revision(), true).await?;
-        let migration = "018f0000-0000-7000-8000-000000000104".parse()?;
-        let steps = TenantMigrations::from(vec![Migration {
+        let next=pool.replenish(&second,"018f0000-0000-7000-8000-000000000107".parse()?).await?;
+        let other=pool.claim(&next,&TenantMetadata::default()).await?;
+        let other=initial.set_maintenance(other.revision(),true).await?;
+        Ok::<_,laravel::Error>((maintenance,other))
+    }).await??;
+    let migration = "018f0000-0000-7000-8000-000000000104".parse()?;
+    let steps = || {
+        TenantMigrations::from(vec![Migration {
             name: "add_label",
             up: |tx| {
                 Box::pin(async move {
@@ -237,48 +245,100 @@ async fn provisioning(
                     Ok(())
                 })
             },
-        }]);
-        use crate::durable::console::{CommandOutput, FleetConsole, Operator};
-        use laravel::testing::MakesConsoleRequests;
+        }])
+    };
+    use crate::durable::console::{CommandOutput, Operator};
+    use crate::provider::{ConfiguredTenancyProvider, Facility, Selection};
+    use laravel::testing::MakesConsoleRequests;
 
-        struct Admin;
-        impl Operator for Admin {
-            fn permit(&self, name: &str, args: &[String], tenant: Option<&TenantId>) -> bool {
-                name == "migrate" && args.is_empty() && tenant.is_some()
-            }
-
-            fn invoke(
-                &self, _: String, _: Vec<String>,
-            ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<CommandOutput>> + Send>> {
-                panic!("unexpected command")
-            }
+    struct Admin;
+    impl Operator for Admin {
+        fn permit(&self, name: &str, args: &[String], tenant: Option<&TenantId>) -> bool {
+            matches!(name, "migrate" | "up" | "down") && args.is_empty() && tenant.is_some()
         }
-        let directory = root.path().to_owned();
-        let steps = Arc::new(steps);
-        let manifest = steps.clone();
-        let console = FleetConsole::native_migration(
-            &admission, Arc::new(Admin), maintenance.revision().clone(),
-            move |admission, expected| {
-                let directory = directory.clone();
-                let steps = manifest.clone();
-                async move {
-                    let backend = SqliteFiles::native(&admission, &directory, "v1", Template::default())?;
-                    NativePool::open(&admission, backend)?.migrate(&expected, migration, &steps).await
-                }
-            },
+
+        fn invoke(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<CommandOutput>> + Send>>
+        {
+            panic!("unexpected command")
+        }
+    }
+    let directory = root.path().to_owned();
+    let other_op = "018f0000-0000-7000-8000-000000000108".parse()?;
+    let provider =
+        ConfiguredTenancyProvider::native(protection, config, &[], &[id.clone(), second.clone()])
+            .await?
+            .native_fleet(
+                "published",
+                Arc::new(Admin),
+                vec![
+                    (maintenance.revision().clone(), migration),
+                    (other.revision().clone(), other_op),
+                ],
+                steps(),
+                move |admission, _| {
+                    SqliteFiles::native(admission, &directory, "v1", Template::default())
+                },
+            );
+    let mut settings = TenancyConfig::new(TenancyProfile::new::<FixtureModel, FixtureModel>(
+        DatabaseAdapter::Sqlite,
+        TenantKeyKind::Text,
+        IdGeneration::ModelAssigned,
+    ));
+    settings
+        .extensions
+        .push(Selection::new(Facility::Fleet, "published"));
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_providers(move |providers| {
+            providers.add(provider);
+        })
+        .with_config(move |c, _| {
+            c.set(settings);
+        })
+        .create();
+    app.command("tenancy:migrate --tenant native-pool --tenant unknown")
+        .await
+        .assert_failed();
+    app.command("tenancy:migrate --all")
+        .await
+        .assert_successful();
+    app.command("tenancy:migrate --tenant native-pool")
+        .await
+        .assert_successful();
+    app.command("tenancy:fleet up --tenant second-pool")
+        .await
+        .assert_successful();
+    app.command("tenancy:migrate --all").await.assert_failed();
+    run_central(issuer.grant_central()?, async {
+        let admission = reopen().await?;
+        let pool = NativePool::open(
+            &admission,
+            SqliteFiles::native(&admission, root.path(), "v1", Template::default())?,
         )?;
-        let app = laravel::Application::configure()
-            .replace_env(laravel::config::Env::default())
-            .with_providers(|providers| {
-                providers.add(crate::provider::TenancyConsoleProvider::default());
-            })
-            .with_services(move |app| { app.instance(console); })
-            .create();
-        app.command("tenancy:migrate --tenant native-pool").await.assert_successful();
         assert_eq!(
-            pool.migrate(maintenance.revision(), migration, &steps).await?,
+            pool.migrate(maintenance.revision(), migration, &steps())
+                .await?,
             Recorded::AlreadyCompleted
         );
+        assert!(!initial.in_maintenance(&second).await?);
+        assert!(
+            initial
+                .database_events(&second)
+                .await?
+                .iter()
+                .any(|event| event.outcome == DatabaseOutcome::Succeeded)
+        );
+        let other = initial.get(&second).await?.unwrap();
+        let retired = initial.retire(other.revision()).await?;
+        pool.delete_retired(
+            retired.revision(),
+            "018f0000-0000-7000-8000-000000000109".parse()?,
+        )
+        .await?;
         let active = initial
             .set_maintenance(maintenance.revision(), false)
             .await?;
@@ -515,7 +575,27 @@ async fn exercise_admission(
         Ok::<_, laravel::Error>((admission, catalog, peer, first.revision().clone()))
     })
     .await??;
-    Box::pin(runtime(&admission, &one)).await?;
+    let stale_job: TenantId = "stale-job".parse()?;
+    let stale_row = run_central(
+        issuer.grant_central()?,
+        registry.create(&stale_job, &TenantMetadata::default()),
+    )
+    .await??;
+    Box::pin(runtime(
+        &protection,
+        config,
+        &revision,
+        stale_row.revision(),
+        async {
+            run_central(
+                issuer.grant_central()?,
+                registry.rotate(stale_row.revision()),
+            )
+            .await??;
+            Ok(())
+        },
+    ))
+    .await?;
     let grant = async |id: &TenantId| {
         run_central(issuer.grant_central()?, async {
             Ok::<_, laravel::Error>(admission.authorize(admission.observe(id).await?)?)
@@ -893,9 +973,16 @@ async fn native_mariadb_admission() -> laravel::Result<()> {
 }
 
 async fn runtime(
-    admission: &crate::durable::NativeAdmission,
-    id: &TenantId,
+    protection: &NativeProtection,
+    config: &ConnectionConfig,
+    owner: &RegistryRevision,
+    stale: &RegistryRevision,
+    rotate: impl Future<Output = laravel::Result<()>>,
 ) -> laravel::Result<()> {
+    use crate::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    let id = owner.tenant_id();
+    let projected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let key = GlobalId::new("profile", 42)?;
     use crate::{
         current_tenant,
         identification::*,
@@ -935,70 +1022,102 @@ async fn runtime(
         .open(&transport)?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let central_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let issuer = admission.issuer();
-    let (provider, cache) = run_central(issuer.grant_central()?, async {
-        let runtime = admission.runtime();
-        let cache = Store::bound_memory(runtime.registry().clone(), "runtime")?.cache();
-        let provider = ConfiguredTenancyProvider::native(admission.clone())
-            .native_queue(
-                "proof",
-                "proof",
-                QueueKeys::new("key".into(), Encrypter::new([4; 32], Cipher::Aes256Gcm)?)?,
-                &transport,
-                |queue| {
-                    queue.bootstrap(Pipeline::new(issuer.verifier(), vec![])?)?;
-                    let log = calls.clone();
-                    let worker_cache = cache.clone();
-                    queue.register("fail", JobScope::Tenant, move |_| {
-                        let log = log.clone();
-                        async move {
-                            log.lock().unwrap().push(current_tenant()?);
-                            Ok(())
-                        }
-                    })?;
-                    let log = calls.clone();
-                    queue.then("fail", move |_| {
-                        let log = log.clone();
-                        let cache = worker_cache.clone();
-                        async move {
-                            assert_eq!(cache.get("message").await?.as_deref(), Some("http"));
-                            log.lock().unwrap().push(current_tenant()?);
-                            Err(crate::ScopeError::Conflict.into())
-                        }
-                    })?;
-                    queue.unique_until_expiry("fail")?;
-                    let stale_log = calls.clone();
-                    queue.register("stale", JobScope::Tenant, move |_| {
-                        let log = stale_log.clone();
-                        async move {
-                            log.lock().unwrap().push(current_tenant()?);
-                            Ok(())
-                        }
-                    })?;
-                    let log = calls.clone();
-                    queue.on_exhausted("fail", move |_| {
-                        let log = log.clone();
-                        async move {
-                            log.lock().unwrap().push(current_tenant()?);
-                            Ok(())
-                        }
-                    })?;
-                    let central = central_calls.clone();
-                    queue.register("central", JobScope::Central, move |_| {
-                        let central = central.clone();
-                        async move {
-                            require_central()?;
-                            central.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            Ok(())
-                        }
-                    })?;
-                    Ok(())
+    let disk = tempfile::tempdir()?;
+    let lifecycle = Arc::new(Mutex::new(Vec::new()));
+    let provider = ConfiguredTenancyProvider::native(
+        protection,
+        config,
+        &[],
+        &[id.clone(), stale.tenant_id().clone()],
+    )
+    .await?
+    .native_resources("runtime", disk.path())
+    .await?
+    .native_queue(
+        "proof",
+        "proof",
+        QueueKeys::new("key".into(), Encrypter::new([4; 32], Cipher::Aes256Gcm)?)?,
+        &transport,
+        |v| {
+            let events = lifecycle.clone();
+            Ok(Pipeline::new(v.clone(), vec![])?.listen(move |_, event| {
+                events.lock().unwrap().push(event);
+                Ok(())
+            }))
+        },
+        |queue| {
+            let deliveries = projected.clone();
+            let expected = owner.clone();
+            queue.listen_sync(
+                "profile",
+                move |k, r| k.value() == 42 && *r == expected,
+                move |_, event| {
+                    let deliveries = deliveries.clone();
+                    async move {
+                        assert_eq!(event.fields["name"], "Ada");
+                        assert_eq!(event.local_id, 7);
+                        let disk = laravel::resolve::<Arc<crate::resources::Disk>>().await?;
+                        assert_eq!(disk.list().await?, ["request"]);
+                        disk.delete("request").await?;
+                        deliveries
+                            .lock()
+                            .unwrap()
+                            .push((current_tenant()?, event.version));
+                        Ok(())
+                    }
                 },
-            )
-            .await?;
-        Ok::<_, laravel::Error>((provider, cache))
-    })
-    .await??;
+            )?;
+            let log = calls.clone();
+
+            queue.register("fail", JobScope::Tenant, move |_| {
+                let log = log.clone();
+                async move {
+                    log.lock().unwrap().push(current_tenant()?);
+                    Ok(())
+                }
+            })?;
+            let log = calls.clone();
+            queue.then("fail", move |_| {
+                let log = log.clone();
+
+                async move {
+                    let cache = laravel::resolve::<Store>().await?.cache();
+                    assert_eq!(cache.get("message").await?.as_deref(), Some("http"));
+                    log.lock().unwrap().push(current_tenant()?);
+                    Err(crate::ScopeError::Conflict.into())
+                }
+            })?;
+            queue.unique_until_expiry("fail")?;
+            let stale_log = calls.clone();
+            queue.register("stale", JobScope::Tenant, move |_| {
+                let log = stale_log.clone();
+                async move {
+                    log.lock().unwrap().push(current_tenant()?);
+                    Ok(())
+                }
+            })?;
+            let log = calls.clone();
+            queue.on_exhausted("fail", move |_| {
+                let log = log.clone();
+                async move {
+                    log.lock().unwrap().push(current_tenant()?);
+                    Ok(())
+                }
+            })?;
+            let central = central_calls.clone();
+            queue.register("central", JobScope::Central, move |_| {
+                let central = central.clone();
+                async move {
+                    require_central()?;
+                    central.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                }
+            })?;
+            Ok(())
+        },
+    )
+    .await?;
+
     let mut settings = TenancyConfig::new(TenancyProfile::new::<FixtureModel, FixtureModel>(
         DatabaseAdapter::Sqlite,
         TenantKeyKind::Text,
@@ -1058,6 +1177,8 @@ async fn runtime(
     settings.extensions = vec![
         Selection::new(Facility::Identification, "native"),
         Selection::new(Facility::Queue, "proof"),
+        Selection::new(Facility::Cache, "runtime"),
+        Selection::new(Facility::Filesystem, "runtime"),
     ];
     let provider = provider.native_ingress(
         "native",
@@ -1087,45 +1208,89 @@ async fn runtime(
             m.trust_hosts(["school.test", "central.test"]);
         })
         .with_routing({
-            let cache = cache.clone();
+            let owner = owner.clone();
+            let stale = stale.clone();
             move |r, _| {
                 r.routes(move |router| {
-                    router.get("/send", move || {
-                        let cache = cache.clone();
-                        async move {
-                            let db =
-                                laravel::resolve::<crate::provider::ConfiguredTenantConnection>()
-                                    .await
-                                    .unwrap();
-                            assert_eq!(
-                                db.find::<Marker>("records", 1)
-                                    .await
-                                    .unwrap()
-                                    .unwrap()
-                                    .marker,
-                                "native"
-                            );
-                            cache
-                                .remember("message", "http", Duration::from_secs(60))
+                    router.get("/send", move || async move {
+                        let disk = laravel::resolve::<Arc<crate::resources::Disk>>()
+                            .await
+                            .unwrap();
+                        disk.put("request", &b"data"[..]).await.unwrap();
+                        let cache = laravel::resolve::<Store>().await.unwrap().cache();
+                        let db = laravel::resolve::<crate::provider::ConfiguredTenantConnection>()
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            db.find::<Marker>("records", 1)
                                 .await
+                                .unwrap()
+                                .unwrap()
+                                .marker,
+                            "native"
+                        );
+                        cache
+                            .remember("message", "http", Duration::from_secs(60))
+                            .await
+                            .unwrap();
+                        laravel::resolve::<Arc<IdQueue>>()
+                            .await
+                            .unwrap()
+                            .dispatch_tenant("fail", &[], Duration::from_secs(60))
+                            .await
+                            .unwrap();
+                        "ok"
+                    });
+                    router.get("/central", move || {
+                        let owner = owner.clone();
+                        let stale = stale.clone();
+                        async move {
+                            let queue = laravel::resolve::<Arc<IdQueue>>().await.unwrap();
+                            let sync = queue.sync_registry().projections();
+                            let schema = Schema {
+                                create: &["name"],
+                                update: &["name"],
+                            };
+                            for (expected, change) in [
+                                (0, Change::Create([("name".into(), "Ada".into())].into())),
+                                (1, Change::Attach(&owner, 7)),
+                            ] {
+                                sync.propagate(
+                                    &schema,
+                                    Mutation {
+                                        key,
+                                        expected,
+                                        source: None,
+                                        change,
+                                    },
+                                    |_| true,
+                                )
+                                .await
+                                .unwrap();
+                            }
+                            for _ in 0..2 {
+                                key.enqueue(&queue, &owner, 2).await.unwrap();
+                            }
+                            let job = crate::queue::BatchMember {
+                                owner: Some(&stale),
+                                operation: "stale",
+                                ids: &[],
+                            };
+                            queue
+                                .dispatch_batch(&[job], Duration::from_secs(60), |_| true)
+                                .await
+                                .unwrap()
+                                .pop()
+                                .unwrap()
                                 .unwrap();
                             laravel::resolve::<Arc<IdQueue>>()
                                 .await
                                 .unwrap()
-                                .dispatch_tenant("fail", &[], Duration::from_secs(60))
+                                .dispatch_central("central", &[], Duration::from_secs(60))
                                 .await
                                 .unwrap();
                             "ok"
                         }
-                    });
-                    router.get("/central", move || async move {
-                        laravel::resolve::<Arc<IdQueue>>()
-                            .await
-                            .unwrap()
-                            .dispatch_central("central", &[], Duration::from_secs(60))
-                            .await
-                            .unwrap();
-                        "ok"
                     });
                 });
             }
@@ -1155,37 +1320,46 @@ async fn runtime(
         .header("host", "central.test")
         .await
         .assert_ok();
-    assert!(cache.get("message").await.is_err());
-    // Rotate after enqueue. The worker must reject the signed old revision.
-    let stale: TenantId = "stale-job".parse()?;
-    issuer.activate(&stale)?;
-    app.scope(async || -> laravel::Result<()> {
-        let queue = laravel::resolve::<Arc<IdQueue>>().await?;
-        run_central(issuer.grant_central()?, async {
-            let row = admission
-                .registry()
-                .create(&stale, &TenantMetadata::default())
-                .await?;
-            let job = crate::queue::BatchMember {
-                owner: Some(row.revision()),
-                operation: "stale",
-                ids: &[],
-            };
-            let mut results = queue
-                .dispatch_batch(&[job], Duration::from_secs(60), |_| true)
-                .await?;
-            results.pop().unwrap()?;
-            admission.registry().rotate(row.revision()).await?;
-            Ok::<_, laravel::Error>(())
-        })
-        .await?
+    app.scope(async || {
+        assert!(
+            laravel::resolve::<Store>()
+                .await
+                .unwrap()
+                .cache()
+                .get("message")
+                .await
+                .is_err()
+        );
+        assert!(
+            laravel::resolve::<Arc<crate::resources::Disk>>()
+                .await
+                .unwrap()
+                .list()
+                .await
+                .is_err()
+        );
     })
-    .await?;
+    .await;
+    rotate.await?;
     app.command("queue:work --stop-when-empty --sleep=0")
         .await
         .assert_successful();
+    assert_eq!(*projected.lock().unwrap(), vec![(id.clone(), 2)]);
     assert_eq!(central_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(*calls.lock().unwrap(), vec![id.clone(); 4]);
+    use crate::lifecycle::Event::{Ended, Ending, Failed, Initializing, Ready};
+    // Exhaustion runs inside the retry. Only the claimed projection enters tenant scope.
+    let lifecycle = lifecycle.lock().unwrap();
+    let sessions: Vec<_> = lifecycle.split_inclusive(|event| *event == Ended).collect();
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(
+        sessions
+            .iter()
+            .filter(|s| **s == [Initializing, Ready, Failed, Ending, Ended])
+            .count(),
+        2
+    );
+    assert!(sessions.contains(&[Initializing, Ready, Ending, Ended].as_slice()));
     assert_eq!(current_tenant(), Err(crate::ScopeError::Missing));
     Ok(())
 }

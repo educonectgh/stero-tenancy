@@ -24,11 +24,12 @@ where
     F: Fn(GlobalId, Delivery) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    if !valid(kind) || !queue.uses_registry(authority.registry().legacy()?) {
+    if !valid(kind) || !queue.sync_registry().same(authority.registry()) {
         return Err(ScopeError::Conflict.into());
     }
     let apply = Arc::new(apply);
     let permit = Arc::new(permit);
+    let pipeline = queue.sync_pipeline();
     queue.register(
         &format!("sync.{kind}.v1"),
         JobScope::Central,
@@ -36,6 +37,7 @@ where
             let authority = authority.clone();
             let apply = apply.clone();
             let permit = permit.clone();
+            let pipeline = pipeline.clone();
             async move {
                 let [target, key, version, revision] = input.ids.as_slice() else {
                     return Err(ScopeError::Conflict.into());
@@ -48,13 +50,17 @@ where
                     return Err(ScopeError::Conflict.into());
                 }
                 let grant = authority.authorize(candidate)?;
-                let registry = authority.registry().legacy()?;
+                let registry = authority.registry().projections();
                 let Some(event) = registry.claim_sync(key, &owner, version).await? else {
                     return Ok(());
                 };
                 let version = event.version;
                 let result = run_durable_tenant(grant, async {
-                    let result = apply(key, event).await;
+                    let work = async { apply(key, event).await };
+                    let result = match pipeline {
+                        Some(pipeline) => pipeline.run_current(work).await?,
+                        None => work.await,
+                    };
                     // Outer errors preserve uncertain native effects across the
                     // nested tenant to central queue transition.
                     authority.require_settled_execution().await?;
@@ -100,20 +106,25 @@ where
     )
 }
 
-impl SqliteRegistry {
+impl Projections<'_> {
     async fn claim_sync(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
         version: i64,
     ) -> Result<Option<Delivery>> {
-        self.verifier().require_central()?;
-        self.register_worker()?;
+        self.require_central()?;
+        if let Self::Legacy(store) = self {
+            store.register_worker()?;
+        }
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
             let event = self.pending_sync_in(tx, key, target, Some(version)).await?;
             if let Some(event) = &event {
-                tx.query("INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,?)")
+                tx.query(match tx.driver(){
+                Driver::Postgres=>"INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES($1,$2,$3,$4,$5)",
+                _=>"INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,?)",
+            })
                     .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
                     .bind(target.number()).bind(event.version).statement().await?;
             }
@@ -163,7 +174,8 @@ impl SqliteRegistry {
             .transact(async |tx| journal(tx, key, target, version, phase, None).await)
             .await;
     }
-
+}
+impl SqliteRegistry {
     /// Inspect an unresolved delivery using the current registry observation.
     pub async fn sync_claim(
         &self,
@@ -221,7 +233,10 @@ async fn remove_claim(
     target: &RegistryRevision,
     claim: SyncClaim,
 ) -> Result<()> {
-    let count = tx.query("DELETE FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=? AND revision=? AND version=?")
+    let count = tx.query(match tx.driver(){
+                Driver::Postgres=>"DELETE FROM tenancy_sync_claims WHERE kind=$1 AND global_id=$2 AND identity=$3 AND revision=$4 AND version=$5",
+                _=>"DELETE FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=? AND revision=? AND version=?",
+            })
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
         .bind(claim.revision).bind(claim.version).delete().await?;
     if count != 1 {
@@ -238,7 +253,10 @@ async fn journal(
     phase: &str,
     evidence: Option<NonZeroU32>,
 ) -> Result<()> {
-    tx.query("INSERT INTO tenancy_sync_failures(kind,global_id,identity,version,phase,evidence) VALUES(?,?,?,?,?,?)")
+    tx.query(match tx.driver(){
+                Driver::Postgres=>"INSERT INTO tenancy_sync_failures(kind,global_id,identity,version,phase,evidence) VALUES($1,$2,$3,$4,$5,$6)",
+                _=>"INSERT INTO tenancy_sync_failures(kind,global_id,identity,version,phase,evidence) VALUES(?,?,?,?,?,?)",
+            })
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
         .bind(version).bind(phase).bind(evidence.map(|value| i64::from(value.get()))).statement().await?;
     Ok(())

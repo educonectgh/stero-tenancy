@@ -554,11 +554,97 @@ impl ConfiguredTenancyProvider {
 
     // Keep the issuer out of Laravel's general-purpose container.
     #[allow(dead_code)]
-    pub(crate) fn native(admission: crate::durable::NativeAdmission) -> Self {
-        Self {
-            native: Some(admission),
-            ..Self::default()
-        }
+    pub(crate) async fn native(
+        protection: &NativeProtection,
+        central: &ConnectionConfig,
+        inventory: &[ConnectionConfig],
+        tenants: &[crate::TenantId],
+    ) -> laravel::Result<Self> {
+        let issuer = Authority::new();
+        crate::run_central(issuer.grant_central()?, async {
+            let registry = Arc::new(
+                NativeRegistry::open_for_admission(
+                    protection,
+                    &issuer.verifier(),
+                    central,
+                    inventory,
+                )
+                .await?,
+            );
+            // Trust only the explicitly enrolled, active subset. Membership and
+            // command permissions still have to be established at dispatch.
+            for id in tenants {
+                registry
+                    .get(id)
+                    .await?
+                    .filter(|row| row.is_active())
+                    .ok_or(ScopeError::Conflict)?;
+                issuer.activate(id)?;
+            }
+            let admission = crate::durable::NativeAdmission::new(issuer.clone(), registry)?;
+            Ok(Self {
+                native: Some(admission),
+                ..Self::default()
+            })
+        })
+        .await?
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn native_fleet<P: crate::persistent_registry::fleet::NativeMaintenance>(
+        self,
+        name: &str,
+        operator: Arc<dyn crate::durable::console::Operator>,
+        targets: Vec<(
+            crate::persistent_registry::RegistryRevision,
+            laravel::str::Uuid,
+        )>,
+        migrations: crate::database::maintenance::TenantMigrations,
+        backend: impl Fn(&crate::durable::NativeAdmission, &crate::TenantId) -> laravel::Result<P>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let native = self.native.clone();
+        let backend = Arc::new(backend);
+        let migrations = Arc::new(migrations);
+        self.extension(Facility::Fleet, name, move |app, _| {
+            let backend = backend.clone();
+            let service = crate::durable::console::FleetConsole::native_migrations(
+                native.clone().ok_or(ScopeError::Missing)?,
+                operator.clone(),
+                targets.clone(),
+                migrations.clone(),
+                move |admission, id| backend(admission, id),
+            )?;
+            app.instance(service);
+            Ok(())
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn native_resources(
+        self,
+        name: &str,
+        root: &std::path::Path,
+    ) -> laravel::Result<Self> {
+        let admission = self.native.as_ref().ok_or(ScopeError::Missing)?;
+        let (store, disk) = crate::run_central(admission.issuer().grant_central()?, async {
+            let handle = admission.runtime().registry().clone();
+            let store = crate::resources::Store::bound_memory(handle.clone(), name)?;
+            let disk = crate::resources::Disk::bound_new(handle, root, name, "files")?;
+            Ok::<_, laravel::Error>((store, Arc::new(disk)))
+        })
+        .await??;
+        Ok(self
+            .extension(Facility::Cache, name, move |app, _| {
+                app.instance(store.clone());
+                Ok(())
+            })
+            .extension(Facility::Filesystem, name, move |app, _| {
+                app.instance(disk.clone());
+                Ok(())
+            }))
     }
 
     #[allow(dead_code)]
@@ -568,18 +654,27 @@ impl ConfiguredTenancyProvider {
         queue: &str,
         keys: crate::queue::QueueKeys,
         transport: &std::path::Path,
+        pipeline: impl FnOnce(&AuthorityVerifier) -> laravel::Result<Pipeline>,
         configure: impl FnOnce(&mut crate::queue::IdQueue) -> laravel::Result<()>,
     ) -> laravel::Result<Self> {
         let admission = self.native.as_ref().ok_or(ScopeError::Missing)?;
-        admission.issuer().verifier().require_central()?;
-        if admission.registry().is_registry_file(transport)? {
-            return Err(ScopeError::Conflict.into());
-        }
-        let mut service =
-            crate::queue::IdQueue::new(admission.runtime(), keys, connection.into(), queue.into())?;
-        configure(&mut service)?;
-        let service = Arc::new(service);
-        let driver = service.sqlite_driver(transport).await?;
+        let (service, driver) = crate::run_central(admission.issuer().grant_central()?, async {
+            if admission.registry().is_registry_file(transport)? {
+                return Err(ScopeError::Conflict.into());
+            }
+            let mut service = crate::queue::IdQueue::new(
+                admission.runtime(),
+                keys,
+                connection.into(),
+                queue.into(),
+            )?;
+            service.bootstrap(pipeline(&admission.issuer().verifier())?)?;
+            configure(&mut service)?;
+            let service = Arc::new(service);
+            let driver = service.sqlite_driver(transport).await?;
+            Ok::<_, laravel::Error>((service, driver))
+        })
+        .await??;
         let name = connection.to_owned();
         Ok(self.extension(Facility::Queue, connection, move |app, _| {
             app.instance(service.clone());

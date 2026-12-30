@@ -3,9 +3,10 @@
 The internal [V5 application fixture](NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime)
 uses the same `tenancy:run` permissions and `tenancy:migrate` command as
 the existing provider. Reports acquire a fresh durable grant and verify
-the configured database before dispatch. The migration test pins one
-published allocation and reuses its operation receipt on replay. This
-does not enable a public V5 command mode.
+the configured database before dispatch. Migration accepts explicit tenant
+IDs or `--all` within the operator's pinned set. The fixture migrates two
+SQLite allocations and replays one by ID. Unknown IDs and stale revisions
+fail preflight. Public V5 command activation remains disabled.
 
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.

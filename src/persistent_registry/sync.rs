@@ -2,8 +2,12 @@
 //! Only the application policy may attest source identity. Workers receive
 //! a sequence number, never the record, connection details or credentials.
 use super::{RegistryRevision, SqliteRegistry};
+use crate::durable::RegistryHandle;
 use crate::{ScopeError, TenantId};
-use laravel::{Result, db::Transaction};
+use laravel::{
+    Result,
+    db::{Driver, Transaction},
+};
 use std::collections::BTreeMap;
 
 use crate::queue::IdQueue;
@@ -146,8 +150,39 @@ pub struct Delivery {
 }
 
 async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
-    tx.query("SELECT identity, revision, local_id, attached, applied, detach_version FROM tenancy_sync_links WHERE kind=? AND global_id=? ORDER BY identity")
+    tx.query(match tx.driver(){
+                Driver::Postgres=>"SELECT identity, revision, local_id, attached, applied, detach_version FROM tenancy_sync_links WHERE kind=$1 AND global_id=$2 ORDER BY identity",
+                _=>"SELECT identity, revision, local_id, attached, applied, detach_version FROM tenancy_sync_links WHERE kind=? AND global_id=? ORDER BY identity",
+            })
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_as::<Link>().await
+}
+
+// Only the trusted schema owner may install these tables. The runtime
+// writer receives DML on the tables, never schema privileges.
+#[allow(dead_code)]
+pub(crate) async fn install_native(db: &laravel::db::Connection) -> Result<()> {
+    macro_rules! schema {
+        ($key:literal,$identity:literal,$fields:literal) => {[
+            concat!("CREATE TABLE tenancy_sync_master(kind VARCHAR(64) NOT NULL,global_id ",$key,",version BIGINT NOT NULL,state VARCHAR(16) NOT NULL,fields ",$fields," NOT NULL,PRIMARY KEY(kind,global_id))"),
+            concat!("CREATE TABLE tenancy_sync_links(kind VARCHAR(64) NOT NULL,global_id ",$key,",identity ",$identity,",revision BIGINT NOT NULL,local_id BIGINT NOT NULL,attached BIGINT NOT NULL,applied BIGINT NOT NULL,detach_version BIGINT,PRIMARY KEY(kind,global_id,identity),UNIQUE(kind,identity,local_id))"),
+            concat!("CREATE TABLE tenancy_sync_events(kind VARCHAR(64) NOT NULL,global_id ",$key,",version BIGINT NOT NULL,source ",$identity,",action VARCHAR(16) NOT NULL,PRIMARY KEY(kind,global_id,version))"),
+            concat!("CREATE TABLE tenancy_sync_claims(kind VARCHAR(64) NOT NULL,global_id ",$key,",identity ",$identity,",revision BIGINT NOT NULL,version BIGINT NOT NULL,PRIMARY KEY(kind,global_id,identity))"),
+            concat!("CREATE TABLE tenancy_sync_failures(kind VARCHAR(64) NOT NULL,global_id ",$key,",identity ",$identity,",version BIGINT NOT NULL,phase VARCHAR(16) NOT NULL,evidence BIGINT)")
+        ]}
+    }
+    let statements = match db.driver() {
+        Driver::Sqlite => schema!("BLOB NOT NULL", "BLOB NOT NULL", "TEXT"),
+        Driver::Postgres => schema!("BYTEA NOT NULL", "BYTEA NOT NULL", "TEXT"),
+        Driver::MySql | Driver::MariaDb => schema!(
+            "BINARY(16) NOT NULL",
+            "VARBINARY(399) NOT NULL",
+            "MEDIUMTEXT"
+        ),
+    };
+    for sql in statements {
+        db.query(sql).unprepared().await?;
+    }
+    Ok(())
 }
 
 async fn add_column(
@@ -176,17 +211,105 @@ impl SqliteRegistry {
         }).await
     }
 
-    async fn sync_owner(&self, tx: &mut Transaction<'_>, rev: &RegistryRevision) -> Result<()> {
-        self.verify_store_revision(rev)?;
-        let row = self
-            .read_record(tx, rev.tenant_id())
-            .await?
-            .ok_or(ScopeError::Conflict)?;
-        if row.is_active() && row.revision() == rev {
-            Ok(())
-        } else {
-            Err(ScopeError::Conflict.into())
+    pub async fn propagate(
+        &self,
+        schema: &Schema,
+        mutation: Mutation<'_>,
+        permit: impl FnOnce(&Mutation<'_>) -> bool,
+    ) -> Result<i64> {
+        Projections::Legacy(self)
+            .propagate(schema, mutation, permit)
+            .await
+    }
+    pub async fn rebind_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        permit: impl FnOnce(&RegistryRevision, i64) -> bool,
+    ) -> Result<()> {
+        Projections::Legacy(self)
+            .rebind_sync(key, target, permit)
+            .await
+    }
+    pub async fn pending_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<Option<Delivery>> {
+        Projections::Legacy(self)
+            .pending_sync(key, target, version)
+            .await
+    }
+    pub async fn reconcile_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        permit: impl FnOnce(GlobalId, &RegistryRevision) -> bool,
+    ) -> Result<Option<Delivery>> {
+        Projections::Legacy(self)
+            .reconcile_sync(key, target, permit)
+            .await
+    }
+    pub async fn acknowledge_sync(
+        &self,
+        key: GlobalId,
+        target: &RegistryRevision,
+        version: i64,
+    ) -> Result<()> {
+        Projections::Legacy(self)
+            .acknowledge_sync(key, target, version)
+            .await
+    }
+}
+pub(crate) enum Projections<'a> {
+    Legacy(&'a SqliteRegistry),
+    Native(&'a super::native::NativeRegistry),
+}
+impl RegistryHandle {
+    pub(crate) fn projections(&self) -> Projections<'_> {
+        match self {
+            Self::Legacy(s) => Projections::Legacy(s),
+            Self::Native(s) => Projections::Native(s),
         }
+    }
+}
+impl Projections<'_> {
+    fn require_central(&self) -> Result<()> {
+        match self {
+            Self::Legacy(s) => s.verifier(),
+            Self::Native(s) => s.admission_verifier()?,
+        }
+        .require_central()?;
+        Ok(())
+    }
+    async fn transact<T>(
+        &self,
+        work: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.require_central()?;
+        match self {
+            Self::Legacy(s) => s.transact(work).await,
+            Self::Native(s) => s.transact(true, work).await,
+        }
+    }
+    async fn sync_owner(&self, tx: &mut Transaction<'_>, rev: &RegistryRevision) -> Result<()> {
+        match self {
+            Self::Legacy(store) => {
+                store.verify_store_revision(rev)?;
+                let row = store
+                    .read_record(tx, rev.tenant_id())
+                    .await?
+                    .ok_or(ScopeError::Conflict)?;
+                if !row.is_active() || row.revision() != rev {
+                    return Err(ScopeError::Conflict.into());
+                }
+            }
+            Self::Native(store) => {
+                store.active_for_lease(tx, rev).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Compare-and-swap rejects reordered and repeated commands. A source
@@ -201,7 +324,10 @@ impl SqliteRegistry {
             if !permit(&mutation){return Err(ScopeError::Conflict.into())}
             let Mutation{key,expected,source,change}=mutation;
             let bytes=key.key.to_be_bytes().to_vec();
-            let before=tx.query("SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?").bind(key.kind).bind(bytes.clone()).select_one_as::<Master>().await?;
+            let before=tx.query(match tx.driver(){
+                Driver::Postgres=>"SELECT version,state,fields FROM tenancy_sync_master WHERE kind=$1 AND global_id=$2",
+                _=>"SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?",
+            }).bind(key.kind).bind(bytes.clone()).select_one_as::<Master>().await?;
             if before.as_ref().map_or(0,|m|m.version)!=expected || expected==i64::MAX{return Err(ScopeError::Conflict.into())}
             let version=expected+1;
             let previous=links(tx,key).await?;
@@ -223,13 +349,30 @@ impl SqliteRegistry {
                     self.sync_owner(tx,target).await?;
                     let id=target.tenant_id().canonical_bytes();
                     if previous.iter().any(|l|l.identity==id && (l.attached!=0 || l.local_id!=local)){return Err(ScopeError::Conflict.into())}
-                    tx.query("INSERT INTO tenancy_sync_links(kind,global_id,identity,revision,local_id,attached,applied) VALUES(?,?,?,?,?,1,0) ON CONFLICT(kind,global_id,identity) DO UPDATE SET revision=excluded.revision,attached=1")
-                        .bind(key.kind).bind(bytes.clone()).bind(id).bind(target.number()).bind(local).statement().await?;
+                    // Update only the exact detached link. An upsert on MySQL could
+                    // otherwise match a different global resource's local ID.
+                    if let Some(link)=previous.iter().find(|l|l.identity==id){
+                        let count=tx.query(match tx.driver(){
+                Driver::Postgres=>"UPDATE tenancy_sync_links SET revision=$1,attached=1 WHERE kind=$2 AND global_id=$3 AND identity=$4 AND revision=$5 AND attached=0",
+                _=>"UPDATE tenancy_sync_links SET revision=?,attached=1 WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=0",
+            })
+                            .bind(target.number()).bind(key.kind).bind(bytes.clone()).bind(id).bind(link.revision).update().await?;
+                        if count!=1{return Err(ScopeError::Conflict.into())}
+                    }else{
+                        tx.query(match tx.driver(){
+                Driver::Postgres=>"INSERT INTO tenancy_sync_links(kind,global_id,identity,revision,local_id,attached,applied) VALUES($1,$2,$3,$4,$5,1,0)",
+                _=>"INSERT INTO tenancy_sync_links(kind,global_id,identity,revision,local_id,attached,applied) VALUES(?,?,?,?,?,1,0)",
+            })
+                            .bind(key.kind).bind(bytes.clone()).bind(id).bind(target.number()).bind(local).statement().await?;
+                    }
                     "attach"
                 }
                 Change::Detach(target) if state=="active"=>{
                     self.sync_owner(tx,target).await?;
-                    let count=tx.query("UPDATE tenancy_sync_links SET attached=-1,detach_version=? WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=1")
+                    let count=tx.query(match tx.driver(){
+                Driver::Postgres=>"UPDATE tenancy_sync_links SET attached=-1,detach_version=$1 WHERE kind=$2 AND global_id=$3 AND identity=$4 AND revision=$5 AND attached=1",
+                _=>"UPDATE tenancy_sync_links SET attached=-1,detach_version=? WHERE kind=? AND global_id=? AND identity=? AND revision=? AND attached=1",
+            })
                         .bind(version).bind(key.kind).bind(bytes.clone()).bind(target.tenant_id().canonical_bytes()).bind(target.number()).update().await?;
                     if count!=1{return Err(ScopeError::Conflict.into())}
                     "detach"
@@ -239,13 +382,24 @@ impl SqliteRegistry {
                 Change::ForceDelete if state=="deleted" && source.is_none()=>{state="purged";fields.clear();"purge"}
                 _=>return Err(ScopeError::Conflict.into())
             };
-            tx.query("INSERT INTO tenancy_sync_master(kind,global_id,version,state,fields) VALUES(?,?,?,?,?) ON CONFLICT(kind,global_id) DO UPDATE SET version=excluded.version,state=excluded.state,fields=excluded.fields")
+            tx.query(match tx.driver(){
+                Driver::Postgres=>"INSERT INTO tenancy_sync_master(kind,global_id,version,state,fields) VALUES($1,$2,$3,$4,$5) ON CONFLICT(kind,global_id) DO UPDATE SET version=excluded.version,state=excluded.state,fields=excluded.fields",
+                Driver::MySql|Driver::MariaDb=>"INSERT INTO tenancy_sync_master(kind,global_id,version,state,fields) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE version=VALUES(version),state=VALUES(state),fields=VALUES(fields)",
+                _=>"INSERT INTO tenancy_sync_master(kind,global_id,version,state,fields) VALUES(?,?,?,?,?) ON CONFLICT(kind,global_id) DO UPDATE SET version=excluded.version,state=excluded.state,fields=excluded.fields",
+            })
                 .bind(key.kind).bind(bytes.clone()).bind(version).bind(state).bind(serde_json::to_string(&fields)?).statement().await?;
             let origin=source.map(|r|r.tenant_id().canonical_bytes()).unwrap_or_default();
-            tx.query("INSERT INTO tenancy_sync_events(kind,global_id,version,source,action) VALUES(?,?,?,?,?)")
+            tx.query(match tx.driver(){
+                Driver::Postgres=>"INSERT INTO tenancy_sync_events(kind,global_id,version,source,action) VALUES($1,$2,$3,$4,$5)",
+                _=>"INSERT INTO tenancy_sync_events(kind,global_id,version,source,action) VALUES(?,?,?,?,?)",
+            })
                 .bind(key.kind).bind(bytes.clone()).bind(version).bind(origin.clone()).bind(action).statement().await?;
             if source.is_some() && action!="attach"{
-                tx.query("UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached),detach_version=NULL WHERE kind=? AND global_id=? AND identity=?")
+                tx.query(match tx.driver(){
+                Driver::Postgres=>"UPDATE tenancy_sync_links SET applied=$1,attached=GREATEST(0,attached),detach_version=NULL WHERE kind=$2 AND global_id=$3 AND identity=$4",
+                Driver::MySql|Driver::MariaDb=>"UPDATE tenancy_sync_links SET applied=?,attached=GREATEST(0,attached),detach_version=NULL WHERE kind=? AND global_id=? AND identity=?",
+                _=>"UPDATE tenancy_sync_links SET applied=?,attached=MAX(0,attached),detach_version=NULL WHERE kind=? AND global_id=? AND identity=?",
+            })
                     .bind(version).bind(key.kind).bind(bytes).bind(origin).update().await?;
             }
             Ok(version)
@@ -267,7 +421,10 @@ impl SqliteRegistry {
             if link.attached == 0 || link.revision >= target.number() || !permit(target, link.local_id) {
                 return Err(ScopeError::Conflict.into());
             }
-            let count = tx.query("UPDATE tenancy_sync_links SET revision=? WHERE kind=? AND global_id=? AND identity=? AND revision=?")
+            let count = tx.query(match tx.driver(){
+                Driver::Postgres=>"UPDATE tenancy_sync_links SET revision=$1 WHERE kind=$2 AND global_id=$3 AND identity=$4 AND revision=$5",
+                _=>"UPDATE tenancy_sync_links SET revision=? WHERE kind=? AND global_id=? AND identity=? AND revision=?",
+            })
                 .bind(target.number()).bind(key.kind).bind(key.key.to_be_bytes().to_vec())
                 .bind(link.identity).bind(link.revision).update().await?;
             if count != 1 {
@@ -301,7 +458,7 @@ impl SqliteRegistry {
         target: &RegistryRevision,
         permit: impl FnOnce(GlobalId, &RegistryRevision) -> bool,
     ) -> Result<Option<Delivery>> {
-        self.verifier().require_central()?;
+        self.require_central()?;
         if !permit(key, target) {
             return Err(ScopeError::Conflict.into());
         }
@@ -326,9 +483,10 @@ impl SqliteRegistry {
         }
         let bytes = key.key.to_be_bytes().to_vec();
         let master = tx
-            .query(
-                "SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?",
-            )
+            .query(match tx.driver(){
+                Driver::Postgres=>"SELECT version,state,fields FROM tenancy_sync_master WHERE kind=$1 AND global_id=$2",
+                _=>"SELECT version,state,fields FROM tenancy_sync_master WHERE kind=? AND global_id=?",
+            })
             .bind(key.kind)
             .bind(bytes.clone())
             .select_one_as::<Master>()
@@ -350,7 +508,10 @@ impl SqliteRegistry {
             source: Vec<u8>,
             action: String,
         }
-        let event = tx.query("SELECT source,action FROM tenancy_sync_events WHERE kind=? AND global_id=? AND version=?")
+        let event = tx.query(match tx.driver(){
+                Driver::Postgres=>"SELECT source,action FROM tenancy_sync_events WHERE kind=$1 AND global_id=$2 AND version=$3",
+                _=>"SELECT source,action FROM tenancy_sync_events WHERE kind=? AND global_id=? AND version=?",
+            })
             .bind(key.kind).bind(bytes).bind(version).select_one_as::<Event>().await?.ok_or(ScopeError::Conflict)?;
         let (state, fields) = if link.attached == -1 {
             ("detached".into(), Fields::new())
@@ -399,10 +560,12 @@ async fn find_link(
     key: GlobalId,
     target: &RegistryRevision,
 ) -> Result<Link> {
-    tx.query(
-        "SELECT identity,revision,local_id,attached,applied,detach_version FROM tenancy_sync_links
+    tx.query(match tx.driver(){
+                Driver::Postgres=>"SELECT identity,revision,local_id,attached,applied,detach_version FROM tenancy_sync_links
+        WHERE kind=$1 AND global_id=$2 AND identity=$3",
+                _=>"SELECT identity,revision,local_id,attached,applied,detach_version FROM tenancy_sync_links
         WHERE kind=? AND global_id=? AND identity=?",
-    )
+            })
     .bind(key.kind)
     .bind(key.key.to_be_bytes().to_vec())
     .bind(target.tenant_id().canonical_bytes())
@@ -417,7 +580,10 @@ async fn ensure_unclaimed(
     target: &RegistryRevision,
 ) -> Result<()> {
     if tx
-        .query("SELECT 1 FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?")
+        .query(match tx.driver(){
+                Driver::Postgres=>"SELECT 1::BIGINT FROM tenancy_sync_claims WHERE kind=$1 AND global_id=$2 AND identity=$3",
+                _=>"SELECT 1 FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?",
+            })
         .bind(key.kind)
         .bind(key.key.to_be_bytes().to_vec())
         .bind(target.tenant_id().canonical_bytes())
@@ -437,12 +603,16 @@ async fn acknowledge_link(
     version: i64,
 ) -> Result<()> {
     let count = tx
-        .query(
-            "UPDATE tenancy_sync_links SET applied=?,
+        .query(match tx.driver(){
+                Driver::Postgres=>"UPDATE tenancy_sync_links SET applied=$1,
+        attached=CASE WHEN detach_version=$2 THEN 0 ELSE attached END,
+        detach_version=CASE WHEN detach_version=$3 THEN NULL ELSE detach_version END
+        WHERE kind=$4 AND global_id=$5 AND identity=$6 AND revision=$7 AND applied<$8 AND attached!=0",
+                _=>"UPDATE tenancy_sync_links SET applied=?,
         attached=CASE WHEN detach_version=? THEN 0 ELSE attached END,
         detach_version=CASE WHEN detach_version=? THEN NULL ELSE detach_version END
         WHERE kind=? AND global_id=? AND identity=? AND revision=? AND applied<? AND attached!=0",
-        )
+            })
         .bind(version)
         .bind(version)
         .bind(version)

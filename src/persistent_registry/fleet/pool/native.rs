@@ -1,4 +1,5 @@
 use super::*;
+use crate::database::maintenance::{Mode, Operation, Plan, Report, TenantMigrations};
 use crate::{
     audit::Action,
     durable::NativeAdmission,
@@ -9,6 +10,27 @@ use crate::{
     scope::within_central,
 };
 use laravel::str::Uuid;
+
+pub(crate) trait NativeMaintenance: Provisioner {
+    fn execute_plan(
+        &self,
+        verifier: &crate::AuthorityVerifier,
+        id: &TenantId,
+        plan: &Plan<'_>,
+    ) -> impl Future<Output = Result<Report>> + Send;
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+impl NativeMaintenance for crate::database::NativeServer {
+    async fn execute_plan(
+        &self,
+        _: &crate::AuthorityVerifier,
+        id: &TenantId,
+        plan: &Plan<'_>,
+    ) -> Result<Report> {
+        self.maintain(id, plan).await
+    }
+}
 
 /// A V5 allocation pool. The host supplies stable identities and request IDs.
 /// Every external effect follows a committed, exclusive allocation transition.
@@ -172,13 +194,50 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         )
     }
 
-    pub(super) async fn published(&self, id: &TenantId) -> Result<()> {
+    pub(crate) async fn published(&self, id: &TenantId) -> Result<()> {
         let row = self.registry().allocation(id).await?;
         self.check(&row)?;
         if row.state() != Stage::Published {
             return Err(stale());
         }
         Ok(())
+    }
+
+    pub(super) async fn migrate_one(
+        &self,
+        expected: &RegistryRevision,
+        operation: Uuid,
+        migrations: &TenantMigrations,
+    ) -> Result<Recorded<Report>>
+    where
+        P: NativeMaintenance,
+    {
+        migrations.validate(Operation::Migrate, false)?;
+        let steps = migrations.for_target(self.admission.issuer(), expected.tenant_id())?;
+        let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
+        self.apply_migration(expected, operation, &plan).await
+    }
+
+    pub(crate) async fn apply_migration(
+        &self,
+        expected: &RegistryRevision,
+        operation: Uuid,
+        plan: &Plan<'_>,
+    ) -> Result<Recorded<Report>>
+    where
+        P: NativeMaintenance,
+    {
+        let id = expected.tenant_id();
+        self.published(id).await?;
+        self.registry()
+            .record_trusted_database_operation(
+                expected,
+                operation,
+                DatabaseOperation::Migrate,
+                self.backend
+                    .execute_plan(self.registry().admission_verifier()?, id, plan),
+            )
+            .await
     }
 
     /// Retire and drain first. The existing receipt owns deletion and replay.
@@ -226,19 +285,6 @@ impl NativePool<'_, crate::database::NativeServer> {
         operation: Uuid,
         migrations: &crate::database::maintenance::TenantMigrations,
     ) -> Result<Recorded<crate::database::maintenance::Report>> {
-        use crate::database::maintenance::{Mode, Operation, Plan};
-        migrations.validate(Operation::Migrate, false)?;
-        let id = expected.tenant_id();
-        self.published(id).await?;
-        let steps = migrations.for_target(self.admission.issuer(), id)?;
-        let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
-        self.registry()
-            .record_trusted_database_operation(
-                expected,
-                operation,
-                DatabaseOperation::Migrate,
-                self.backend.maintain(id, &plan),
-            )
-            .await
+        self.migrate_one(expected, operation, migrations).await
     }
 }

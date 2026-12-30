@@ -99,53 +99,118 @@ impl FleetConsole {
             link: None,
         }
     }
-    /// A V5 migration has one trusted allocation, revision and operation ID.
-    /// Never generate a new operation ID on console retry.
-    #[allow(dead_code)]
-    pub(crate) fn native_migration<F, Fut>(
-        admission: &crate::durable::NativeAdmission,
+    /// Bind a trusted set of allocations, each pinned to its own revision and
+    /// operation ID. A retry must reuse the original operation identifiers.
+    pub(crate) fn native_migrations<P: crate::persistent_registry::fleet::NativeMaintenance>(
+        admission: crate::durable::NativeAdmission,
         operator: Arc<dyn Operator>,
-        expected: crate::persistent_registry::RegistryRevision,
-        migrate: F,
-    ) -> Result<Self>
-    where
-        F: Fn(crate::durable::NativeAdmission, crate::persistent_registry::RegistryRevision) -> Fut
-            + Send
-            + Sync
-            + 'static,
-        Fut: Future<Output = Result<crate::persistent_registry::Recorded<Report>>> + Send + 'static,
-    {
-        if admission.registry().store_id() != expected.store_id() {
+        targets: Vec<(
+            crate::persistent_registry::RegistryRevision,
+            laravel::str::Uuid,
+        )>,
+        steps: Arc<TenantMigrations>,
+        backend: impl Fn(&crate::durable::NativeAdmission, &TenantId) -> Result<P>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self> {
+        use crate::database::maintenance::Plan;
+        use crate::persistent_registry::{Recorded, fleet::NativePool};
+        let mut owners = HashSet::new();
+        let mut operations = HashSet::new();
+        if targets.is_empty()
+            || targets.iter().any(|(rev, op)| {
+                op.is_nil()
+                    || rev.store_id() != admission.registry().store_id()
+                    || !owners.insert(rev.tenant_id())
+                    || !operations.insert(*op)
+            })
+        {
             return Err(ScopeError::Conflict.into());
         }
+        steps.validate(Operation::Migrate, false)?;
         let mut console = Self::new(admission.runtime(), operator);
-        let admission = admission.clone();
-        let migrate = Arc::new(migrate);
+        let pending = admission.registry().clone();
+        console.pending = Some(Box::new(move || {
+            let registry = pending.clone();
+            Box::pin(async move {
+                Ok(registry
+                    .pending_tenants()
+                    .await?
+                    .into_iter()
+                    .filter(|row| {
+                        !matches!(
+                            row.state(),
+                            crate::persistent_registry::native::NativePendingState::Published
+                                | crate::persistent_registry::native::NativePendingState::Cleaned
+                                | crate::persistent_registry::native::NativePendingState::Cancelled
+                        )
+                    })
+                    .map(|row| row.tenant_id().clone())
+                    .collect())
+            })
+        }));
+        let backend = Arc::new(backend);
         console.migrations = Some(Box::new(move |ids, all, request, operator| {
             let admission = admission.clone();
-            let expected = expected.clone();
-            let migrate = migrate.clone();
+            let steps = steps.clone();
+            let backend = backend.clone();
+            let mut selected = targets.clone();
             Box::pin(async move {
-                let id = expected.tenant_id().clone();
-                if all
-                    || ids != [id.clone()]
-                    || request.pending
+                if request.pending
                     || request.operation != Operation::Migrate
                     || request.mode != Mode::Apply
-                    || !operator.permit("migrate", &request.args, Some(&id))
                 {
                     return Err(ScopeError::Conflict.into());
                 }
-                admission.registry().verify_current(&expected).await?;
-                let report = match migrate(admission, expected).await? {
-                    crate::persistent_registry::Recorded::Completed(report) => report,
-                    crate::persistent_registry::Recorded::AlreadyCompleted => Report {
-                        tenant: id.clone(),
-                        applied: false,
-                        changes: vec![],
-                    },
-                };
-                Ok(vec![(id, Ok(report))])
+                if !all {
+                    let wanted: HashSet<_> = ids.iter().collect();
+                    selected.retain(|(rev, _)| wanted.contains(rev.tenant_id()));
+                    if wanted.len() != ids.len()
+                        || selected.len() != ids.len()
+                        || selected.is_empty()
+                    {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                }
+                selected.sort_by_cached_key(|(rev, _)| rev.tenant_id().canonical_bytes());
+                let mut plans = Vec::new();
+                for (rev, op) in &selected {
+                    let id = rev.tenant_id();
+                    admission.registry().verify_current(rev).await?;
+                    let local = admission.issuer().verifier().snapshot_tenant(id)?;
+                    let steps = steps.for_target(admission.issuer(), id)?;
+                    let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
+                    if !operator.permit("migrate", &request.args, Some(id)) {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    plans.push((rev, *op, local, plan));
+                }
+                let mut pools = Vec::new();
+                for (rev, _) in &selected {
+                    let id = rev.tenant_id();
+                    let pool = NativePool::open(&admission, backend(&admission, id)?)?;
+                    pool.published(id).await?;
+                    pools.push(pool);
+                }
+                let mut results = Vec::new();
+                for ((rev, op, local, plan), pool) in plans.into_iter().zip(pools) {
+                    let id = rev.tenant_id().clone();
+                    admission.issuer().grant_tenant(local)?;
+                    let report =
+                        pool.apply_migration(rev, op, &plan)
+                            .await
+                            .map(|record| match record {
+                                Recorded::Completed(report) => report,
+                                Recorded::AlreadyCompleted => Report {
+                                    tenant: id.clone(),
+                                    applied: false,
+                                    changes: vec![],
+                                },
+                            });
+                    results.push((id, report));
+                }
+                Ok(results)
             })
         }));
         Ok(console)

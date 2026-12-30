@@ -2,13 +2,18 @@
 
 ## Native application runtime · 2026-12-30
 
-Phase 3 connects the configured provider, ingress, dedicated reports,
-guarded jobs, fleet commands and scoped resources to one internal V5
-admission handle. The [integration fixture](../src/persistent_registry/native/admission_tests.rs)
-exercises policy denial, a configured database read, an authorized command,
-HTTP dispatch, listener checkpoints across retry, failure callbacks, central
-work on the same worker and rejection after rotation. It also runs a real
-tenant migration through the console and verifies the recorded operation on replay.
+In Phase 3 the configured provider opens the protected V5 registry and
+enrolls an explicit set of active tenants. It supplies the same authority
+to ingress, dedicated reports, guarded jobs, projections, fleet commands
+and scoped resources. The [integration fixture](../src/persistent_registry/native/admission_tests.rs)
+exercises policy denial, a database read, an authorized command, HTTP dispatch,
+listener checkpoints across retry, failure callbacks and central work on the
+same worker. Duplicate projection jobs enter tenant scope once and clean up
+the file created by HTTP. The console migrates two published allocations,
+replays a receipt and rejects a batch after a revision change.
+The local [native admission run](../tests/support/native_admission.sh)
+passed all 16 central and dedicated database combinations across SQLite,
+PostgreSQL, MySQL and MariaDB. The two-allocation console test uses SQLite.
 
 The application fixture uses SQLite for its report and transport on each
 central driver. The separate dedicated catalog tests cover all 16 driver

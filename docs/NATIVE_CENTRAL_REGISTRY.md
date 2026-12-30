@@ -27,8 +27,10 @@ Existing active/tombstone status remains unchanged.
 
 ## Internal application runtime
 
-The Phase 3 fixture supplies one verified V5 admission handle to the existing
-configured provider. The provider rejects competing central configuration
+The internal Phase 3 provider takes the central connection, protection
+settings, target inventory and trusted tenant IDs. It opens the protected
+V5 registry, checks active enrollment and builds the issuer and admission
+handle privately. The provider rejects competing central configuration
 and staging or installation bindings. Laravel builds its report singleton
 on a separate task, so the catalog opens under an explicit central grant
 inside that task. A command still needs its exact operator, tenant and
@@ -41,18 +43,23 @@ checks that revision before policy, repeats resolution and consumes the
 original observation through durable admission. Bootstrappers and handlers
 run inside the lease.
 
-The queue fixture provisions replay, uniqueness and listener checkpoint
+The queue fixture provisions replay, uniqueness, projection and listener checkpoint
 tables with the schema owner before granting the restricted writer access.
 These tables are internal fixture setup and are absent from the public
 installer. A dedicated SQLite file holds transport messages. The worker
 checks the signed store and revision, reopens tenant scope on each attempt
 and requires settled operations before retry. A central job uses a central
-grant. Unconfirmed work remains quarantined.
+grant. The projection listener checks destination policy and revision,
+claims the version centrally and runs the tenant callback under the worker
+lifecycle pipeline. It acknowledges the claim after tenant cleanup.
+Unconfirmed work remains quarantined.
 
-For migrations the trusted operator binds an exact allocation revision,
-manifest and stable operation ID to the existing fleet console. The fixture
-uses a single published SQLite allocation and verifies the pool receipt.
-The binding rejects bulk, pending, preview and destructive requests.
+The fleet console accepts a trusted manifest and a set of published
+allocations, each pinned to a revision and stable operation ID. It verifies
+the selection, operator permissions and allocations before starting work.
+Each allocation retains its own drain and receipt. A batch has no shared
+transaction. The internal migration binding rejects pending, preview and
+destructive requests.
 
 ## V5 admission experiment
 

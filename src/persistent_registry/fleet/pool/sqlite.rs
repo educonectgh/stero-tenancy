@@ -237,6 +237,21 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
     }
 }
 
+impl<T: SqliteTemplate> NativeMaintenance for SqliteFiles<T> {
+    async fn execute_plan(
+        &self,
+        verifier: &crate::AuthorityVerifier,
+        id: &TenantId,
+        plan: &crate::database::maintenance::Plan<'_>,
+    ) -> Result<crate::database::maintenance::Report> {
+        self.verify_published(id).await?;
+        let connection = private_connection(&self.file(id)?)?;
+        let result = plan.execute_verified(verifier, id, &connection).await;
+        connection.close().await;
+        result
+    }
+}
+
 impl<T: SqliteTemplate> NativePool<'_, SqliteFiles<T>> {
     /// Execute the existing migration plan under a revision-bound receipt.
     pub async fn migrate(
@@ -245,28 +260,7 @@ impl<T: SqliteTemplate> NativePool<'_, SqliteFiles<T>> {
         operation: laravel::str::Uuid,
         migrations: &crate::database::maintenance::TenantMigrations,
     ) -> Result<crate::persistent_registry::Recorded<crate::database::maintenance::Report>> {
-        use crate::database::maintenance::{Mode, Operation, Plan};
-        migrations.validate(Operation::Migrate, false)?;
-        let id = expected.tenant_id();
-        self.published(id).await?;
-        let steps = migrations.for_target(self.admission.issuer(), id)?;
-        let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
-        let registry = self.admission.registry();
-        let verifier = registry.admission_verifier()?;
-        registry
-            .record_trusted_database_operation(
-                expected,
-                operation,
-                crate::persistent_registry::DatabaseOperation::Migrate,
-                async {
-                    self.backend.verify_published(id).await?;
-                    let connection = private_connection(&self.backend.file(id)?)?;
-                    let result = plan.execute_verified(verifier, id, &connection).await;
-                    connection.close().await;
-                    result
-                },
-            )
-            .await
+        self.migrate_one(expected, operation, migrations).await
     }
 
     pub async fn catalog(&self, id: &TenantId) -> Result<TenantDatabases> {
