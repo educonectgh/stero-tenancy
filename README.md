@@ -2,7 +2,7 @@
 
 Private Rust-native tenancy for Laravel Rust 0.7.0.
 
-Run `npm ci` after cloning to install Husky. See [local verification](tests/README.md) before contributing.
+Run `npm ci` after cloning to install Husky. Quick checks staged content before commits. Standard checks affected functionality before pushes. Full is manual for releases, milestones and readiness reviews. See [local verification](tests/README.md).
 
 ## Install in a Laravel for Rust application
 

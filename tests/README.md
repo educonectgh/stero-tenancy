@@ -5,8 +5,10 @@
 Run `npm ci` in each clone. Confirm `git config --local core.hooksPath` prints `.husky/_`. Use Conventional Commits such as `fix(scope): reject stale leases`, including for merges and amendments. Husky adds `[skip ci]` when missing.
 
 - `./scripts/verify.sh quick` automatically checks staged content before commit.
-- `./scripts/verify.sh standard` manually checks changes against HEAD including untracked files.
-- `./scripts/verify.sh full` verifies committed HEAD. Pre-push supplies each outgoing revision automatically. Reproduce with `./scripts/verify.sh full <sha>`. Push only trusted code. Full exports each tree, shares Cargo artifacts and reuses the last successful tree for up to 24 hours when tool and image fingerprints match. Delete `target/verify/passed` to force a rerun.
+- `./scripts/verify.sh standard` checks working changes against HEAD including untracked files. Husky automatically runs Standard against the outgoing tree, comparing each remote tip to its new tip. New branches use the fork point with the remote main branch or the whole tree when no base is available. Deletions of refs are skipped. Reproduce with `./scripts/verify.sh range <tip> <base>`.
+- `./scripts/verify.sh full` manually verifies committed HEAD for releases, milestones, formal readiness, architectural transitions or explicit owner requests. It never runs automatically. Progress is visible in the terminal and saved to `target/verify/manual.log`. The last successful tree is reusable for 24 hours with matching tools and images. Remove `target/verify/passed` to force a fresh run.
+
+[Selection rules](../scripts/affected.sh) combine affected suites across renamed, deleted and changed paths. Documentation and workflow edits use lightweight diff and syntax checks. Rust changes use affected Clippy and test targets. Shared database changes exercise the relevant engines. Unknown implementation changes select a broader Standard set and recommend manual Full. Run `bash scripts/test-selection.sh` to check mappings without compiling.
 
 Use the smallest sufficient check during development. Avoid repeating checks unless diagnosing or verifying specific behavior. Never bypass hooks. Fix failures without weakening isolation or integrity. Hosted CI is disabled. Run `bash scripts/test-hooks.sh` for disposable Git smoke tests.
 

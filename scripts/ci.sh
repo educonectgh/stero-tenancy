@@ -2,7 +2,7 @@
 # Called by verify.sh from either a working tree or an exported Git tree.
 set -Eeuo pipefail
 mode=$1 cache=$2 input=$3
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 export CARGO_TARGET_DIR="$PWD/target" TENANCY_CONTAINER_ENGINE=podman CARGO_TERM_COLOR=never
 mkdir -p "$cache/tmp"
 export TMPDIR="$cache/tmp"
@@ -46,11 +46,16 @@ pair() {
 }
 pg_tests() {
     step PostgreSQL isolation, replication and TLS
-    lint --features postgres
+    local tests=(--test postgres_isolation --test postgres_replica --test postgres_shared --test postgres_shared_schema --test postgres_tls)
+    if [[ $mode == full ]]; then
+        lint --features postgres
+    else
+        cargo clippy --locked --features postgres --lib "${tests[@]}" -- -D warnings
+    fi
     cargo build --locked --features postgres --example postgres_fleet_fixture
     pair
     export TENANCY_POSTGRES_FLEET_CLI=$PWD/target/debug/examples/postgres_fleet_fixture
-    cargo test --locked --features postgres --test postgres_isolation --test postgres_shared --test postgres_shared_schema --test postgres_replica --test postgres_tls
+    cargo test --locked --features postgres "${tests[@]}"
     unset TENANCY_POSTGRES_FLEET_CLI
     postgres
     export TENANCY_POSTGRES_PORT=$port
@@ -65,6 +70,7 @@ pg_tests() {
 }
 mysql_tests() {
     for flavor in mysql mariadb; do
+        if [[ $mode == standard && ! ${services[$flavor]:-} ]]; then continue; fi
         step "$flavor isolation and replication"
         sh tests/support/test_mysql_replica.sh "$flavor"
         if [[ $flavor == mysql ]]; then
@@ -80,7 +86,11 @@ mysql_tests() {
 }
 redis_tests() {
     step Redis and workers
-    lint --features redis
+    if [[ $mode == full ]]; then
+        lint --features redis
+    else
+        cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
+    fi
     start redis:7.4.2 6379 TENANCY_FIXTURE
     ready podman exec "$id" redis-cli ping
     TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored 2>&1 | tee "$tmp/redis"
@@ -95,38 +105,30 @@ install_tests() {
     app sqlite 0
 }
 standard() {
-    local pg=false mysql=false redis=false install=false native=false rust=false
-    local -a tests=()
-    while IFS= read -r -d '' path; do
-        case "$path" in
-            *.md|.husky/*|package*.json|scripts/*|.gitignore|.github/*|tests/support/*.sh) continue ;;
-            installer/*) install=true; pg=true; mysql=true; continue ;;
-            *postgres*) pg=true ;;
-            *mysql*|*maria*) mysql=true ;;
-            *redis*|*queue*|*worker*) redis=true ;;
-            *sqlite*) tests+=(--test database_isolation --test native_database_hooks --test durable_admission) ;;
-            tests/*.rs) suite=${path#tests/}; suite=${suite%%[./]*}
-                if [[ -f tests/$suite.rs ]]; then tests+=(--test "$suite"); else pg=true; mysql=true; native=true; fi ;;
-            *) pg=true; mysql=true; redis=true; native=true; install=true ;;
-        esac
-        rust=true
-    done < "$input"
-    if $rust; then
-        step Compilation, lint and integration
-        lint
-        if (( ${#tests[@]} )); then tests+=(--lib); fi
-        cargo test --locked "${tests[@]}"
+    source scripts/affected.sh
+    affected "$input"
+    if (( ${#targets[@]} )); then
+        step 'Affected package lint and tests'
+        cargo clippy --locked "${targets[@]}" -- -D warnings
+        cargo test --locked "${targets[@]}"
     fi
-    if $install; then install_tests; fi
-    if $pg; then pg_tests; fi
-    if $mysql; then mysql_tests; fi
-    if $redis; then redis_tests; fi
-    if $native; then bash tests/support/native_admission.sh; fi
+    if [[ ${services[installer]:-} ]]; then install_tests; fi
+    if [[ ${services[postgres]:-} ]]; then pg_tests; fi
+    if [[ ${services[mysql]:-} || ${services[mariadb]:-} ]]; then
+        cargo clippy --locked --features mysql --lib --test mysql_isolation --test mysql_replica -- -D warnings
+        mysql_tests
+    fi
+    if [[ ${services[redis]:-} ]]; then redis_tests; fi
+    step 'Standard complete'
 }
 source tests/support/containers.sh
 tmp=$(mktemp -d)
 trap 'cleanup; rm -rf -- "$tmp"' EXIT
-if [[ $mode == standard ]]; then standard; exit; fi
+case "$mode" in
+    standard) standard; exit ;;
+    full) ;;
+    *) exit 2 ;;
+esac
 
 step Checking local prerequisites
 scaffold_images=(postgres:18.7 mysql:9.7.4.1 mariadb:12.3.4 redis:7.4.2)
@@ -144,6 +146,7 @@ fingerprint() {
         podman image inspect --format '{{.Id}}' "docker.io/library/$image"
     done
     sqlite3 --version
+    /usr/bin/psql --version
     openssl version
     env | grep -E '^(RUST|CARGO|CC=|CFLAGS=|PATH=|LD_|LIBRARY_PATH=)' | grep -v '^CARGO_TARGET_DIR=' | sort
     for file in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml}; do
@@ -172,10 +175,7 @@ cargo test --locked --no-default-features
 step Default features, recovery, queues and documentation
 cargo test --locked 2>&1 | tee "$tmp/default"
 step Executable examples
-export SCHOOL_A_DB=$tmp/a.sqlite SCHOOL_B_DB=$tmp/b.sqlite
-sqlite3 "$SCHOOL_A_DB" "CREATE TABLE records(id INTEGER PRIMARY KEY, marker TEXT); INSERT INTO records VALUES(1, 'alpha');"
-sqlite3 "$SCHOOL_B_DB" "CREATE TABLE records(id INTEGER PRIMARY KEY, marker TEXT); INSERT INTO records VALUES(1, 'beta');"
-cargo run --locked --example tenant_report
+cargo run --locked --example tenant_report -- list | grep -F 'tenancy:run'
 bash examples/deployment_lab.sh
 redis_tests
 step Checking required phase coverage

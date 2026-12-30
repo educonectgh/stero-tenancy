@@ -1,1 +1,1 @@
-exec ./scripts/verify.sh push
+exec ./scripts/verify.sh push "$1"

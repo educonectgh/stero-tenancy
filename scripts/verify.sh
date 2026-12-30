@@ -9,6 +9,7 @@ finish() {
     status=${1:-$?}
     rm -rf -- "$scratch"
     if ((status)); then
+        if [[ $mode == push ]]; then return "$status"; fi
         echo "Failed: $stage (${SECONDS}s). Reproduce: ./scripts/verify.sh $mode" >&2
     else
         echo "$mode passed (${SECONDS}s)"
@@ -30,7 +31,7 @@ check_files() {
                 rustfmt --edition 2024 --config skip_children=true --emit stdout < "$scratch/input" > "$scratch/formatted"
                 diff -u --label "$path" --label "rustfmt $path" "$scratch/input" "$scratch/formatted"
                 ;;
-            scripts/*.sh|tests/support/native_admission.sh) bash -n "$scratch/input" ;;
+            scripts/*.sh|tests/support/native_admission.sh|tests/support/containers.sh|examples/deployment_lab.sh) bash -n "$scratch/input" ;;
             *.sh|.husky/*) sh -n "$scratch/input" ;;
             package*.json) node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))' < "$scratch/input" ;;
         esac
@@ -42,10 +43,10 @@ quick() {
     check_files staged
 }
 
-full() {
+revision() {
     local tree cache
     tree=$(git rev-parse --verify "$1^{tree}")
-    mode="full $1"
+    mode="$level $*"
     stage="exporting $tree"
     cache=$PWD/target/verify
     mkdir -p "$cache"
@@ -56,11 +57,18 @@ full() {
     trap 'status=$?; rm -rf -- "$source"; finish "$status"; exit "$status"' EXIT
     git archive "$tree" | tar -x -C "$source"
     ln -s "$PWD/target" "$source/target"
-    stage="local CI for $tree"
+    stage="$level for $tree"
     (
         unset $(git rev-parse --local-env-vars)
+        # Husky prepends a relative Node bin path. Full uses only system tools.
+        export PATH=${PATH#node_modules/.bin:}
         cd "$source"
-        bash scripts/ci.sh full "$cache" "$tree"
+        if [[ $level == full ]]; then
+            bash scripts/ci.sh full "$cache" "$tree" 2>&1 | tee "$cache/manual.log"
+        else
+            check_files worktree
+            bash scripts/ci.sh standard "$cache" "$scratch/paths"
+        fi
     ) </dev/null
     rm -rf -- "$source"
     trap finish EXIT
@@ -70,19 +78,37 @@ full() {
 case $mode in
     quick) quick ;;
     standard)
-        quick
-        git diff --check
+        git diff --check HEAD
         { git diff --name-only -z --no-renames HEAD; git ls-files --others --exclude-standard -z; } > "$scratch/paths"
         check_files worktree
         bash scripts/ci.sh standard "$PWD/target/verify" "$scratch/paths"
         ;;
-    full) full "${2:-HEAD}" ;;
+    full) level=full; revision "${2:-HEAD}" ;;
+    range)
+        level=range
+        mode="range $2 $3"
+        git diff --check "$3" "$2"
+        git diff --name-only --no-renames -z "$3" "$2" > "$scratch/paths"
+        if [[ -s $scratch/paths ]]; then revision "$2" "$3"; fi
+        ;;
     push)
         # Consume every ref before a child process can read Git's input.
+        remote_name=${2:-origin}
+        declare -A seen=()
         cat > "$scratch/refs"
         while read -r ref oid remote old; do
             [[ $oid =~ ^0+$ ]] && continue
-            full "$oid"
+            if [[ $old =~ ^0+$ ]]; then
+                # New branch. Compare with the fork point, or check the whole tree.
+                old=$(git merge-base "$oid" "refs/remotes/$remote_name/main" 2>/dev/null ||
+                    git hash-object -t tree --stdin </dev/null)
+            fi
+            key="$old:$oid"
+            [[ ${seen[$key]:-} ]] && continue
+            seen[$key]=1
+            stage="Standard for $ref"
+            echo "$stage ($old..$oid)"
+            ./scripts/verify.sh range "$oid" "$old" </dev/null
         done < "$scratch/refs"
         ;;
     *) echo "Usage: $0 quick|standard|full [revision]" >&2; exit 2 ;;

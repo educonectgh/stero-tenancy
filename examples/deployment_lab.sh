@@ -47,7 +47,7 @@ echo 'Missing and invalid ports rejected.'
 "$engine" run -d --pull=never --name "$postgres" -p 127.0.0.1::5432 \
     -e POSTGRES_PASSWORD=fixture-admin docker.io/library/postgres:18.7 >/dev/null
 "$engine" run -d --pull=never --name "$redis" -p 127.0.0.1::6379 \
-    docker.io/library/redis:7-alpine >/dev/null
+    docker.io/library/redis:7.4.2 >/dev/null
 
 await_ready() {
     attempts=0
@@ -63,7 +63,7 @@ await_ready() {
 
 await_ready "$engine" exec "$postgres" pg_isready -h 127.0.0.1 -U postgres
 await_ready "$engine" exec "$redis" redis-cli ping
-"$engine" exec -i "$postgres" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres +    < tests/support/postgres_lab.sql >/dev/null
+"$engine" exec -i "$postgres" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres < tests/support/postgres_lab.sql >/dev/null
 TENANCY_POSTGRES_PORT=$("$engine" port "$postgres" 5432/tcp | cut -d: -f2)
 TENANCY_REDIS_PORT=$("$engine" port "$redis" 6379/tcp | cut -d: -f2)
 probe

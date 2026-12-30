@@ -8,7 +8,11 @@ Achieve functional parity with identified Stancl Tenancy v3 and v4 behavior whil
 
 ## Local verification and Git workflow
 
-Run `npm ci` after cloning to install Husky. During development use the smallest sufficient check. Run `./scripts/verify.sh standard` manually for affected implementation and integration work. Husky runs Quick on staged changes before commits and Full on outgoing trees before pushes. Let the hooks run without manually repeating checks except for diagnosis or focused verification.
+Run `npm ci` after cloning to install Husky. Quick checks staged content before commits. Pre-push runs targeted Standard checks for affected functionality across the outgoing commits. Use the smallest sufficient check during development, reuse existing infrastructure, and let Husky enforce Git verification without repeating successful checks.
+
+Full is manual only. Reserve `./scripts/verify.sh full` for releases, major milestones, formal readiness assessments, significant architectural transitions or explicit owner requests. Never run it automatically for ordinary commits, pushes or session completion. Keep formal acceptance requirements intact. Never claim an unexecuted check passed.
+
+Keep updates and test summaries concise. Read detailed logs only to diagnose failures. Avoid repeated polling, file inspection, planning and review. For requested long Full runs, use terminal progress and `target/verify/manual.log`. Report actionable failures and stop once implementation and applicable verification are complete.
 
 Use Conventional Commits, including for merges and amendments. Every message must include `[skip ci]`. Husky appends it when missing. Ordinary hosted CI stays disabled. Never bypass hooks with `HUSKY=0`, `--no-verify`, temporary removal or alternate Git configuration. Fix failures at their source and preserve correctness, tenant isolation and data integrity. See the [verification guide](tests/README.md).
 
