@@ -11,8 +11,8 @@ pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, Tenanc
 mod configured;
 #[cfg(feature = "sqlite")]
 pub use configured::{
-    ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection,
-    TenancyConfig,
+    CentralRegistryMode, ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility,
+    Selection, TenancyConfig,
 };
 #[cfg(feature = "sqlite")]
 pub(crate) mod central;
@@ -141,8 +141,9 @@ impl TenancyConsoleProvider {
 
 impl ServiceProvider for TenancyConsoleProvider {
     fn register(&self, app: &mut Registrar) {
+        let adapters = app.builder::<SchemaAdapters>();
         if let Some(installer) = &self.installer {
-            app.builder::<SchemaAdapters>().0.push(installer.clone());
+            adapters.0.push(installer.clone());
         }
         app.commands().add::<Install>();
         #[cfg(feature = "sqlite")]
@@ -153,6 +154,31 @@ impl ServiceProvider for TenancyConsoleProvider {
             run::bind(app);
             central::bind(app);
         }
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        if let Some(config) = app.config().get::<TenancyConfig>()
+            && config.database.central_registry != CentralRegistryMode::HostOwned
+        {
+            config.validate_host_database(
+                app.config().get::<laravel::config::database::Database>(),
+                app.config().get::<CentralTenancy>(),
+                &app.config().app.base_path,
+            )?;
+            // All providers have registered, including separate HTTP or console adapters.
+            if !app.resolve::<SchemaAdapters>().await?.0.is_empty()
+                || app.config().get::<CentralTenancy>().is_some_and(|central| {
+                    central.connection.is_some() || !central.install_uids.is_empty()
+                })
+            {
+                return Err(std::io::Error::other(
+                    "native staging cannot coexist with an active central schema installer binding",
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 }
 

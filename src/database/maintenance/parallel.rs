@@ -175,12 +175,13 @@ impl Preview<'_> {
             return Err(ScopeError::Conflict.into());
         }
         let catalog = self.catalog;
-        let registry = &catalog
+        let registry = catalog
             .fences
             .values()
             .next()
             .ok_or(ScopeError::Conflict)?
-            .registry;
+            .registry
+            .legacy()?;
         registry.verifier().require_central()?;
         let attempt =
             registry

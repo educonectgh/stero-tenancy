@@ -2,16 +2,18 @@
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
-templates in `database/tenancy_migrations/central/`, and an empty
-`database/tenant_migrations/` directory. Model and route modules are wired in
-the supported entry point; the route is not implicitly mounted. The central
-templates are staged outside the ordinary Laravel migration set until the
-driver-independent registry is reviewed and explicitly selected. Neither
-publishing nor provider boot executes database changes.
+`src/models/domain.rs`, `src/routes/tenant.rs`, five native central schema
+templates in `database/migrations/`, and an empty
+`database/migrations/tenant/` directory. Model and route modules are wired in
+the supported entry point; the route is not implicitly mounted. With the
+standard Laravel 0.7.0 `migrations!` registration, ordinary `migrate` discovers
+the central files, not the tenant subdirectory. Neither publishing nor provider
+boot executes database changes or initializes the registry.
 
-Existing customized config/provider/model/route/migration files are retained;
-an older generated provider can continue operating in legacy mode. Upgrade
+Existing customized config/provider/model/route files are retained;
+existing migration files are preserved, but conflicting executable migration
+content is reported before any source publication.
+An older generated provider can continue operating in legacy mode. Upgrade
 its config and provider together using the new templates; never silently replace
 explicit authorization or register an additional provider.
 
@@ -55,6 +57,53 @@ to authorize specific commands. The standalone installer never boots the
 application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
+
+## Run the central registry migrations
+
+On a fresh, explicitly selected central database, inspect the published files
+and run Laravel's ordinary `migrate --database central` (substitute your
+configured central connection name). Do not run this migration set on tenant
+databases. The standard application already registers
+`laravel::db::migrations!(fn migrations = "database/migrations")` and passes
+`migrations()` to `with_migrations`; a custom/minimal host must do so itself.
+Ensure its `build.rs` watches `database/migrations` so new files are discovered
+on rebuild. Tenant files need their own explicit migration registration and
+authorized tenant lifecycle execution. The central files create `tenancy_meta`,
+`tenants`, `domains`, and the staged lease, fleet and receipt tables. They do not create `tenancy_fields`, mint a store
+ID, or change the selected durable authority.
+
+**Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
+owned by the tenancy package. Do not edit its published migration, add an
+application model for it, seed it, write to it, rename it, or remove it.
+Restrict access to the dedicated registry identity; authorized operators may
+inspect read-only. The package rejects detectable metadata corruption; see
+the [metadata integrity and recovery contract](../docs/NATIVE_CENTRAL_REGISTRY.md#required-package-owned-metadata--do-not-edit).
+
+## Existing installs
+
+The installer refuses the old `database/tenancy_migrations/` or
+`database/tenant_migrations/` directories, or conflicting files at the new
+central paths (including relocated old generated files). It cannot inspect a
+host's databases or migration ledger. Preserve the original files, inspect
+`migrate:status` and schema on every affected central target, and coordinate
+with the application owner before retrying:
+
+- If the old central migrations have **never** run anywhere, archive their
+  sources outside the registered path, move tenant migrations individually
+  into `database/migrations/tenant/` without changing filenames, remove the
+  obsolete empty directories, then publish the new templates. Preserve any
+  custom application edits for review.
+- If any migration has run or its status is uncertain, stop. Do not rename an
+  applied migration file, edit the ledger, drop tables, copy records into a
+  second store, or run `migrate:fresh`. Retain the original migration
+  identities and use a reviewed forward migration (see the
+  [native registry guide](../docs/NATIVE_CENTRAL_REGISTRY.md)).
+  Existing application config/provider files do not require republishing.
+
+If earlier directories are no longer present but old tables exist, the
+generated migrations reject collisions before creating registry tables.
+MySQL/MariaDB DDL can commit in stages; an interrupted first migration is an
+explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Enable central schema installation
 

@@ -1,6 +1,9 @@
 use std::{
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
@@ -14,6 +17,9 @@ use rust_tenancy_lab::{
     run_central, run_tenant,
 };
 use serde_json::json;
+
+#[path = "support/registry_contract.rs"]
+mod registry_contract;
 
 fn record_error<T: std::fmt::Debug>(result: laravel::Result<T>, expected: RegistryError) {
     assert_eq!(
@@ -47,6 +53,34 @@ async fn reopen(issuer: &Authority, path: &Path) -> SqliteRegistry {
     .await
     .unwrap()
     .unwrap()
+}
+
+#[tokio::test]
+async fn shared_central_registry_contract_preserves_legacy_sqlite() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("contract.sqlite");
+    let issuer = Authority::new();
+    let first = create(&issuer, &path).await;
+    let second = reopen(&issuer, &path).await;
+    registry_contract::exercise(&issuer, &first, &second).await?;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let first = first.with_observer(move |stage, event| {
+        sink.lock().unwrap().push((stage, event.clone()));
+    });
+    registry_contract::exercise_lifecycle(&issuer, &first, &second, &events).await?;
+    // The contract is not a new store or an alternate admission path.
+    let reopened = reopen(&issuer, &path).await;
+    run_central(issuer.grant_central()?, async {
+        let id = TenantId::from_key("777")?;
+        let row = reopened.get(&id).await?.unwrap();
+        assert!(!row.is_active());
+        assert_eq!(reopened.drain_status(&id).await?.executions, 0);
+        assert_eq!(reopened.drain_status(&id).await?.operations, 0);
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

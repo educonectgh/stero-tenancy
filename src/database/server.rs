@@ -240,7 +240,7 @@ impl TenantDatabases {
             config.add_connection(&name, connection);
             fences.insert(
                 name.clone(),
-                ResourceFence::current(registry, &tenant).await?,
+                ResourceFence::current(&RegistryHandle::Legacy(registry.clone()), &tenant).await?,
             );
             owners.insert(name.clone(), authority.snapshot_tenant(&tenant)?);
             names.insert(tenant, name);
