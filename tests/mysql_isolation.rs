@@ -481,8 +481,8 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
             admin_options.clone().username("ops_partial").password("fixture-partial"),
             "maint_", "_db", [c_binding()])?;
         assert_eq!(limited.create(partial.revision()).await.unwrap_err().downcast_ref(),
-            Some(&MySqlProvisioningError::SetupUnconfirmed));
-        assert_eq!(admin.query("SELECT COUNT(*) FROM maint_c_db.tenancy_lab_allocation").scalar::<i64>().await?, Some(0));
+            Some(&MySqlProvisioningError::MissingCreateDatabase));
+        assert_eq!(admin.query("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='maint_c_db'").scalar::<i64>().await?, Some(0));
         let retired = registry.retire(partial.revision()).await?;
         let owner_check = MySqlProvisioner::new(registry.clone(), flavor, admin_options.clone(),
             "maint_", "_db", [c_binding()])?;

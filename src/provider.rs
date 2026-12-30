@@ -17,6 +17,8 @@ pub use configured::{
 #[cfg(feature = "sqlite")]
 pub(crate) mod central;
 #[cfg(feature = "sqlite")]
+mod central_source;
+#[cfg(feature = "sqlite")]
 pub use central::CentralTenancy;
 
 use crate::{
@@ -161,6 +163,8 @@ impl ServiceProvider for TenancyConsoleProvider {
         {
             config.validate_host_database(
                 app.config().get::<laravel::config::database::Database>(),
+                app.config().get::<CentralTenancy>(),
+                &app.config().app.base_path,
             )?;
             // All providers have registered, including separate HTTP or console adapters.
             if !app.resolve::<SchemaAdapters>().await?.0.is_empty()

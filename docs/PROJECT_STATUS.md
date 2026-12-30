@@ -165,6 +165,23 @@ scaffolded PostgreSQL application. Server regression cases reject rewrite
 rules, prefix primary keys and insufficient trigger metadata privileges.
 No new phase or production approval is claimed.
 
+Issue #70 extends the opt-in installer connection selection to Laravel's
+configuration-time default or named central connection, with typed override
+precedence and no tenant-scope fallback. The native install and provisioning
+paths add operation-specific privilege checks for SQLite, PostgreSQL, MySQL and
+MariaDB. The package grants no privileges automatically.
+
+On 2026-12-30 PR #71 passed local formatting, strict Clippy, installer,
+registry and legacy upgrade checks after integration with PR #69. Disposable
+SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3 fixtures covered installation
+and isolation. The MySQL partial-revoke test verified refusal before table
+creation. A PostgreSQL non-owner verified a current schema and was denied a
+pending upgrade. A fresh PostgreSQL application ran migrations and installation
+using the environment default. Local tests and strict Clippy passed with
+default, SQLite-only, PostgreSQL-only, MySQL-only, all features and no default
+features. Hosted checks did not start. The authoritative registry backend is
+unchanged.
+
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,
 catalog and guarded connection. This path uses static configuration and has

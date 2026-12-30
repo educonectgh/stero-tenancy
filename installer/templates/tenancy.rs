@@ -37,7 +37,10 @@ pub fn configure(config: &mut Config, _env: &Env) {
     tenancy.reports.permissions = vec![];
     tenancy.servers.tenants = vec![];
     config.set(tenancy);
-    // Explicitly designate an existing central database and trusted Unix
-    // operator UIDs before running the application's tenancy:install.
+    // Authorize trusted Unix operator UIDs before running tenancy:install.
+    // With connection: None, installation uses the named central connection
+    // above, or Laravel's configured DB_CONNECTION / DATABASE_URL default.
+    // An explicit connection override can use a separate privileged login.
+    // Never select the tenant connection. No privileges are granted here.
     config.set(CentralTenancy::default());
 }

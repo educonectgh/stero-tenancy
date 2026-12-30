@@ -159,15 +159,11 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         "missing" => None,
         "collision" => Some(tenant),
         "invalid" => Some(ConnectionConfig::postgres(options.clone())),
-        _ => Some(ConnectionConfig::postgres(options.database("scaffold56_central"))),
+        _ => None,
     }};
-    if let Some(central) = &connection {{
-        config.database.default = "central".into();
-        config.database.connections.insert("central".into(), central.clone());
-    }}
     config.set(CentralTenancy {{
         connection,
-        install_uids: if mode == "denied" {{ vec![] }} else {{ vec![{uid}] }},
+        install_uids: if mode == "denied" {{ vec![{uid} ^ 1] }} else {{ vec![{uid}] }},
     }});
 "#
             ),
@@ -177,7 +173,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
 
     let run = |mode: &str, command: &str| {
-        Command::new(env!("CARGO"))
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
             .args(["run", "--locked", "--"])
             .args(command.split_whitespace())
             .current_dir(root)
@@ -186,8 +183,12 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
             )
             .env("INSTALL_FIXTURE_MODE", mode)
-            .output()
-            .unwrap()
+            .env("DB_CONNECTION", "postgres")
+            .env_remove("DATABASE_URL");
+        if mode != "missing" {
+            cargo.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
+        }
+        cargo.output().unwrap()
     };
     let exists = |database: &str| {
         sql(
@@ -209,7 +210,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(message.contains(error), "{message}");
+        assert!(message.contains(error), "{mode}: {message}");
         assert!(!message.contains("fixture-admin"));
     }
     assert_eq!(exists("scaffold56_central").trim(), "0");
@@ -221,8 +222,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         )
     };
     assert_eq!(registry_tables("scaffold56_central").trim(), "0");
-    success(run("valid", "migrate --database central --force"));
-    success(run("valid", "migrate --database central --force"));
+    success(run("valid", "migrate --force"));
+    success(run("valid", "migrate --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
     assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains')").trim(), "2");
@@ -272,7 +273,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "1"
     );
-    success(run("valid", "migrate --database central --force"));
+    success(run("valid", "migrate --force"));
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
         "1"

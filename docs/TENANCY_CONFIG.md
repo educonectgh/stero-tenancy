@@ -16,12 +16,13 @@ central/template connections, independent central adapter, dedicated/PG-schema/s
 name prefix/suffix. Only the existing dedicated reports are automatically
 wired. A shared strategy requires an explicit PostgreSQL implementation.
 
-Specify `database.central_connection` and `database.central_adapter` together
-(or leave both unset for the existing host-owned authority). The tenant adapter
-remains the one selected in `TenancyProfile`. The provider checks named typed
-Laravel database definitions against each engine independently before invoking
+Specify `database.central_connection` to name a central Laravel connection.
+`database.central_adapter` is optional, independently validates the actual
+central engine, and never changes the tenant adapter selected in
+`TenancyProfile`. The provider checks configured connections before invoking
 any factory. Mixed central/tenant driver pairs are permitted. Missing features,
-missing names, ambiguous URL-only definitions and engine mismatches fail boot.
+missing names, unsupported URL/routing settings and engine mismatches fail
+validation. A named tenant template still requires a typed connection.
 Named connections require a direct source without read/write endpoint overrides
 or initialization SQL. Named SQLite paths must be absolute and use the default VFS.
 When both sides use SQLite, the provider requires distinct existing files
@@ -135,12 +136,41 @@ the affected registry; do not reopen or fall back automatically.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
 The central install command can use the explicit adapter from the application
-or the separate `CentralTenancy` connection and Unix operator UID allowlist.
+or the configured `CentralTenancy` Unix operator UID allowlist. For the latter,
+connection precedence is explicit override, named central, then Laravel's
+configuration-time default (`DB_CONNECTION` / `DATABASE_URL`). It never uses
+the database manager's active tenant default. The override may use a different
+login on the same named target; a conflicting target is rejected. With no
+named central, the override explicitly designates the central target. A missing
+or invalid connection does not fall through to another connection.
 Named engine settings alone grant no schema permissions. The native installer
 checks unified reports and the named tenant template for overlap before DDL.
 Source publishing preserves existing files and custom edits, reporting old
 migration locations or conflicting migration content before publishing. See
 the [installer's existing-install guidance](../installer/README.md#existing-installs).
+
+Laravel 0.7.0's URL parser is not public. Central URL resolution therefore accepts
+a deliberately restricted subset of its native driver options: explicit host,
+login and database, percent-encoded credentials, verified TLS mode and CA/client
+certificate paths, and supported cache/application-name/charset settings.
+Routing overrides, startup SQL, sockets, duplicate/unknown URL parameters and
+unverified remote TLS fail closed. SQLite defaults resolve relative to the
+application base path; explicitly named and override paths must be absolute.
+Central installation only opens existing files, even when the application's
+SQLite default uses `mode=rwc`. It never creates a central database/file.
+
+The built-in server provisioners check their actual authenticated provisioning
+login before physical database creation: PostgreSQL needs CREATEDB (or
+superuser); MySQL and MariaDB need direct CREATE on the target database and
+INSERT on its ownership table. When MySQL partial revokes are enabled,
+global grants alone cannot prove access to the target database. Use an
+explicit database grant. SQLite provisioning checks effective write/search
+access to the configured tenant directory. These checks are operation-specific,
+not new boot prerequisites, and do not grant privileges. Application-defined
+provisioners remain explicitly bound; their factories can use
+`CentralTenancy::resolve_connection` to obtain typed central login options, but
+must retain their own physical identity, authorization and privilege checks.
+Receipts/leases still follow their existing reservation and recovery protocol.
 
 ## Legacy profile API
 
