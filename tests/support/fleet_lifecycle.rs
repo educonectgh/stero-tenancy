@@ -36,6 +36,7 @@ pub struct Admin;
 impl Operator for Admin {
     fn permit(&self, name: &str, args: &[String], id: Option<&TenantId>) -> bool {
         match (name, id.map(TenantId::as_str)) {
+            ("list", _) => args == ["active"],
             ("migrate", Some("a" | "b")) | ("seed", Some("a")) => {
                 args.is_empty() || args == ["--preview"]
             }
@@ -178,6 +179,10 @@ pub async fn exercise(
     let a_receipts = receipts(&a).await?;
     let b_receipts = receipts(&b).await?;
     for command in [
+        "tenancy:fresh --tenant a",
+        "tenancy:fresh --tenant a --preview --confirm",
+        "tenancy:fresh --all --confirm",
+        "tenancy:seed --tenant a --tenant a",
         "tenancy:fleet rollback --tenant a",
         "tenancy:fleet fresh --tenant a",
         "tenancy:fleet fresh --tenant a -- --preview --confirm",
@@ -222,11 +227,11 @@ pub async fn exercise(
     let rolled_back = inspect(connect("fleet55_a_db")?).await?;
     assert_eq!(rolled_back.records, None);
     assert_eq!(rolled_back.history, Some(0));
-    app.command("tenancy:fleet fresh --tenant a -- --confirm")
+    app.command("tenancy:fresh --tenant a --confirm")
         .await
         .assert_successful();
     for expected in ["a seed applied 1 changes", "a seed applied 0 changes"] {
-        app.command("tenancy:fleet seed --tenant a")
+        app.command("tenancy:seed --tenant a")
             .await
             .assert_successful()
             .assert_output_contains(expected);

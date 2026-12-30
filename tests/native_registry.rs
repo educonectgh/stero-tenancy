@@ -107,6 +107,13 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         );
         let registry = first.or(other)?;
         assert_eq!(registry.driver(), driver);
+        if matches!(driver, Driver::MySql | Driver::MariaDb) {
+            connection.query("REVOKE SELECT ON tenancy_meta FROM 'tenancy_writer'@'%'")
+                .unprepared().await?;
+            let result = NativeRegistry::open(&protection, &verifier, &config, &[]).await;
+            fixture::grant(&connection).await?;
+            assert!(result.is_err(), "UPDATE(serial) alone must not allow boot");
+        }
         assert!(
             NativeRegistry::initialize(&protection,&verifier, &config, &[])
                 .await
@@ -740,6 +747,17 @@ async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle(
 
 #[tokio::test]
 async fn malformed_sqlite_marker_quarantines_after_restoration() -> laravel::Result<()> {
+    for sql in [
+        "UPDATE tenancy_meta SET serial = 'bad'",
+        "UPDATE tenancy_meta SET store_id = X'FF'",
+        "UPDATE tenancy_meta SET store_id = CAST(X'FF' AS TEXT)",
+    ] {
+        check_quarantine(sql).await?;
+    }
+    Ok(())
+}
+
+async fn check_quarantine(sql: &'static str) -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
     let config = private_sqlite(root.path().join("central.sqlite"))?;
     let trusted = tempfile::tempdir()?;
@@ -753,17 +771,80 @@ async fn malformed_sqlite_marker_quarantines_after_restoration() -> laravel::Res
         domains::migrate(&db).await?;
         let registry = NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
         let id: TenantId = "invalid-marker".parse()?;
-        db.query("UPDATE tenancy_meta SET serial = 'bad'")
+        let store = db
+            .query("SELECT store_id FROM tenancy_meta")
+            .scalar::<String>()
+            .await?
+            .unwrap();
+        db.query(sql).statement().await?;
+        assert!(registry.get(&id).await.is_err());
+        db.query("UPDATE tenancy_meta SET serial = 0, store_id = ?")
+            .bind(store)
             .statement()
             .await?;
-        assert!(registry.get(&id).await.is_err());
-        db.query("UPDATE tenancy_meta SET serial = 0")
-            .statement()
-            .await?;
-        assert!(registry.get(&id).await.is_err());
+        assert!(registry.get(&id).await.is_err(), "{sql}");
+        assert!(
+            NativeRegistry::open(&protection, &verifier, &config, &[])
+                .await
+                .is_err(),
+            "{sql}"
+        );
         Ok::<_, laravel::Error>(())
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconciliation_cannot_resume_under_a_new_grant() -> laravel::Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = private_sqlite(root.path().join("central.sqlite"))?;
+    let slot = root.path().join("journal");
+    let protection = NativeProtection::provision(&slot, None)?;
+    let db = connect(config.clone())?;
+    let issuer = Authority::new();
+    let verifier = issuer.verifier();
+    let incident = run_central(issuer.grant_central()?, async {
+        tenants::migrate(&db).await?;
+        domains::migrate(&db).await?;
+        NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
+        db.query("UPDATE tenancy_meta SET serial = 1")
+            .statement()
+            .await?;
+        assert!(
+            NativeRegistry::open(&protection, &verifier, &config, &[])
+                .await
+                .is_err()
+        );
+        db.query("UPDATE tenancy_meta SET serial = 0")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(protection.incident(&verifier).await?.unwrap())
+    })
+    .await??;
+    let lock = std::fs::File::open(slot)?;
+    lock.try_lock()?;
+    let mut recovery = std::pin::pin!(protection.reconcile(&verifier, &config, &[], &incident, 0));
+    run_central(
+        issuer.grant_central()?,
+        std::future::poll_fn(|cx| {
+            assert!(recovery.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        }),
+    )
+    .await?;
+    drop(lock);
+    let error = run_central(issuer.grant_central()?, recovery)
+        .await?
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<rust_tenancy_lab::ScopeError>(),
+        Some(&rust_tenancy_lab::ScopeError::Conflict)
+    );
+    assert_eq!(
+        run_central(issuer.grant_central()?, protection.incident(&verifier)).await??,
+        Some(incident.clone())
+    );
     Ok(())
 }
 

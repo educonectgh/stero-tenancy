@@ -1,5 +1,9 @@
 # Publish the tenancy application integration
 
+Follow the [tenant command quickstart](../docs/TENANT_COMMANDS.md) after installation.
+If a previous `database/tenant_migrations/` directory exists, stop and
+reconcile the files and each tenant's migration history before publishing.
+
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
 `src/models/domain.rs`, `src/routes/tenant.rs`, five native central schema

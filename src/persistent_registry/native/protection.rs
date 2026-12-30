@@ -202,38 +202,42 @@ impl NativeProtection {
         reviewed: &IntegrityIncident,
         proven_serial: i64,
     ) -> laravel::Result<()> {
-        authority.require_central()?;
-        let mut slot = self.lock().await?;
-        if slot.state.as_ref() != Some(reviewed)
-            || reviewed.target != target(owner)?
-            || !(reviewed.blocked || reviewed.pending.is_some())
-            || !(reviewed.confirmed == Some(proven_serial)
-                || reviewed.pending == Some(proven_serial))
-        {
-            return Err(invalid());
-        }
-        let (db, file) = super::connect(owner, tenants)?;
-        db.transaction(async |tx| {
-            crate::provider::central::verify_target(tx, db.configuration(), file.as_ref()).await?;
-            verify_columns(tx, reviewed.version).await?;
-            let row = marker(tx, reviewed.version).await?;
-            if row.store_id != reviewed.store_id || row.serial != proven_serial {
+        crate::within_central(authority, async {
+            let mut slot = self.lock().await?;
+            if slot.state.as_ref() != Some(reviewed)
+                || reviewed.target != target(owner)?
+                || !(reviewed.blocked || reviewed.pending.is_some())
+                || !(reviewed.confirmed == Some(proven_serial)
+                    || reviewed.pending == Some(proven_serial))
+            {
                 return Err(invalid());
             }
+            let (db, file) = super::connect(owner, tenants)?;
+            db.transaction(async |tx| {
+                crate::provider::central::verify_target(tx, db.configuration(), file.as_ref())
+                    .await?;
+                verify_columns(tx, reviewed.version).await?;
+                let row = marker(tx, reviewed.version).await?;
+                if row.store_id != reviewed.store_id || row.serial != proven_serial {
+                    return Err(invalid());
+                }
+                authority.require_central()?;
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
             authority.require_central()?;
-            Ok::<_, laravel::Error>(())
+            slot.write()?;
+            let mut next = reviewed.clone();
+            next.epoch = generation::new_registry_id()?;
+            next.operation =
+                transition_id(&next.store_id, next.version, proven_serial, &next.epoch);
+            next.blocked = false;
+            next.confirmed = Some(proven_serial);
+            next.pending = None;
+            slot.state = Some(next);
+            slot.persist()
         })
-        .await?;
-        authority.require_central()?;
-        slot.write()?;
-        let mut next = reviewed.clone();
-        next.epoch = generation::new_registry_id()?;
-        next.operation = transition_id(&next.store_id, next.version, proven_serial, &next.epoch);
-        next.blocked = false;
-        next.confirmed = Some(proven_serial);
-        next.pending = None;
-        slot.state = Some(next);
-        slot.persist()
+        .await?
     }
 }
 
@@ -345,7 +349,11 @@ pub(super) async fn verify_writer(tx: &mut Transaction<'_>) -> laravel::Result<(
                 UNION ALL SELECT GRANTEE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_meta' AND (PRIVILEGE_TYPE <> 'SELECT' OR IS_GRANTABLE='YES')
                 UNION ALL SELECT GRANTEE FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_meta' AND NOT (PRIVILEGE_TYPE='UPDATE' AND COLUMN_NAME='serial' AND IS_GRANTABLE='NO')
             ) denied WHERE GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)), '@', QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1)))")
-            .scalar::<i64>().await?==Some(0) && tx.query("SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_meta' AND PRIVILEGE_TYPE='UPDATE' AND COLUMN_NAME='serial' AND IS_GRANTABLE='NO' AND GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)), '@', QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1)))").scalar::<i64>().await?==Some(1)
+            .scalar::<i64>().await?==Some(0) && tx.query("SELECT COUNT(*) FROM (
+                SELECT GRANTEE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_meta' AND PRIVILEGE_TYPE='SELECT' AND IS_GRANTABLE='NO'
+                UNION ALL SELECT GRANTEE FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tenancy_meta' AND PRIVILEGE_TYPE='UPDATE' AND COLUMN_NAME='serial' AND IS_GRANTABLE='NO'
+            ) required_grants WHERE GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)), '@', QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1)))")
+            .scalar::<i64>().await?==Some(2)
         }
     };
     if !allowed {

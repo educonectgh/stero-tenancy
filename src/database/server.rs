@@ -314,7 +314,10 @@ pub(super) fn validate_grant_tables(
     let mut seen = HashSet::new();
     if tables.is_empty()
         || tables.iter().any(|table| {
-            !identifier(table) || table.starts_with("tenancy_") || !seen.insert(*table)
+            !identifier(table)
+                || table.starts_with("tenancy_")
+                || table.eq_ignore_ascii_case("migrations")
+                || !seen.insert(*table)
         })
     {
         return Err(Error::new(
@@ -324,4 +327,12 @@ pub(super) fn validate_grant_tables(
         .into());
     }
     Ok(())
+}
+
+#[test]
+fn runtime_grants_exclude_migration_history() {
+    for name in ["migrations", "Migrations", "tenancy_lab_maintenance"] {
+        assert!(validate_grant_tables(&["records", name], |_| true).is_err());
+    }
+    assert!(validate_grant_tables(&["records"], |_| true).is_ok());
 }
