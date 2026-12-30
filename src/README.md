@@ -7,6 +7,11 @@ reference. Obtain a new connection inside each grant, including retries for
 the same tenant. The [V5 fixture](persistent_registry/native/admission_tests.rs)
 exercises this boundary independently of public provider activation.
 
+For experimental V5 provisioning, use
+[`persistent_registry::fleet::NativePool`](persistent_registry/fleet/pool/native.rs)
+with that same admission handle. The [allocation lifecycle](../docs/NATIVE_CENTRAL_REGISTRY.md#v5-provisioning)
+describes when to claim, prune, migrate and retire a slot.
+
 ## Console-only hosts
 
 Register `provider::TenancyConsoleProvider::default()` once in `with_providers`.

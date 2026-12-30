@@ -1,4 +1,79 @@
 use super::*;
+use crate::persistent_registry::{
+    TenantMetadata,
+    fleet::{Provisioner, Removal},
+    native::NativeRegistry,
+};
+
+pub(super) fn native_owner(store: &NativeRegistry, id: &TenantId) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(store.store_id());
+    digest.update(id.canonical_bytes());
+    crate::resources::hex(&digest.finalize())
+}
+
+pub(super) enum Structural {
+    Create,
+    Verify,
+    Delete,
+}
+
+/// A dedicated server allocation with its existing administrative driver.
+pub enum NativeServer {
+    #[cfg(feature = "postgres")]
+    Postgres(PostgresProvisioner<NativeRegistry>),
+    #[cfg(feature = "mysql")]
+    MySql(MySqlProvisioner<NativeRegistry>),
+}
+
+impl NativeServer {
+    async fn structural(&self, id: &TenantId, action: Structural) -> laravel::Result<()> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(driver) => driver.structural(id, action).await,
+            #[cfg(feature = "mysql")]
+            Self::MySql(driver) => driver.structural(id, action).await,
+        }
+    }
+
+    pub(crate) async fn maintain(
+        &self,
+        id: &TenantId,
+        plan: &maintenance::Plan<'_>,
+    ) -> laravel::Result<maintenance::Report> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(driver) => driver.maintain_target(id, plan).await?,
+            #[cfg(feature = "mysql")]
+            Self::MySql(driver) => driver.maintain_target(id, plan).await,
+        }
+    }
+}
+
+impl Provisioner for NativeServer {
+    fn binding(&self, _: &Arc<SqliteRegistry>) -> laravel::Result<String> {
+        Err(ScopeError::Conflict.into())
+    }
+    fn native_binding(&self, store: &Arc<NativeRegistry>) -> laravel::Result<String> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(driver) => driver.binding(store),
+            #[cfg(feature = "mysql")]
+            Self::MySql(driver) => driver.binding(store),
+        }
+    }
+    async fn prepare(&self, id: &TenantId, _: &TenantMetadata) -> laravel::Result<()> {
+        self.structural(id, Structural::Create).await
+    }
+    async fn personalize(&self, id: &TenantId, _: &TenantMetadata) -> laravel::Result<()> {
+        self.structural(id, Structural::Verify).await
+    }
+    async fn destroy(&self, permit: Removal<'_>) -> laravel::Result<()> {
+        self.structural(permit.tenant_id(), Structural::Delete)
+            .await
+    }
+}
 use std::{net::IpAddr, num::NonZeroU32, time::Duration};
 
 /// A permanent mapping from a tenant to a separately provisioned server database.

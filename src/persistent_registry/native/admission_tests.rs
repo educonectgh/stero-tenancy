@@ -83,10 +83,309 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(registry)
     })
     .await??;
+    Box::pin(provisioning(&a, &registry, &protection, &config)).await?;
     Box::pin(exercise_admission(
         protection, slot, a, registry, &config, &tenant,
     ))
     .await
+}
+
+async fn provisioning(
+    issuer: &Authority,
+    initial: &NativeRegistry,
+    protection: &NativeProtection,
+    config: &ConnectionConfig,
+) -> laravel::Result<()> {
+    use crate::{
+        database::maintenance::{Migration, TenantMigrations},
+        durable::NativeAdmission,
+        persistent_registry::{
+            fleet::{NativePool, SqliteFiles, SqliteTemplate},
+            native::NativePendingState,
+        },
+    };
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Template {
+        pause: Option<Arc<tokio::sync::Notify>>,
+        fail: bool,
+    }
+    impl SqliteTemplate for Template {
+        async fn seed(&self, tx: &mut Transaction<'_>, _: &TenantMetadata) -> laravel::Result<()> {
+            tx.query("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
+                .statement()
+                .await?;
+            Ok(())
+        }
+        async fn personalize(
+            &self,
+            tx: &mut Transaction<'_>,
+            _: &TenantMetadata,
+        ) -> laravel::Result<()> {
+            tx.query("INSERT INTO sample VALUES(1)").statement().await?;
+            if self.fail {
+                return Err(RegistryError::InvalidGenerator.into());
+            }
+            if let Some(signal) = &self.pause {
+                signal.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let id: TenantId = "native-pool".parse()?;
+    let spare: TenantId = "spare-pool".parse()?;
+    issuer.activate(&id)?;
+    run_central(issuer.grant_central()?, async {
+        let reopen = async || -> laravel::Result<NativeAdmission> {
+            let store =
+                NativeRegistry::open_for_admission(protection, &issuer.verifier(), config, &[])
+                    .await?;
+            NativeAdmission::new(issuer.clone(), Arc::new(store))
+        };
+        let request = "018f0000-0000-7000-8000-000000000101".parse()?;
+        {
+            let admission = reopen().await?;
+            let signal = Arc::new(tokio::sync::Notify::new());
+            let pool = NativePool::open(
+                &admission,
+                SqliteFiles::native(&admission, root.path(), "v1", Template {
+                    pause: Some(signal.clone()),
+                    fail: false,
+                })?,
+            )?;
+            let ready = pool.replenish(&id, request).await?;
+            assert!(pool.replenish(&id, request).await? == ready);
+            assert!(admission.observe(&id).await.is_err());
+            assert!(pool.catalog(&id).await.is_err());
+            let idle = pool
+                .replenish(&spare, "018f0000-0000-7000-8000-000000000102".parse()?)
+                .await?;
+            pool.prune(&idle).await?;
+            assert!(pool.claim(&idle, &TenantMetadata::default()).await.is_err());
+            let interrupted = pool
+                .replenish(
+                    &"interrupted-pool".parse()?,
+                    "018f0000-0000-7000-8000-000000000103".parse()?,
+                )
+                .await?;
+            let profile = TenantMetadata::default();
+            tokio::select! {
+                _ = signal.notified() => (),
+                _ = pool.claim(&interrupted, &profile) => panic!("claim returned before interruption"),
+            }
+            let failed = NativePool::open(
+                &admission,
+                SqliteFiles::native(&admission, root.path(), "v2", Template {
+                    pause: None,
+                    fail: true,
+                })?,
+            )?;
+            assert!(failed.claim(&ready, &profile).await.is_err());
+            let rejected = failed.replenish(
+                &"failed-pool".parse()?,
+                "018f0000-0000-7000-8000-000000000106".parse()?,
+            ).await?;
+            assert!(failed.claim(&rejected, &profile).await.is_err());
+            let row = initial.allocation(rejected.tenant_id()).await?;
+            assert_eq!(row.state(), NativePendingState::Failed);
+            assert!(initial.get(row.tenant_id()).await?.is_none());
+            failed.prune(&row).await?;
+        }
+        let admission = reopen().await?;
+        #[cfg(all(feature = "postgres", feature = "mysql"))]
+        Box::pin(server_provisioning(issuer, &admission)).await?;
+        let pool = NativePool::open(
+            &admission,
+            SqliteFiles::native(&admission, root.path(), "v1", Template::default())?,
+        )?;
+        let pending = initial.allocation(&"interrupted-pool".parse()?).await?;
+        assert_eq!(pending.state(), NativePendingState::Personalizing);
+        assert!(pool.prune(&pending).await.is_err());
+        assert!(initial.get(pending.tenant_id()).await?.is_none());
+        let slots = pool.ready().await?;
+        assert_eq!(slots.len(), 1);
+        let row = pool.claim(&slots[0], &TenantMetadata::default()).await?;
+        assert!(
+            pool.claim(&slots[0], &TenantMetadata::default())
+                .await
+                .is_err()
+        );
+        assert!(pool.prune(&slots[0]).await.is_err());
+        admission.observe(&id).await?;
+        drop(pool.catalog(&id).await?);
+        let maintenance = initial.set_maintenance(row.revision(), true).await?;
+        let migration = "018f0000-0000-7000-8000-000000000104".parse()?;
+        let steps = TenantMigrations::from(vec![Migration {
+            name: "add_label",
+            up: |tx| {
+                Box::pin(async move {
+                    tx.query("ALTER TABLE sample ADD COLUMN label TEXT")
+                        .statement()
+                        .await?;
+                    Ok(())
+                })
+            },
+            down: |tx| {
+                Box::pin(async move {
+                    tx.query("ALTER TABLE sample DROP COLUMN label")
+                        .statement()
+                        .await?;
+                    Ok(())
+                })
+            },
+        }]);
+        assert!(matches!(
+            pool.migrate(maintenance.revision(), migration, &steps)
+                .await?,
+            Recorded::Completed(_)
+        ));
+        assert_eq!(
+            pool.migrate(maintenance.revision(), migration, &steps)
+                .await?,
+            Recorded::AlreadyCompleted
+        );
+        let active = initial
+            .set_maintenance(maintenance.revision(), false)
+            .await?;
+        let deletion = "018f0000-0000-7000-8000-000000000105".parse()?;
+        assert!(
+            pool.delete_retired(active.revision(), deletion)
+                .await
+                .is_err()
+        );
+        let retired = initial.retire(active.revision()).await?;
+        assert_eq!(
+            pool.delete_retired(retired.revision(), deletion).await?,
+            Recorded::Completed(())
+        );
+        assert_eq!(
+            pool.delete_retired(retired.revision(), deletion).await?,
+            Recorded::AlreadyCompleted
+        );
+        assert_eq!(root.path().read_dir()?.count(), 1);
+        assert!(
+            !reopen()
+                .await?
+                .registry()
+                .get(&id)
+                .await?
+                .unwrap()
+                .is_active()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await?
+}
+
+#[cfg(all(feature = "postgres", feature = "mysql"))]
+async fn server_provisioning(
+    issuer: &Authority,
+    admission: &crate::durable::NativeAdmission,
+) -> laravel::Result<()> {
+    use crate::database::{
+        MySqlFlavor, MySqlProvisioner, NativeServer, PostgresProvisioner, ServerAllocation,
+        maintenance::{Migration, TenantMigrations},
+    };
+    use crate::persistent_registry::fleet::NativePool;
+    use laravel::config::database::{MySqlOptions, PostgresOptions, SslMode};
+    let engine = std::env::var("TENANCY_TEST_TENANT_DRIVER").unwrap_or_else(|_| "sqlite".into());
+    if engine == "sqlite" {
+        return Ok(());
+    }
+    let id: TenantId = "server-pool".parse()?;
+    issuer.activate(&id)?;
+    let allocation = ServerAllocation {
+        tenant: id.clone(),
+        database_component: "slot".into(),
+        runtime_role: "pool_runtime".into(),
+        allocation_id: "018f0000-0000-7000-8000-000000000110".parse()?,
+    };
+    let password = std::env::var("TENANCY_PROVISION_TEST_PASSWORD")?;
+    let backend = match engine.as_str() {
+        "postgres" => NativeServer::Postgres(PostgresProvisioner::native(
+            admission,
+            PostgresOptions::new()
+                .host("127.0.0.1")
+                .port(std::env::var("TENANCY_NATIVE_POSTGRES_PORT")?.parse()?)
+                .ssl_mode(SslMode::Disable)
+                .database("postgres")
+                .username("postgres")
+                .password(password),
+            "pool_",
+            "",
+            allocation,
+        )?),
+        "mysql" | "mariadb" => {
+            let (flavor, port) = if engine == "mysql" {
+                (MySqlFlavor::MySql, "TENANCY_TENANT_MYSQL_PORT")
+            } else {
+                (MySqlFlavor::MariaDb, "TENANCY_TENANT_MARIA_PORT")
+            };
+            NativeServer::MySql(MySqlProvisioner::native(
+                admission,
+                flavor,
+                MySqlOptions::new()
+                    .host("127.0.0.1")
+                    .port(std::env::var(port)?.parse()?)
+                    .ssl_mode(SslMode::Disable)
+                    .database("mysql")
+                    .username("root")
+                    .password(password),
+                "pool_",
+                "",
+                allocation,
+            )?)
+        }
+        _ => return Err(RegistryError::InvalidStore.into()),
+    };
+    let pool = NativePool::open(admission, backend)?;
+    let slot = pool
+        .replenish(&id, "018f0000-0000-7000-8000-000000000111".parse()?)
+        .await?;
+    assert!(admission.observe(&id).await.is_err());
+    let steps = TenantMigrations::from(vec![Migration {
+        name: "create_sample",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE sample").statement().await?;
+                Ok(())
+            })
+        },
+    }]);
+    let row = pool
+        .claim_migrated(&slot, &TenantMetadata::default(), &steps)
+        .await?;
+    admission.observe(&id).await?;
+    let op = "018f0000-0000-7000-8000-000000000112".parse()?;
+    assert!(
+        matches!(pool.migrate(row.revision(),op,&steps).await?,Recorded::Completed(report) if report.changes.is_empty())
+    );
+    assert_eq!(
+        pool.migrate(row.revision(), op, &steps).await?,
+        Recorded::AlreadyCompleted
+    );
+    let retired = admission.registry().retire(row.revision()).await?;
+    let delete = "018f0000-0000-7000-8000-000000000113".parse()?;
+    assert_eq!(
+        pool.delete_retired(retired.revision(), delete).await?,
+        Recorded::Completed(())
+    );
+    assert_eq!(
+        pool.delete_retired(retired.revision(), delete).await?,
+        Recorded::AlreadyCompleted
+    );
+    Ok(())
 }
 
 async fn exercise_admission(

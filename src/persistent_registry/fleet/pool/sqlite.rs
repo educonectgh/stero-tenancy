@@ -1,5 +1,9 @@
 use super::*;
 use crate::{database::TenantDatabases, persistent_registry::private_connection, resources::hex};
+use crate::{
+    durable::{NativeAdmission, RegistryHandle},
+    persistent_registry::native::NativeRegistry,
+};
 use std::{
     fs,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -21,7 +25,7 @@ pub trait SqliteTemplate: Send + Sync + 'static {
 }
 
 pub struct SqliteFiles<T> {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     root: PathBuf,
     binding: String,
     template: T,
@@ -35,7 +39,25 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         version: &str,
         template: T,
     ) -> Result<Self> {
-        registry.verifier().require_central()?;
+        Self::open(RegistryHandle::Legacy(registry), root, version, template)
+    }
+
+    pub fn native(
+        admission: &NativeAdmission,
+        root: &Path,
+        version: &str,
+        template: T,
+    ) -> Result<Self> {
+        Self::open(
+            RegistryHandle::Native(admission.registry().clone()),
+            root,
+            version,
+            template,
+        )
+    }
+
+    fn open(registry: RegistryHandle, root: &Path, version: &str, template: T) -> Result<Self> {
+        registry.verifier()?.require_central()?;
         label(version)?;
         if root.canonicalize()? != root || !root.is_dir() {
             return Err(invalid());
@@ -43,7 +65,7 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         let m = root.metadata()?;
         let binding = format!(
             "sqlite:{}:{}:{}:{version}",
-            registry.store_id(),
+            Self::store(&registry),
             m.dev(),
             m.ino()
         );
@@ -55,12 +77,19 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         })
     }
 
+    fn store(registry: &RegistryHandle) -> &str {
+        match registry {
+            RegistryHandle::Legacy(store) => store.store_id(),
+            RegistryHandle::Native(store) => store.store_id(),
+        }
+    }
+
     fn file(&self, id: &TenantId) -> Result<PathBuf> {
-        self.registry.verifier().require_central()?;
+        self.registry.verifier()?.require_central()?;
         let m = self.root.metadata()?;
         let prefix = format!(
             "sqlite:{}:{}:{}:",
-            self.registry.store_id(),
+            Self::store(&self.registry),
             m.dev(),
             m.ino()
         );
@@ -96,8 +125,24 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         seed: Option<&TenantMetadata>,
         profile: Option<&TenantMetadata>,
     ) -> Result<()> {
+        self.apply_checked(id, seed, profile, false).await
+    }
+
+    async fn verify_published(&self, id: &TenantId) -> Result<()> {
+        self.apply_checked(id, None, None, true).await
+    }
+
+    async fn apply_checked(
+        &self,
+        id: &TenantId,
+        seed: Option<&TenantMetadata>,
+        profile: Option<&TenantMetadata>,
+        require_published: bool,
+    ) -> Result<()> {
         let path = self.file(id)?;
-        let created = seed.is_some() && !path.try_exists()?;
+        let native = matches!(self.registry, RegistryHandle::Native(_));
+        // V5 claims each effect once. Only the legacy pool resumes a seed.
+        let created = seed.is_some() && (native || !path.try_exists()?);
         if created {
             rustix::fs::accessat(
                 rustix::fs::CWD,
@@ -136,6 +181,9 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
                 // -1: owned and unseeded, 0: seeded, 1: personalized.
                 let customized = tx.query("SELECT customized FROM tenancy_allocation WHERE singleton=1 AND owner=?")
                     .bind(&owner).scalar::<i64>().await?.ok_or_else(invalid)?;
+                if require_published && customized != 1 {
+                    return Err(invalid());
+                }
                 match (customized, seed, profile) {
                     (-1, Some(defaults), None) => {
                         self.template.seed(tx, defaults).await?;
@@ -145,7 +193,8 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
                         self.template.personalize(tx, profile).await?;
                         tx.query("UPDATE tenancy_allocation SET customized=1").statement().await?;
                     }
-                    (-1, None, None) | (0..=1, _, _) => (),
+                    (-1..=1, None, None) => (),
+                    (0..=1, _, _) if !native => (),
                     _ => return Err(invalid()),
                 }
                 Ok(())
@@ -158,10 +207,18 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
 
 impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
     fn binding(&self, registry: &Arc<SqliteRegistry>) -> Result<String> {
-        if !Arc::ptr_eq(registry, &self.registry) {
+        if !Arc::ptr_eq(registry, self.registry.legacy()?) {
             return Err(invalid());
         }
         Ok(self.binding.clone())
+    }
+    fn native_binding(&self, registry: &Arc<NativeRegistry>) -> Result<String> {
+        match &self.registry {
+            RegistryHandle::Native(store) if Arc::ptr_eq(store, registry) => {
+                Ok(self.binding.clone())
+            }
+            _ => Err(invalid()),
+        }
     }
     async fn prepare(&self, id: &TenantId, defaults: &TenantMetadata) -> Result<()> {
         self.apply(id, Some(defaults), None).await
@@ -177,6 +234,49 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
             fs::remove_file(self.file(id)?)?;
         }
         Ok(())
+    }
+}
+
+impl<T: SqliteTemplate> NativePool<'_, SqliteFiles<T>> {
+    /// Execute the existing migration plan under a revision-bound receipt.
+    pub async fn migrate(
+        &self,
+        expected: &RegistryRevision,
+        operation: laravel::str::Uuid,
+        migrations: &crate::database::maintenance::TenantMigrations,
+    ) -> Result<crate::persistent_registry::Recorded<crate::database::maintenance::Report>> {
+        use crate::database::maintenance::{Mode, Operation, Plan};
+        migrations.validate(Operation::Migrate, false)?;
+        let id = expected.tenant_id();
+        self.published(id).await?;
+        let steps = migrations.for_target(self.admission.issuer(), id)?;
+        let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
+        let registry = self.admission.registry();
+        let verifier = registry.admission_verifier()?;
+        registry
+            .record_trusted_database_operation(
+                expected,
+                operation,
+                crate::persistent_registry::DatabaseOperation::Migrate,
+                async {
+                    self.backend.verify_published(id).await?;
+                    let connection = private_connection(&self.backend.file(id)?)?;
+                    let result = plan.execute_verified(verifier, id, &connection).await;
+                    connection.close().await;
+                    result
+                },
+            )
+            .await
+    }
+
+    pub async fn catalog(&self, id: &TenantId) -> Result<TenantDatabases> {
+        self.published(id).await?;
+        self.backend.verify_published(id).await?;
+        TenantDatabases::sqlite_native_writable(
+            self.admission,
+            [(id.clone(), "tenant".into(), self.backend.file(id)?)],
+        )
+        .await
     }
 }
 

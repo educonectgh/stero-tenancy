@@ -73,9 +73,17 @@ pub(super) async fn require_empty(tx: &mut Transaction<'_>) -> laravel::Result<(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i64)]
 pub enum NativePendingState {
-    Reserved,
-    Cancelled,
+    Reserved = 0,
+    Cancelled = 1,
+    Preparing = 2,
+    Ready = 3,
+    Personalizing = 4,
+    Published = 5,
+    Failed = 6,
+    Cleaning = 7,
+    Cleaned = 8,
 }
 
 /// Opaque store-bound pending revision. This is not a grant, a registry
@@ -92,6 +100,10 @@ pub struct NativePending {
 }
 
 impl NativePending {
+    pub(crate) fn matches_binding(&self, digest: &[u8; 32]) -> bool {
+        self.binding == hex(digest)
+    }
+
     pub fn tenant_id(&self) -> &TenantId {
         &self.tenant
     }
@@ -139,6 +151,13 @@ impl Row {
         let state = match (self.stage, self.revision) {
             (0, 1) => NativePendingState::Reserved,
             (1, 2) => NativePendingState::Cancelled,
+            (2, 2) => NativePendingState::Preparing,
+            (3, 3) => NativePendingState::Ready,
+            (4, 4) => NativePendingState::Personalizing,
+            (5, 5) => NativePendingState::Published,
+            (6, 3 | 5) => NativePendingState::Failed,
+            (7, 4 | 6) => NativePendingState::Cleaning,
+            (8, 5 | 7) => NativePendingState::Cleaned,
             _ => return Err(RegistryError::CorruptRecord.into()),
         };
         Ok(NativePending {
@@ -225,7 +244,7 @@ impl NativeRegistry {
         let binding = hex(&binding);
         self.transact(true, async |tx| {
             if let Some(row) = self.pending_by_id(tx, id).await? {
-                if self.read(tx, id).await?.is_some() {
+                if self.read(tx, id).await?.is_some() != (row.state == NativePendingState::Published) {
                     return Err(RegistryError::CorruptRecord.into());
                 }
                 if row.store == self.store && row.request == request && row.binding == binding && row.metadata == *metadata {
@@ -251,7 +270,7 @@ impl NativeRegistry {
         }).await
     }
 
-    /// List reservations and retained cancellation tombstones in canonical
+    /// List allocation history including published and tombstoned rows in canonical
     /// order. Requires matching central authority, never tenant scope.
     pub async fn pending_tenants(&self) -> laravel::Result<Vec<NativePending>> {
         self.require_fleet()?;
@@ -274,21 +293,65 @@ impl NativeRegistry {
 
     async fn try_cancel_pending(&self, expected: &NativePending) -> laravel::Result<NativePending> {
         self.require_fleet()?;
+        if expected.state != NativePendingState::Reserved {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        self.advance_pending(expected, NativePendingState::Cancelled, None)
+            .await
+    }
+
+    pub(crate) async fn allocation(&self, id: &TenantId) -> laravel::Result<NativePending> {
+        self.admission_verifier()?;
+        self.transact(false, async |tx| {
+            self.pending_by_id(tx, id)
+                .await?
+                .ok_or_else(|| RegistryError::StaleRevision.into())
+        })
+        .await
+    }
+
+    pub(crate) async fn advance_pending(
+        &self,
+        expected: &NativePending,
+        state: NativePendingState,
+        profile: Option<&TenantMetadata>,
+    ) -> laravel::Result<NativePending> {
+        use NativePendingState::*;
+        if state != Cancelled {
+            self.admission_verifier()?;
+        }
+        if !matches!(
+            (expected.state, state),
+            (Reserved, Cancelled | Preparing)
+                | (Preparing, Ready | Failed)
+                | (Ready, Personalizing | Cleaning)
+                | (Personalizing, Published | Failed)
+                | (Failed, Cleaning)
+                | (Cleaning, Cleaned)
+        ) || profile.is_some() != (state == Personalizing)
+        {
+            return Err(RegistryError::StaleRevision.into());
+        }
         if expected.store != self.store {
             return Err(RegistryError::ForeignStore.into());
         }
         self.transact(true, async |tx| {
             let row = self.pending_by_id(tx, expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
-            if &row != expected || row.state != NativePendingState::Reserved { return Err(RegistryError::StaleRevision.into()); }
+            if &row != expected || self.read(tx,row.tenant_id()).await?.is_some() { return Err(RegistryError::StaleRevision.into()); }
+            let metadata = profile.unwrap_or(&row.metadata);
             let next = row.revision.checked_add(1).ok_or(RegistryError::RevisionExhausted)?;
             let updated = tx.query(match tx.driver() {
-                Driver::Postgres => "UPDATE tenancy_native_pending SET revision=$1,stage=1 WHERE identity_hash=$2 AND revision=$3 AND stage=0",
-                _ => "UPDATE tenancy_native_pending SET revision=?,stage=1 WHERE identity_hash=? AND revision=? AND stage=0",
-            }).bind(next).bind(key(row.tenant_id())).bind(row.revision).update().await?;
+                Driver::Postgres => "UPDATE tenancy_native_pending SET revision=$1,stage=$2,profile=$3 WHERE identity_hash=$4 AND revision=$5 AND stage=$6",
+                _ => "UPDATE tenancy_native_pending SET revision=?,stage=?,profile=? WHERE identity_hash=? AND revision=? AND stage=?",
+            }).bind(next).bind(state as i64).bind(metadata.encode()?).bind(key(row.tenant_id())).bind(row.revision).bind(row.state as i64).update().await?;
             if updated != 1 { return Err(RegistryError::StaleRevision.into()); }
+            if state == Published {
+                self.insert_tenant(tx,row.tenant_id(),metadata).await?;
+            }
             let mut expected = row;
             expected.revision = next;
-            expected.state = NativePendingState::Cancelled;
+            expected.state = state;
+            if let Some(profile) = profile { expected.metadata = profile.clone(); }
             let actual = self.pending_by_id(tx, expected.tenant_id()).await?.ok_or(RegistryError::CorruptRecord)?;
             if actual != expected { return Err(RegistryError::CorruptRecord.into()); }
             Ok(actual)

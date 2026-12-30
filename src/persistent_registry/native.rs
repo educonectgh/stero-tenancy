@@ -432,6 +432,10 @@ fn server_login(config: &ConnectionConfig) -> Option<&str> {
 }
 
 impl NativeRegistry {
+    pub(crate) fn store_id(&self) -> &str {
+        &self.store
+    }
+
     // Catalogs can be constructed after enrollment. Check both identities
     // without retaining the installer password or reopening a SQLite file.
     #[cfg(any(feature = "postgres", feature = "mysql"))]

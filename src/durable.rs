@@ -109,6 +109,10 @@ impl NativeAdmission {
     pub(crate) fn registry(&self) -> &Arc<NativeRegistry> {
         &self.registry
     }
+
+    pub(crate) fn issuer(&self) -> &Authority {
+        &self.authority
+    }
 }
 
 /// Privileged issuer for a durable registry and its matching local authority.

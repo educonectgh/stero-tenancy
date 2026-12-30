@@ -148,6 +148,17 @@ transaction. Replacement work remains blocked even when SQLite rolled
 back the write. The cost is loss of availability until a separately
 reviewed recovery protocol can prove remote quiescence and outcomes.
 
+## V5 provisioning follow-up (2026-12-30)
+
+Keep the pending row as the allocation history. Before publication there
+is no tenant revision to own a database receipt. Each physical step first
+commits an exclusive pending revision. Publication commits the tenant row
+and allocation state together. A returned failure allows ownership-checked
+cleanup. Loss of the worker leaves the stage reserved for investigation.
+After publication use existing tenant revisions, drain checks and operation
+receipts. This preserves the separation between V3 staging and V5 authority
+without changing the schema or enabling provider boot.
+
 ## Roadmap increments (in dependency order)
 
 2. Tenant lifecycle, revision CAS and authority.

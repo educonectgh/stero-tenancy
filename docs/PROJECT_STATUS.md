@@ -1,5 +1,16 @@
 # Project status
 
+## Native provisioning and fleet management · 2026-12-30
+
+Phase 2 connects the [V5 allocation pool](../src/persistent_registry/fleet/pool/native.rs)
+to the existing SQLite, PostgreSQL, MySQL and MariaDB provisioners. The
+[matrix](../tests/support/native_admission.sh) exercised all 16 central
+and tenant pairings. The [fixture](../src/persistent_registry/native/admission_tests.rs)
+covers real database creation, pending exclusion, publication, migration,
+retirement and deletion replay. SQLite template cases also cover failed
+and interrupted claims, reopening the registry and cleanup. Interrupted
+effects stay quarantined. Native provider activation remains disabled.
+
 ## Native database integration · 2026-12-30
 
 Phase 1 extends the existing V5 execution and operation leases to the

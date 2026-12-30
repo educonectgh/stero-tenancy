@@ -6,9 +6,11 @@ use laravel::schedule::Schedule;
 mod cleanup;
 mod fresh;
 pub use fresh::{CentralFresh, FreshResult};
+mod native;
 mod selection;
 mod sqlite;
 pub use cleanup::{Pending, PendingState, Purge};
+pub use native::NativePool;
 pub use sqlite::{SqliteFiles, SqliteTemplate};
 
 /// Trusted provisioning hooks. Bind an immutable physical location, strategy
@@ -16,6 +18,13 @@ pub use sqlite::{SqliteFiles, SqliteTemplate};
 /// Retry with the same identity must reconcile any previous effects.
 pub trait Provisioner: Send + Sync + 'static {
     fn binding(&self, registry: &Arc<SqliteRegistry>) -> Result<String>;
+    /// Opt in only when this backend belongs to the exact native authority.
+    fn native_binding(
+        &self,
+        _registry: &Arc<crate::persistent_registry::native::NativeRegistry>,
+    ) -> Result<String> {
+        Err(invalid())
+    }
     fn prepare(
         &self,
         id: &TenantId,

@@ -178,7 +178,10 @@ pub(crate) async fn maintain_pool_file(
             return Ok(Err(error));
         }
     };
-    if let Some(result) = plan.native_report(registry, tenant, connection).await {
+    if let Some(result) = plan
+        .native_report(registry.verifier(), tenant, connection)
+        .await
+    {
         connection.close().await;
         return result;
     }
@@ -229,12 +232,20 @@ pub(crate) async fn observed_transaction<T>(
     db: &Connection,
     work: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
 ) -> laravel::Result<laravel::Result<T>> {
+    observed_verified(registry.verifier(), db, work).await
+}
+
+pub(super) async fn observed_verified<T>(
+    verifier: &AuthorityVerifier,
+    db: &Connection,
+    work: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
+) -> laravel::Result<laravel::Result<T>> {
     let mut observer = None;
     let result = db
         .transaction(async |tx| {
             observer = Some(tx.observe());
             let result = work(tx).await?;
-            registry.verifier().require_central()?;
+            verifier.require_central()?;
             Ok(result)
         })
         .await;
@@ -498,7 +509,7 @@ impl SqliteRegistry {
     }
 }
 
-pub(super) struct Plan<'a> {
+pub(crate) struct Plan<'a> {
     native: Option<native::ScopedFiles<'a>>,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(super) schema: Option<server_schema::Task<'a>>,
@@ -566,12 +577,22 @@ impl<'a> Plan<'a> {
         tenant: &TenantId,
         connection: &Connection,
     ) -> laravel::Result<Report> {
-        if let Some(result) = self.native_report(registry, tenant, connection).await {
+        self.execute_verified(registry.verifier(), tenant, connection)
+            .await
+    }
+
+    pub(crate) async fn execute_verified(
+        &self,
+        verifier: &crate::AuthorityVerifier,
+        tenant: &TenantId,
+        connection: &Connection,
+    ) -> laravel::Result<Report> {
+        if let Some(result) = self.native_report(verifier, tenant, connection).await {
             return result?;
         }
         Box::pin(connection.transaction(async |tx| {
             let report = self.server_report(tx, tenant).await?;
-            registry.verifier().require_central()?;
+            verifier.require_central()?;
             Ok(report)
         }))
         .await

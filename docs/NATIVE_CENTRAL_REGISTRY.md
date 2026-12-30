@@ -76,8 +76,33 @@ Pool initialization checks database and login identity. PostgreSQL checks
 role membership, administrative flags and creation privileges. MySQL and
 MariaDB check the server flavor, active role and visible grants.
 Operators still control role changes, aliases and placement across catalogs.
-Provisioning, fleet execution, queues and HTTP still require their current
-authority. There is no production cutover or distributed incident release.
+Queue, HTTP and console provider selection remain unchanged.
+
+## V5 provisioning
+
+In matching central scope, open `persistent_registry::fleet::NativePool`
+with the same `NativeAdmission` and either `SqliteFiles::native` or a
+`database::NativeServer` wrapping `PostgresProvisioner::native` or
+`MySqlProvisioner::native`. A server backend binds one immutable allocation.
+Use a dedicated admin connection and a preconfigured restricted login.
+The host remains responsible for granting application table privileges.
+
+1. Call `replenish` with a fresh tenant ID and stable request UUID per slot.
+   Repeating the same ready request returns the slot without reseeding.
+   After restart, reopen the same binding and use `ready` to find its slots.
+2. Use `claim` for a prepared template or `claim_migrated` for a server
+   allocation requiring initial migrations. Only the exact ready revision
+   can be claimed. The registry publishes the tenant and completes the
+   allocation in one protected transaction after initialization succeeds.
+   Application authorization is still required.
+3. Use `prune` on an idle slot or a confirmed failed attempt. The backend
+   checks ownership before removal. Inspect `pending_tenants` for retained
+   history. Preparing, personalizing and cleaning stages can indicate a
+   worker still in flight. They cannot be reclaimed on timeout or restart.
+4. For a published allocation use ordinary registry maintenance and
+   retirement. Pass the exact revision and a stable operation UUID to
+   `migrate` or `delete_retired`. Existing drain checks and receipts guard
+   both operations. Replaying a successful UUID skips the physical effect.
 
 ## Native V2 lease experiment (roadmap step 3)
 

@@ -14,8 +14,9 @@ use std::fmt;
 /// separate restricted accounts at '%' before provisioning. Keep accounts
 /// exclusively bound to their allocations and grant access to application
 /// tables individually. The ownership table is reserved for the admin.
-pub struct MySqlProvisioner {
-    registry: Arc<SqliteRegistry>,
+pub struct MySqlProvisioner<R = SqliteRegistry> {
+    registry: Arc<R>,
+    verifier: AuthorityVerifier,
     flavor: MySqlFlavor,
     admin: MySqlOptions,
     targets: HashMap<TenantId, Target>,
@@ -97,7 +98,102 @@ impl MySqlProvisioner {
         suffix: &str,
         allocations: impl IntoIterator<Item = ServerAllocation>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        let verifier = registry.verifier().clone();
+        let store = registry.store_id().to_owned();
+        Self::configure(
+            registry,
+            verifier,
+            &store,
+            flavor,
+            admin,
+            prefix,
+            suffix,
+            allocations,
+        )
+    }
+}
+
+impl MySqlProvisioner<crate::persistent_registry::native::NativeRegistry> {
+    /// Bind one immutable allocation to the admission store and its verifier.
+    pub fn native(
+        admission: &NativeAdmission,
+        flavor: MySqlFlavor,
+        admin: MySqlOptions,
+        prefix: &str,
+        suffix: &str,
+        allocation: ServerAllocation,
+    ) -> laravel::Result<Self> {
+        let store = admission.registry();
+        let owner = server::native_owner(store, &allocation.tenant);
+        Self::configure(
+            store.clone(),
+            store.admission_verifier()?.clone(),
+            &owner,
+            flavor,
+            admin,
+            prefix,
+            suffix,
+            [allocation],
+        )
+    }
+
+    pub(super) fn binding(
+        &self,
+        store: &Arc<crate::persistent_registry::native::NativeRegistry>,
+    ) -> laravel::Result<String> {
+        if !Arc::ptr_eq(store, &self.registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        let (id, target) = self.targets.iter().next().ok_or(ScopeError::Conflict)?;
+        Ok(format!(
+            "MySqlProvisioner|{:?}|{:?}|{}|{}|{}|{}|{}|{}",
+            self.flavor,
+            id.canonical_bytes(),
+            self.admin.host,
+            self.admin.port,
+            self.admin.username,
+            target.database,
+            target.role,
+            target.marker
+        ))
+    }
+
+    pub(super) async fn structural(
+        &self,
+        id: &TenantId,
+        action: server::Structural,
+    ) -> laravel::Result<()> {
+        self.verifier.require_central()?;
+        let target = self.targets.get(id).ok_or(ScopeError::Conflict)?;
+        let manager = DatabaseManager::new(&Database::default(), ".");
+        let control = manager.connect(self.flavor.connection(self.admin.clone()))?;
+        let result = async {
+            self.verify_flavor(&control).await?;
+            match action {
+                server::Structural::Create => self.create_database(&control, target).await,
+                server::Structural::Delete => self.delete_database(&control, target).await,
+                server::Structural::Verify => Self::verify_marker(&control, target).await,
+            }
+        }
+        .await;
+        control.close().await;
+        result
+    }
+}
+
+impl<R> MySqlProvisioner<R> {
+    #[allow(clippy::too_many_arguments)]
+    fn configure(
+        registry: Arc<R>,
+        verifier: AuthorityVerifier,
+        store: &str,
+        flavor: MySqlFlavor,
+        admin: MySqlOptions,
+        prefix: &str,
+        suffix: &str,
+        allocations: impl IntoIterator<Item = ServerAllocation>,
+    ) -> laravel::Result<Self> {
+        verifier.require_central()?;
         if !identifier(prefix, 64)
             || !prefix.as_bytes()[0].is_ascii_lowercase()
             || (!suffix.is_empty() && !identifier(suffix, 64))
@@ -144,11 +240,7 @@ impl MySqlProvisioner {
                 Target {
                     database,
                     role: allocation.runtime_role,
-                    marker: format!(
-                        "tenancy-lab:v1:{}:{}",
-                        registry.store_id(),
-                        allocation.allocation_id
-                    ),
+                    marker: format!("tenancy-lab:v1:{}:{}", store, allocation.allocation_id),
                 },
             );
         }
@@ -156,13 +248,16 @@ impl MySqlProvisioner {
             return Err(MySqlProvisioningError::InvalidConfiguration.into());
         }
         Ok(Self {
+            verifier,
             registry,
             flavor,
             admin,
             targets,
         })
     }
+}
 
+impl MySqlProvisioner {
     /// Create the database and install an admin-only ownership marker. On a
     /// partial create, inspect the physical state before reconciling. Existing
     /// databases are never adopted, altered or removed by this method.
@@ -306,10 +401,17 @@ impl MySqlProvisioner {
         expected: &RegistryRevision,
         plan: &Plan<'_>,
     ) -> laravel::Result<Report> {
-        let target = self
-            .targets
-            .get(expected.tenant_id())
-            .ok_or(ScopeError::Conflict)?;
+        self.maintain_target(expected.tenant_id(), plan).await
+    }
+}
+
+impl<R> MySqlProvisioner<R> {
+    pub(super) async fn maintain_target(
+        &self,
+        id: &TenantId,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<Report> {
+        let target = self.targets.get(id).ok_or(ScopeError::Conflict)?;
         let manager = DatabaseManager::new(&Database::default(), ".");
         let control = manager.connect(self.flavor.connection(self.admin.clone()))?;
         let connection = manager.connect(
@@ -321,7 +423,7 @@ impl MySqlProvisioner {
             Self::verify_marker(&control, target).await?;
             let preview = plan
                 .preview()
-                .execute(&self.registry, expected.tenant_id(), &connection)
+                .execute_verified(&self.verifier, id, &connection)
                 .await?;
             if plan.is_preview() {
                 return Ok(preview);
@@ -341,12 +443,10 @@ impl MySqlProvisioner {
             self.lock_drained_login(&control, target).await?;
             let connection = manager.connect(connection.configuration().clone())?;
             Self::set_pending(&control, target, 1).await?;
-            let report = plan
-                .execute(&self.registry, expected.tenant_id(), &connection)
-                .await;
+            let report = plan.execute_verified(&self.verifier, id, &connection).await;
             connection.close().await;
             let report = report.map_err(|_| MySqlProvisioningError::MaintenanceUnconfirmed)?;
-            self.registry.verifier().require_central()?;
+            self.verifier.require_central()?;
             Self::set_pending(&control, target, 0).await?;
             Ok(report)
         }
@@ -378,7 +478,9 @@ impl MySqlProvisioner {
         }
         Ok(())
     }
+}
 
+impl MySqlProvisioner {
     /// Maintain exactly the selected allocations or explicitly select every
     /// active allocation. Validate the selection before effects, then recheck
     /// each target while it runs. A later error can leave earlier targets
@@ -513,7 +615,9 @@ impl MySqlProvisioner {
         connection.close().await;
         result
     }
+}
 
+impl<R> MySqlProvisioner<R> {
     async fn verify_flavor(&self, connection: &Connection) -> laravel::Result<()> {
         let actual = connection
             .query("SELECT VERSION()")
@@ -552,19 +656,19 @@ impl MySqlProvisioner {
             })
             .await
             .map_err(|_| MySqlProvisioningError::MissingCreateDatabase)?;
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         execute(
             connection,
             format!("CREATE DATABASE `{database}` CHARACTER SET utf8mb4"),
         )
         .await
         .map_err(|_| MySqlProvisioningError::CreateUnconfirmed)?;
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         let ledger = format!("`{database}`.tenancy_lab_allocation");
         execute(connection, format!(
             "CREATE TABLE {ledger} (singleton INT PRIMARY KEY, marker VARCHAR(128) NOT NULL, maintenance_pending BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB"
         )).await.map_err(|_| MySqlProvisioningError::SetupUnconfirmed)?;
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         connection
             .query(AssertSqlSafe(format!(
                 "INSERT INTO {ledger} (singleton, marker) VALUES (1, ?)"
@@ -583,7 +687,7 @@ impl MySqlProvisioner {
     ) -> laravel::Result<()> {
         Self::verify_marker(connection, target).await?;
         self.lock_drained_login(connection, target).await?;
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         execute(connection, format!("DROP DATABASE `{}`", target.database))
             .await
             .map_err(|_| MySqlProvisioningError::DeleteUnconfirmed.into())
@@ -626,7 +730,7 @@ impl MySqlProvisioner {
         if can_inspect != Some(1) {
             return Err(MySqlProvisioningError::DeleteUnconfirmed.into());
         }
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         let role = &target.role;
         let accounts = connection
             .query("SELECT COUNT(*) FROM mysql.user WHERE User = ? HAVING COUNT(*) = 1 AND MIN(Host) = '%'")

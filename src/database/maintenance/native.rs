@@ -92,7 +92,7 @@ impl TenantMigrations {
 }
 
 impl<'a> Plan<'a> {
-    pub(super) fn fleet(
+    pub(crate) fn fleet(
         steps: Steps<'a>,
         seeders: &'a [Seeder],
         operation: Operation,
@@ -116,12 +116,12 @@ impl<'a> Plan<'a> {
     // is uncertain: a prior file or a nontransactional statement may have committed.
     pub(in crate::database) async fn native_report(
         &self,
-        registry: &SqliteRegistry,
+        verifier: &crate::AuthorityVerifier,
         tenant: &TenantId,
         connection: &Connection,
     ) -> Option<laravel::Result<laravel::Result<Report>>> {
         let scoped = self.native.as_ref()?;
-        if scoped.owner.tenant_id() != tenant || !scoped.owner.issued_by(registry.verifier()) {
+        if scoped.owner.tenant_id() != tenant || !scoped.owner.issued_by(verifier) {
             return Some(Ok(Err(ScopeError::Conflict.into())));
         }
         let grant = match scoped.grant() {

@@ -34,6 +34,7 @@ maria=$id
 export TENANCY_TENANT_MARIA_PORT=$port
 export TENANCY_NATIVE_TEST_PASSWORD=lab_owner TENANCY_NATIVE_WRITER_PASSWORD=lab_writer
 export TENANCY_TENANT_TEST_PASSWORD=lab_runtime
+export TENANCY_PROVISION_TEST_PASSWORD=lab_root
 psql_lab() {
     podman exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres "$@"
 }
@@ -41,6 +42,7 @@ ready podman exec "$pg" pg_isready -h 127.0.0.1 -U postgres
 psql_lab <<'SQL'
 CREATE ROLE tenancy_native LOGIN PASSWORD 'lab_owner';
 CREATE ROLE tenancy_writer LOGIN PASSWORD 'lab_writer';
+CREATE ROLE pool_runtime LOGIN PASSWORD 'lab_runtime';
 CREATE DATABASE tenancy_native_admission OWNER tenancy_native;
 REVOKE ALL ON DATABASE tenancy_native_admission FROM PUBLIC;
 GRANT CONNECT ON DATABASE tenancy_native_admission TO tenancy_writer;
@@ -65,6 +67,7 @@ for engine in mysql maria; do
     "${sql[@]}" <<'SQL'
 CREATE USER 'tenancy_native'@'%' IDENTIFIED BY 'lab_owner';
 CREATE USER 'tenancy_writer'@'%' IDENTIFIED BY 'lab_writer';
+CREATE USER 'pool_runtime'@'%' IDENTIFIED BY 'lab_runtime';
 CREATE DATABASE tenancy_native_admission;
 GRANT ALL ON tenancy_native_admission.* TO 'tenancy_native'@'%' WITH GRANT OPTION;
 SQL

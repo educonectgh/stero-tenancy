@@ -24,7 +24,7 @@ mod server;
 #[cfg(feature = "mysql")]
 pub use mysql::MySqlFlavor;
 #[cfg(any(feature = "mysql", feature = "postgres"))]
-pub use server::{ReadEndpoint, ServerAllocation, ServerPoolLimits};
+pub use server::{NativeServer, ReadEndpoint, ServerAllocation, ServerPoolLimits};
 #[cfg(feature = "postgres")]
 mod shared_postgres;
 #[cfg(feature = "postgres")]

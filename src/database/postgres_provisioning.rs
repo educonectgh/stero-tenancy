@@ -14,8 +14,9 @@ use std::fmt;
 /// Offline structural administration with an independent PostgreSQL principal.
 /// The operator controls the server, grants outside these databases, login
 /// creation, and any reconciliation after interrupted native operations.
-pub struct PostgresProvisioner {
-    registry: Arc<SqliteRegistry>,
+pub struct PostgresProvisioner<R = SqliteRegistry> {
+    registry: Arc<R>,
+    verifier: AuthorityVerifier,
     admin: PostgresOptions,
     targets: HashMap<TenantId, Target>,
     template: String,
@@ -95,7 +96,97 @@ impl PostgresProvisioner {
         suffix: &str,
         allocations: impl IntoIterator<Item = ServerAllocation>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        let verifier = registry.verifier().clone();
+        let store = registry.store_id().to_owned();
+        Self::configure(
+            registry,
+            verifier,
+            &store,
+            admin,
+            prefix,
+            suffix,
+            allocations,
+        )
+    }
+}
+
+impl PostgresProvisioner<crate::persistent_registry::native::NativeRegistry> {
+    /// Bind one immutable allocation to the admission store and its verifier.
+    pub fn native(
+        admission: &NativeAdmission,
+        admin: PostgresOptions,
+        prefix: &str,
+        suffix: &str,
+        allocation: ServerAllocation,
+    ) -> laravel::Result<Self> {
+        let store = admission.registry();
+        let owner = server::native_owner(store, &allocation.tenant);
+        Self::configure(
+            store.clone(),
+            store.admission_verifier()?.clone(),
+            &owner,
+            admin,
+            prefix,
+            suffix,
+            [allocation],
+        )
+    }
+
+    pub(super) fn binding(
+        &self,
+        store: &Arc<crate::persistent_registry::native::NativeRegistry>,
+    ) -> laravel::Result<String> {
+        if !Arc::ptr_eq(store, &self.registry) {
+            return Err(ScopeError::Conflict.into());
+        }
+        let (id, target) = self.targets.iter().next().ok_or(ScopeError::Conflict)?;
+        Ok(format!(
+            "PostgresProvisioner|{:?}|{:?}|{}|{}|{}|{}|{}|{}",
+            self.template,
+            id.canonical_bytes(),
+            self.admin.host,
+            self.admin.port,
+            self.admin.username,
+            target.name,
+            target.role,
+            target.marker
+        ))
+    }
+
+    pub(super) async fn structural(
+        &self,
+        id: &TenantId,
+        action: server::Structural,
+    ) -> laravel::Result<()> {
+        self.verifier.require_central()?;
+        let target = self.targets.get(id).ok_or(ScopeError::Conflict)?;
+        let manager = DatabaseManager::new(&Database::default(), ".");
+        let control = manager.connect(ConnectionConfig::postgres(self.admin.clone()))?;
+        let result = async {
+            match action {
+                server::Structural::Create => self.create_database(&control, target).await,
+                server::Structural::Delete => self.delete_database(&control, target).await,
+                server::Structural::Verify => Self::verify_marker(&control, target).await,
+            }
+        }
+        .await;
+        control.close().await;
+        result
+    }
+}
+
+impl<R> PostgresProvisioner<R> {
+    #[allow(clippy::too_many_arguments)]
+    fn configure(
+        registry: Arc<R>,
+        verifier: AuthorityVerifier,
+        store: &str,
+        admin: PostgresOptions,
+        prefix: &str,
+        suffix: &str,
+        allocations: impl IntoIterator<Item = ServerAllocation>,
+    ) -> laravel::Result<Self> {
+        verifier.require_central()?;
         let control = admin.database.as_deref().unwrap_or_default();
         if !identifier(prefix)
             || !prefix.ends_with('_')
@@ -142,11 +233,7 @@ impl PostgresProvisioner {
                 Target {
                     name,
                     role: allocation.runtime_role,
-                    marker: format!(
-                        "tenancy-lab:v1:{}:{}",
-                        registry.store_id(),
-                        allocation.allocation_id
-                    ),
+                    marker: format!("tenancy-lab:v1:{}:{}", store, allocation.allocation_id),
                 },
             );
         }
@@ -154,6 +241,7 @@ impl PostgresProvisioner {
             return Err(ProvisioningError::InvalidConfiguration.into());
         }
         Ok(Self {
+            verifier,
             registry,
             admin,
             targets,
@@ -164,7 +252,7 @@ impl PostgresProvisioner {
     /// Use a dedicated, administrator-audited PostgreSQL template marked as a
     /// template with connections disabled. Never select an application database.
     pub fn with_template(mut self, template: &str) -> laravel::Result<Self> {
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         if !identifier(template)
             || ["template1", "postgres"].contains(&template)
             || self.admin.database.as_deref() == Some(template)
@@ -175,7 +263,9 @@ impl PostgresProvisioner {
         self.template = template.to_owned();
         Ok(self)
     }
+}
 
+impl PostgresProvisioner {
     /// Provision an active, drained allocation while durable workers are
     /// stopped. No connection is permitted during initial creation. If setup
     /// fails, an unmarked disabled database is left for operator review.
@@ -326,10 +416,17 @@ impl PostgresProvisioner {
         expected: &RegistryRevision,
         plan: &Plan<'_>,
     ) -> laravel::Result<laravel::Result<Report>> {
-        let target = self
-            .targets
-            .get(expected.tenant_id())
-            .ok_or(ScopeError::Conflict)?;
+        self.maintain_target(expected.tenant_id(), plan).await
+    }
+}
+
+impl<R> PostgresProvisioner<R> {
+    pub(super) async fn maintain_target(
+        &self,
+        id: &TenantId,
+        plan: &Plan<'_>,
+    ) -> laravel::Result<laravel::Result<Report>> {
+        let target = self.targets.get(id).ok_or(ScopeError::Conflict)?;
         let manager = DatabaseManager::new(&Database::default(), ".");
         let control = manager.connect(ConnectionConfig::postgres(self.admin.clone()))?;
         let connection = manager.connect(ConnectionConfig::postgres(
@@ -337,14 +434,11 @@ impl PostgresProvisioner {
         ))?;
         let result = async {
             Self::verify_marker(&control, target).await?;
-            if let Some(result) = plan
-                .native_report(&self.registry, expected.tenant_id(), &connection)
-                .await
-            {
+            if let Some(result) = plan.native_report(&self.verifier, id, &connection).await {
                 return result;
             }
-            super::maintenance::observed_transaction(&self.registry, &connection, async |tx| {
-                plan.server_report(tx, expected.tenant_id()).await
+            super::maintenance::observed_verified(&self.verifier, &connection, async |tx| {
+                plan.server_report(tx, id).await
             })
             .await
         }
@@ -353,7 +447,9 @@ impl PostgresProvisioner {
         connection.close().await;
         result
     }
+}
 
+impl PostgresProvisioner {
     /// Maintain exactly the selected allocations or explicitly select every
     /// active allocation. Validate the selection before effects, then recheck
     /// each target while it runs. A later error can leave earlier targets
@@ -484,7 +580,9 @@ impl PostgresProvisioner {
         connection.close().await;
         result
     }
+}
 
+impl<R> PostgresProvisioner<R> {
     async fn verify_role(&self, connection: &Connection, target: &Target) -> laravel::Result<()> {
         let restricted = connection
             .query(
@@ -527,7 +625,7 @@ impl PostgresProvisioner {
         if allowed != Some(true) {
             return Err(ProvisioningError::InvalidConfiguration.into());
         }
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         let database = &target.name;
         let role = &target.role;
         execute(
@@ -547,10 +645,10 @@ impl PostgresProvisioner {
                     format!("COMMENT ON DATABASE \"{database}\" IS '{marker}'"),
                     format!("ALTER DATABASE \"{database}\" ALLOW_CONNECTIONS true"),
                 ] {
-                    self.registry.verifier().require_central()?;
+                    self.verifier.require_central()?;
                     tx.query(AssertSqlSafe(ddl)).statement().await?;
                 }
-                self.registry.verifier().require_central()?;
+                self.verifier.require_central()?;
                 Ok(())
             })
             .await
@@ -563,7 +661,7 @@ impl PostgresProvisioner {
         target: &Target,
     ) -> laravel::Result<()> {
         Self::verify_marker(connection, target).await?;
-        self.registry.verifier().require_central()?;
+        self.verifier.require_central()?;
         execute(connection, format!("DROP DATABASE \"{}\"", target.name))
             .await
             .map_err(|_| ProvisioningError::DeleteUnconfirmed.into())
