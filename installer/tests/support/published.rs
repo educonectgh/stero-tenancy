@@ -1,0 +1,199 @@
+//! Copied into the generated fixture's src/lib.rs.
+use laravel::{
+    Application,
+    config::{
+        Env,
+        database::{ConnectionConfig, Database, SqliteOptions},
+    },
+    db::DatabaseManager,
+    testing::MakesConsoleRequests,
+};
+use rust_tenancy_lab::{
+    Authority, TenantKeyKind,
+    persistent_registry::{
+        BuiltinIdGenerator,
+        native::{NativeProtection, NativeRegistry},
+    },
+    provider::{CentralRegistryMode, DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
+    run_central,
+};
+mod grants;
+mod models {
+    pub mod domain;
+    pub mod tenant;
+}
+laravel::db::migrations!(fn migrations = "database/migrations");
+
+const WORKER: &str = "TENANCY_PUBLISHED_TEST_WORKER";
+
+fn target() -> laravel::Result<(ConnectionConfig, DatabaseAdapter)> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match include_str!("driver") {
+        "sqlite" => {
+            let root = std::env::current_dir()?;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+            let path = root.join("central.sqlite");
+            if std::env::var_os(WORKER).is_none() {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)?;
+            }
+            Ok((
+                ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+                DatabaseAdapter::Sqlite,
+            ))
+        }
+        #[cfg(feature = "postgres")]
+        "postgres" => {
+            use laravel::config::database::{PostgresOptions, SslMode};
+            Ok((
+                ConnectionConfig::postgres(
+                    PostgresOptions::new()
+                        .host("127.0.0.1")
+                        .port(std::env::var("TENANCY_NATIVE_POSTGRES_PORT")?.parse()?)
+                        .database("tenancy_native_published")
+                        .username("tenancy_native")
+                        .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?)
+                        .ssl_mode(SslMode::Disable),
+                ),
+                DatabaseAdapter::Postgres,
+            ))
+        }
+        #[cfg(feature = "mysql")]
+        driver @ ("mysql" | "mariadb") => {
+            use laravel::config::database::{MySqlOptions, SslMode};
+            let options = MySqlOptions::new()
+                .host("127.0.0.1")
+                .port(std::env::var("TENANCY_NATIVE_MYSQL_PORT")?.parse()?)
+                .database("tenancy_native_published")
+                .username("tenancy_native")
+                .password(std::env::var("TENANCY_NATIVE_TEST_PASSWORD")?)
+                .ssl_mode(SslMode::Disable);
+            Ok(if driver == "mysql" {
+                (ConnectionConfig::mysql(options), DatabaseAdapter::MySql)
+            } else {
+                (ConnectionConfig::mariadb(options), DatabaseAdapter::MariaDb)
+            })
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
+    let (owner, adapter) = target()?;
+    let journal = std::env::current_dir()?.join("journal");
+    let authority = Authority::new();
+    if let Ok(name) = std::env::var(WORKER) {
+        let protection = NativeProtection::load(&journal, grants::writer(&owner)?)?;
+        return run_central(authority.grant_central()?, async {
+            let opened =
+                NativeRegistry::open_with_receipts(&protection, &authority.verifier(), &owner, &[])
+                    .await;
+            if name == "blocked" {
+                assert!(opened.is_err());
+                assert!(protection.incident(&authority.verifier()).await?.is_some());
+            } else {
+                opened?.create(&name.parse()?, &Default::default()).await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+    let mut database = Database::default();
+    database.default = "central".into();
+    database.connections.insert("central".into(), owner.clone());
+    let configured = database.clone();
+    let app = Application::configure()
+        .with_migrations(migrations())
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(move |config, _| config.database = configured)
+        .create();
+    app.boot().await?;
+    let db = app
+        .resolve::<DatabaseManager>()
+        .await
+        .connection("central")?;
+    assert!(!db.schema().has_table("tenancy_meta").await?);
+    for _ in 0..2 {
+        app.command("migrate").await.assert_successful();
+    }
+    assert_eq!(
+        db.query("SELECT COUNT(*) FROM migrations")
+            .scalar::<i64>()
+            .await?,
+        Some(5)
+    );
+    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts')").scalar::<i64>().await?,Some(5));
+    assert_eq!(
+        db.query("SELECT COUNT(*) FROM tenancy_meta")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    grants::grant(&db).await?;
+    let protection = NativeProtection::provision(&journal, grants::writer(&owner)?)?;
+    let mut settings = TenancyConfig::new(TenancyProfile::new::<
+        models::tenant::Tenant,
+        models::domain::Domain,
+    >(
+        DatabaseAdapter::Sqlite,
+        TenantKeyKind::Uuid,
+        IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
+    ));
+    settings.database.central_registry = CentralRegistryMode::NativeStaging;
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(adapter);
+    run_central(authority.grant_central()?, async {
+        let verifier = authority.verifier();
+        NativeRegistry::initialize_with_receipts(&protection, &verifier, &owner, &[]).await?;
+        let reloaded = NativeProtection::load(&journal, grants::writer(&owner)?)?;
+        let active = settings
+            .open_native_staging(&reloaded, &verifier, &database, &[])
+            .await?;
+        assert_eq!(
+            db.query("SELECT COUNT(*) FROM tenancy_meta WHERE schema_version=4 AND serial=0")
+                .scalar::<i64>()
+                .await?,
+            Some(1)
+        );
+        let worker = |id: &str| {
+            std::process::Command::new(std::env::current_exe()?)
+                .env(WORKER, id)
+                .args(["--exact", "migration_and_explicit_enrollment"])
+                .spawn()
+        };
+        let mut first = worker("first")?;
+        let mut second = worker("second")?;
+        let outcomes = [first.wait()?, second.wait()?];
+        assert!(outcomes.iter().all(std::process::ExitStatus::success));
+        assert_eq!(
+            db.query("SELECT serial FROM tenancy_meta")
+                .scalar::<i64>()
+                .await?,
+            Some(2)
+        );
+        assert_eq!(
+            db.query("SELECT COUNT(*) FROM tenants")
+                .scalar::<i64>()
+                .await?,
+            Some(2)
+        );
+        let tenant = "first".parse()?;
+        assert!(active.get(&tenant).await?.is_some());
+        db.query("UPDATE tenancy_meta SET serial=12")
+            .update()
+            .await?;
+        assert!(worker("blocked")?.wait()?.success());
+        db.query("UPDATE tenancy_meta SET serial=2")
+            .update()
+            .await?;
+        assert!(worker("blocked")?.wait()?.success());
+        assert!(active.get(&tenant).await.is_err());
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
+    Ok(())
+}

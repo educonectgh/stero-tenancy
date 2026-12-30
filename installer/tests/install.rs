@@ -111,6 +111,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     for command in [
         "CREATE DATABASE scaffold56_central",
         "CREATE DATABASE scaffold56_tenant",
+        "CREATE ROLE scaffold56_writer LOGIN PASSWORD 'fixture-writer'",
+        "REVOKE TEMPORARY ON DATABASE scaffold56_central FROM PUBLIC",
         "CREATE ROLE scaffold56_tenant_registry LOGIN PASSWORD 'fixture-tenant'",
     ] {
         sql("postgres", command);
@@ -230,10 +232,14 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(run("valid", "migrate --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains')").trim(), "2");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts')").trim(), "5");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
+    );
+    sql(
+        "scaffold56_central",
+        "GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenants,domains,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts TO scaffold56_writer",
     );
     // Exercise the actual published schema through NativeRegistry, not merely
     // a second copy of the same templates.
@@ -252,14 +258,18 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let tenant = ConnectionConfig::postgres(PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("scaffold56_tenant_registry")
         .password("fixture-tenant").database("scaffold56_tenant").ssl_mode(SslMode::Disable));
+    let writer = ConnectionConfig::postgres(PostgresOptions::new()
+        .host("127.0.0.1").port({port}).username("scaffold56_writer")
+        .password("fixture-writer").database("scaffold56_central").ssl_mode(SslMode::Disable));
+    let protection = rust_tenancy_lab::persistent_registry::native::NativeProtection::provision(&std::env::current_dir()?.join("protection"),Some(writer))?;
     let issuer = Authority::new();
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
-        let registry = NativeRegistry::initialize(&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let registry = NativeRegistry::initialize_with_receipts(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
         let id: TenantId = "published-fixture".parse()?;
         let record = registry.create(&id, &TenantMetadata::default()).await?;
         let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
-        let reopened = NativeRegistry::open(&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let reopened = NativeRegistry::open_with_receipts(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
         reopened.verify_current(record.revision()).await?;
         assert_eq!(reopened.resolve_domain("fixture.example.test").await?.unwrap().tenant_id(), &id);
         Ok::<_, laravel::Error>(())
@@ -680,4 +690,64 @@ fn rejects_unknown_layout_and_obstructed_paths_without_changing_source() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("src/config"));
     assert_eq!(fs::read_to_string(main).unwrap(), MAIN);
     assert_eq!(fs::read_to_string(root.join("src/config")).unwrap(), "keep");
+}
+
+fn published(engine: &str) {
+    let dir = fixture();
+    let root = dir.path();
+    let manifest = root.join("Cargo.toml");
+    let features = match engine {
+        "sqlite" => "",
+        "postgres" => "default = [\"postgres\"]",
+        "mysql" | "mariadb" => "default = [\"mysql\"]",
+        _ => unreachable!(),
+    };
+    let mut source = fs::read_to_string(&manifest).unwrap();
+    source.push_str(&format!("\n[features]\n{features}\npostgres = [\"rust-tenancy-lab/postgres\"]\nmysql = [\"rust-tenancy-lab/mysql\"]\n"));
+    fs::write(manifest, source).unwrap();
+    for _ in 0..2 {
+        success(install(root));
+    }
+    fs::write(
+        root.join("database/migrations/tenant/0001_only.rs"),
+        "compile_error!(\"central migration discovery crossed into tenant migrations\");",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        include_str!("support/published.rs"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/grants.rs"),
+        include_str!("../../tests/support/native_writer.rs"),
+    )
+    .unwrap();
+    fs::write(root.join("src/driver"), engine).unwrap();
+    cargo(root, &["generate-lockfile"]);
+    let output = cargo(root, &["test", "--locked", "--lib", "--", "--show-output"]);
+    assert!(output.contains("1 passed"));
+}
+
+#[test]
+fn published_sqlite_v4() {
+    published("sqlite");
+}
+
+#[test]
+#[ignore = "requires a fresh loopback PostgreSQL tenancy_native_published"]
+fn published_postgres_v4() {
+    published("postgres");
+}
+
+#[test]
+#[ignore = "requires a fresh loopback MySQL tenancy_native_published"]
+fn published_mysql_v4() {
+    published("mysql");
+}
+
+#[test]
+#[ignore = "requires a fresh loopback MariaDB tenancy_native_published"]
+fn published_mariadb_v4() {
+    published("mariadb");
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::persistent_registry::native::{NativeProtection, fixture};
 
 const WORKER_FILE: &str = "TENANCY_TEST_EXIT_DURING_NATIVE_WRITE";
 
@@ -7,11 +8,17 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
         database::TenantDatabases,
         durable::{NativeAdmission, run_durable_tenant},
     };
+    let protection = NativeProtection::load(
+        std::path::Path::new(&std::env::var_os("TENANCY_TEST_JOURNAL").unwrap()),
+        fixture::writer(&config)?,
+    )?;
     let issuer = Authority::new();
     let tenant = TenantId::from_key(&77_i64)?;
     issuer.activate(&tenant)?;
     let (catalog, grant) = run_central(issuer.grant_central()?, async {
-        let store = NativeRegistry::open_for_admission(&issuer.verifier(), &config, &[]).await?;
+        let store =
+            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), &config, &[])
+                .await?;
         let admission = NativeAdmission::new(issuer.clone(), std::sync::Arc::new(store))?;
         let grant = admission.authorize(admission.observe(&tenant).await?)?;
         let catalog =
@@ -38,9 +45,12 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
+    let trusted = tempfile::tempdir()?;
+    let slot = trusted.path().join("journal");
     if let Some(path) = std::env::var_os(WORKER_FILE) {
         return Box::pin(crash_worker(config, path.into())).await;
     }
+    let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let a = Authority::new();
     let tenant: TenantId = "pending-receipt".parse()?;
     a.activate(&tenant)?;
@@ -51,11 +61,13 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         leases::migrate(&db).await?;
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
+        fixture::grant(&db).await?;
         let registry =
-            NativeRegistry::initialize_for_admission(&a.verifier(), &config, &[]).await?;
+            NativeRegistry::initialize_for_admission(&protection, &a.verifier(), &config, &[])
+                .await?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::open_with_receipts(&a.verifier(), &config, &[])
+            NativeRegistry::open_with_receipts(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -76,10 +88,15 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(registry)
     })
     .await??;
-    Box::pin(exercise_admission(a, registry, &config, &tenant)).await
+    Box::pin(exercise_admission(
+        protection, slot, a, registry, &config, &tenant,
+    ))
+    .await
 }
 
 async fn exercise_admission(
+    protection: NativeProtection,
+    slot: std::path::PathBuf,
     issuer: Authority,
     registry: NativeRegistry,
     config: &ConnectionConfig,
@@ -122,8 +139,10 @@ async fn exercise_admission(
         let admission = NativeAdmission::new(issuer.clone(), registry.clone())?;
         let first = registry.create(&one, &TenantMetadata::default()).await?;
         registry.create(&two, &TenantMetadata::default()).await?;
-        let peer =
-            Arc::new(NativeRegistry::open_for_admission(&issuer.verifier(), config, &[]).await?);
+        let peer = Arc::new(
+            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
+                .await?,
+        );
         let independent = NativeAdmission::new(issuer.clone(), peer.clone())?;
         assert!(
             independent
@@ -263,7 +282,8 @@ async fn exercise_admission(
             "--exact",
             std::thread::current().name().unwrap(),
         ])
-        .env(WORKER_FILE, &path);
+        .env(WORKER_FILE, &path)
+        .env("TENANCY_TEST_JOURNAL", slot);
     if let laravel::config::database::Source::Sqlite(options) = &config.source {
         worker.env("TENANCY_TEST_NATIVE_CENTRAL", &options.filename);
     }
@@ -281,7 +301,9 @@ async fn exercise_admission(
     );
     inspect.close().await;
     run_central(issuer.grant_central()?, async {
-        let reopened = NativeRegistry::open_for_admission(&issuer.verifier(), config, &[]).await?;
+        let reopened =
+            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
+                .await?;
         let current = reopened.get(&two).await?.unwrap();
         reopened.rotate(current.revision()).await?;
         let drain = reopened.drain_status(&two).await?;

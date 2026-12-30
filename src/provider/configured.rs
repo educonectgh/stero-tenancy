@@ -9,7 +9,7 @@ use crate::{
     Authority, AuthorityVerifier, ScopeError,
     identification::{self, Directory, Gateway, Ingress, Policy},
     lifecycle::Pipeline,
-    persistent_registry::native::NativeRegistry,
+    persistent_registry::native::{NativeProtection, NativeRegistry},
 };
 use laravel::{
     config::database::{ConnectionConfig, Database, Source},
@@ -330,6 +330,7 @@ impl TenancyConfig {
     /// a host with active tenant runtime/resource bindings.
     pub async fn open_native_staging(
         &self,
+        protection: &NativeProtection,
         authority: &AuthorityVerifier,
         database: &Database,
         tenant_inventory: &[ConnectionConfig],
@@ -346,10 +347,13 @@ impl TenancyConfig {
             .central_connection
             .as_ref()
             .ok_or_else(|| invalid("missing central connection"))?;
-        let central = database
+        let named = database
             .connections
             .get(name)
             .ok_or_else(|| invalid("missing central connection"))?;
+        // Use the same strict URL normalization as the configuration check.
+        // Staging still requires an explicit name and never selects a default.
+        let central = super::central_source::normalize(named, None)?;
         let mut targets = tenant_inventory.to_vec();
         if let Some(name) = &self.database.tenant_template {
             targets.push(
@@ -365,7 +369,7 @@ impl TenancyConfig {
             tenant_adapter.validate_connection(target)?;
             validate_named_source(target)?;
         }
-        NativeRegistry::open_with_receipts(authority, central, &targets).await
+        NativeRegistry::open_with_receipts(protection, authority, &central, &targets).await
     }
 
     pub(super) fn validate_host_database(
@@ -468,6 +472,7 @@ struct Extension {
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
     extensions: Vec<Extension>,
+    staging: Option<(NativeProtection, AuthorityVerifier, Vec<ConnectionConfig>)>,
     installer: Option<super::Installer>,
 }
 
@@ -477,6 +482,18 @@ struct RegistrationResult(Option<String>);
 struct ConfiguredProviderRegistered(bool);
 
 impl ConfiguredTenancyProvider {
+    /// Boot must run inside the matching trusted central grant. This check
+    /// never creates a marker, issues a grant or installs runtime services.
+    #[must_use]
+    pub fn with_native_staging(
+        mut self,
+        protection: NativeProtection,
+        verifier: AuthorityVerifier,
+        inventory: Vec<ConnectionConfig>,
+    ) -> Self {
+        self.staging = Some((protection, verifier, inventory));
+        self
+    }
     /// Supply the existing explicitly authorized schema adapter without
     /// registering a second console provider. This does not issue a grant.
     #[must_use]
@@ -606,6 +623,28 @@ impl ServiceProvider for ConfiguredTenancyProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         if let Some(message) = &app.resolve::<RegistrationResult>().await?.0 {
             return Err(std::io::Error::other(message.clone()).into());
+        }
+        let config = app.config().get::<TenancyConfig>();
+        match (
+            config.filter(|c| c.database.central_registry == CentralRegistryMode::NativeStaging),
+            &self.staging,
+        ) {
+            (None, None) => {}
+            (Some(settings), Some((protection, verifier, inventory))) => {
+                let database = app
+                    .config()
+                    .get::<Database>()
+                    .ok_or_else(|| invalid("missing central connection"))?;
+                settings
+                    .open_native_staging(protection, verifier, database, inventory)
+                    .await
+                    .map_err(|_| invalid("native staging integrity check failed. Stop and inspect the central registry"))?;
+            }
+            _ => {
+                return Err(invalid(
+                    "explicit native staging registration and selection must match",
+                ));
+            }
         }
         Ok(())
     }

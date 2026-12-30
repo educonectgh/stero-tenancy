@@ -1,4 +1,5 @@
 use super::*;
+use crate::persistent_registry::native::{NativeProtection, fixture};
 use crate::{
     Authority, TenantDomain, TenantKeyKind, TenantModel,
     persistent_registry::{AdmissionStore, BuiltinIdGenerator, TenantMetadata},
@@ -59,6 +60,9 @@ impl TenantDomain for FixtureModel {
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
+    let trusted = tempfile::tempdir()?;
+    let slot = trusted.path().join("journal");
+    let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let a = Authority::new();
     let b = Authority::new();
     let tenant: TenantId = "receipt-tenant".parse()?;
@@ -76,21 +80,23 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         leases::migrate(&db).await?;
         fleet::migrate(&db).await?;
         assert!(
-            NativeRegistry::initialize_with_receipts(&a.verifier(), &config, &[])
+            NativeRegistry::initialize_with_receipts(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         receipts::migrate(&db).await?;
+        fixture::grant(&db).await?;
         let registry =
-            NativeRegistry::initialize_with_receipts(&a.verifier(), &config, &[]).await?;
+            NativeRegistry::initialize_with_receipts(&protection, &a.verifier(), &config, &[])
+                .await?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::open_for_admission(&a.verifier(), &config, &[])
+            NativeRegistry::open_for_admission(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         assert!(
-            NativeRegistry::initialize_for_admission(&a.verifier(), &config, &[])
+            NativeRegistry::initialize_for_admission(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -120,13 +126,34 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         .insert("central".into(), config.clone());
     assert!(
         settings
-            .open_native_staging(&b.verifier(), &database, &[])
+            .open_native_staging(&protection, &b.verifier(), &database, &[])
             .await
             .is_err()
     );
+    // Provider boot must run inside the caller's matching central grant.
+    let host =
+        || {
+            use laravel::{Application, config::Env};
+            let provider = crate::provider::ConfiguredTenancyProvider::default()
+                .with_native_staging(protection.clone(), b.verifier(), vec![]);
+            let settings = settings.clone();
+            let database = database.clone();
+            Application::configure()
+                .replace_env(Env::default())
+                .with_providers(move |providers| {
+                    providers.add(provider);
+                })
+                .with_config(move |config, _| {
+                    config.set(settings);
+                    config.set(database);
+                })
+                .create()
+        };
+    assert!(host().boot().await.is_err());
+    run_central(b.grant_central()?, host().boot()).await??;
     let second = run_central(
         b.grant_central()?,
-        settings.open_native_staging(&b.verifier(), &database, &[]),
+        settings.open_native_staging(&protection, &b.verifier(), &database, &[]),
     )
     .await??;
     assert_eq!(second.driver(), driver);
@@ -273,7 +300,8 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await??;
     drop(work);
     run_central(b.grant_central()?, async {
-        let reopened = NativeRegistry::open_with_receipts(&b.verifier(), &config, &[]).await?;
+        let reopened =
+            NativeRegistry::open_with_receipts(&protection, &b.verifier(), &config, &[]).await?;
         let rows = reopened.database_events(&tenant).await?;
         assert_eq!(rows.len(), 2);
         assert!(
@@ -283,6 +311,71 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         );
         assert!(reopened.rotate(record.revision()).await.is_err());
         assert!(reopened.database_events(&other).await?.is_empty());
+        let (db, _) = super::super::connect(&config, &[])?;
+        let serial = db
+            .query("SELECT serial FROM tenancy_meta")
+            .scalar::<i64>()
+            .await?
+            .unwrap();
+        // Simulate both crash windows. No new handle or worker may infer
+        // commit from the SQL serial alone or release the pending receipt.
+        for committed in [false, true] {
+            let mut journal = protection.lock().await?;
+            journal.reserve(serial + 1)?;
+            if committed {
+                db.query("UPDATE tenancy_meta SET serial=serial+1")
+                    .update()
+                    .await?;
+            }
+            drop(journal);
+            assert!(host().boot().await.is_err());
+            let incident = protection.incident(&b.verifier()).await?.unwrap();
+            assert_eq!(incident.confirmed, Some(serial));
+            assert_eq!(incident.pending, Some(serial + 1));
+            let proven = serial + i64::from(committed);
+            assert!(
+                protection
+                    .reconcile(
+                        &b.verifier(),
+                        &config,
+                        &[],
+                        &incident,
+                        serial + i64::from(!committed)
+                    )
+                    .await
+                    .is_err()
+            );
+            protection
+                .reconcile(&b.verifier(), &config, &[], &incident, proven)
+                .await?;
+            assert!(reopened.get(&tenant).await.is_err());
+            host().boot().await?;
+        }
+        let active = settings
+            .open_native_staging(&protection, &b.verifier(), &database, &[])
+            .await?;
+        assert!(active.rotate(record.revision()).await.is_err());
+        assert!(
+            active
+                .database_events(&tenant)
+                .await?
+                .iter()
+                .any(|event| event.operation_id == pending_id
+                    && event.outcome == DatabaseOutcome::Pending)
+        );
+        db.query("UPDATE tenancy_meta SET schema_version=5")
+            .update()
+            .await?;
+        assert!(
+            NativeRegistry::open_for_admission(&protection, &b.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
+        assert!(host().boot().await.is_err());
+        db.query("UPDATE tenancy_meta SET schema_version=4")
+            .update()
+            .await?;
+        assert!(host().boot().await.is_err());
         Ok::<_, laravel::Error>(())
     })
     .await?

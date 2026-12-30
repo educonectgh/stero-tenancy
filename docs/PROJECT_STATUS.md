@@ -1,5 +1,32 @@
 # Project status
 
+## Native metadata protection after #69 and #71
+
+On 2026-12-30 the experimental native registry gained
+[protected startup and recovery](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes).
+A private per-store Unix journal binds the target, UUID, version, recovery
+epoch and exact committed serial across processes on one host. All guarded
+operations use the same lock. Native staging checks the selected V4 store
+at boot. A missing marker, unresolved transition or quarantine blocks use.
+Server handles use a separate restricted writer. An authorized recovery
+requires independent evidence, preserves pending receipts and fences old
+handles. These changes leave #66's five migration files and the host-owned
+authority unchanged. NativeDurable remains disabled. This experiment does
+not protect against control of both stores or authorize production use.
+
+Local synthetic tests passed on SQLite, PostgreSQL 17.12, MySQL 8.4.13
+and MariaDB 11.8.9. Each fresh application published and migrated twice,
+initialized V4, reopened through configuration, and ran two writer processes.
+A third process detected an unexplained serial increase. Restoring the
+serial left the original handle and a new worker blocked. Receipt fixtures
+also simulated both sides of an uncertain commit and checked recovery.
+
+PR #77 follow-up tests confirmed that SQLite quarantines invalid UTF-8
+in both BLOB and TEXT store IDs even after restoration. Reconciliation
+now rejects a change of central grant while waiting for the journal lock.
+MySQL 9.7.4.1 and MariaDB 12.3.4 fixtures confirmed that startup rejects
+a writer with only UPDATE(serial) and succeeds after restoring SELECT.
+
 ## Tenant command and migration review (#72–74)
 
 The [consumer workflow](TENANT_COMMANDS.md) adds direct tenant commands
