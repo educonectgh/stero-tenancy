@@ -126,5 +126,14 @@ TENANCY_MYSQL_FLAVOR=$flavor
 TENANCY_MYSQL_PORT=$("$engine" port "$writer" 3306/tcp | sed 's/.*://')
 TENANCY_MYSQL_REPLICA_PORT=$("$engine" port "$reader" 3306/tcp | sed 's/.*://')
 export TENANCY_MYSQL_FLAVOR TENANCY_MYSQL_PORT TENANCY_MYSQL_REPLICA_PORT
+if [ "${2:-}" = full ]; then
+    cargo test --locked --all-features
+    exit 0
+fi
 cargo test --locked --features mysql --test mysql_isolation --test mysql_replica -- --nocapture
 cargo test --locked --features mysql --test configured_install configured_mysql_install -- --ignored
+cargo test --locked --features mysql --test configured_run configured_mysql_reports -- --ignored
+if [ -n "${TENANCY_SCAFFOLD:-}" ]; then
+    TENANCY_DRIVER=$flavor TENANCY_PORT=$TENANCY_MYSQL_PORT cargo test --locked \
+        --manifest-path installer/Cargo.toml --test install laravel_scaffold -- --ignored
+fi

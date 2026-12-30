@@ -2,27 +2,7 @@
 # Fresh private databases only. Never use an existing service or download images.
 set -euo pipefail
 export CARGO_NET_OFFLINE=true
-containers=()
-cleanup() {
-    for container in "${containers[@]}"; do
-        podman rm -fv "$container" >/dev/null || true
-    done
-}
-trap cleanup EXIT
-start() {
-    id=$(podman run --pull=never -d -p "127.0.0.1::$2" -e "$3=lab_root" "docker.io/library/$1")
-    containers+=("$id")
-    port=$(podman port "$id" "$2/tcp")
-    port=${port##*:}
-}
-ready() {
-    for _ in {1..90}; do
-        if "$@" >/dev/null 2>&1; then return; fi
-        sleep 1
-    done
-    echo "Disposable database did not start" >&2
-    exit 1
-}
+source tests/support/containers.sh
 start redis:7.4.2 6379 TENANCY_FIXTURE
 export TENANCY_REDIS_URL="redis://127.0.0.1:$port"
 ready podman exec "$id" redis-cli ping

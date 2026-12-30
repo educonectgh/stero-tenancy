@@ -16,7 +16,7 @@ The owner accepted the [exact-commit local evidence](PROJECT_STATUS.md#phase-5-s
 
 ## Review boundaries
 
-Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [workflow](../.github/workflows/phase5c.yml) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06.
+Run `cargo test --locked --test <suite> <filter>` on Rust 1.100.1. The [coverage check](../scripts/required-tests.txt) checks for at least one passing test with no failures or ignored tests. All 22 original local filters ran on the implementation at `e189e7f`. The queued listener adds a separate durable worker case to FEAT-06.
 
 | Row | Suite and filter | Covered boundary |
 |---|---|---|

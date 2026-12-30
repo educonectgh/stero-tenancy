@@ -16,7 +16,7 @@ The [initial SQLite run](https://github.com/educonectgh/rust-tenancy-lab/actions
 
 ## Local acceptance filters
 
-Use `cargo test --locked --test durable_admission <filter>` except where the table specifies `phase5a`. The [workflow](../.github/workflows/phase5b.yml) rejects zero matches and ignored cases. A passing filter covers only the behavior described here.
+Use `cargo test --locked --test durable_admission <filter>` except where the table specifies `phase5a`. The [coverage check](../scripts/required-tests.txt) rejects zero matches and ignored cases. A passing filter covers only the behavior described here.
 
 | Row | Filter | Evidence and boundary |
 |---|---|---|

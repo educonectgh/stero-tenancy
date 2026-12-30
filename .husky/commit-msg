@@ -1,0 +1,23 @@
+# Ignore Git's commented template, including the diff below the scissors line.
+comment=$(git config --get core.commentChar || echo '#')
+[ "$comment" != auto ] || comment='#'
+subject=$(awk -v comment="$comment" '
+    index($0, comment " ------------------------ >8") == 1 { exit }
+    NF && index($0, comment) != 1 {
+        if (!subject) subject = NR
+        if (index($0, "[skip ci]")) { marked = 1; exit }
+    }
+    END {
+        if (!subject) exit 1
+        if (!marked) print subject
+    }
+' "$1")
+title=$(git stripspace --strip-comments < "$1" | sed -n '1p')
+if ! printf '%s\n' "$title" | sed 's/\[skip ci\]//g' |
+    grep -Eq '^[a-z][a-z0-9-]*(\([^()[:space:]]+\))?!?: [^[:space:]]'; then
+    echo 'Use a Conventional Commit subject, e.g. feat(tenancy): add tenant lookup' >&2
+    exit 1
+fi
+if [ -n "$subject" ]; then
+    sed -i "${subject}s/$/ [skip ci]/" "$1"
+fi

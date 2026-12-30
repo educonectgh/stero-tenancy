@@ -32,7 +32,7 @@ Use `pending` and `pending_count` with an inclusive Unix millisecond cutoff. `mi
 
 ## Evidence by requirement
 
-Run `cargo test --locked --test phase5a`. Each [CI job](../.github/workflows/phase5a.yml) verifies a nonempty filter in the [integration suite](../tests/phase5a.rs).
+Run `cargo test --locked --test phase5a`. Each [coverage check](../scripts/required-tests.txt) verifies a nonempty filter in the [integration suite](../tests/phase5a.rs).
 
 | Requirement | Filter | Exercised behavior |
 |---|---|---|

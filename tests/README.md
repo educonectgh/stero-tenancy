@@ -1,5 +1,31 @@
 # Package tests
 
+## Local verification and Git workflow
+
+Run `npm ci` in each clone. Confirm `git config --local core.hooksPath` prints `.husky/_`. Use Conventional Commits such as `fix(scope): reject stale leases`, including for merges and amendments. Husky adds `[skip ci]` when missing.
+
+- `./scripts/verify.sh quick` automatically checks staged content before commit.
+- `./scripts/verify.sh standard` manually checks changes against HEAD including untracked files.
+- `./scripts/verify.sh full` verifies committed HEAD. Pre-push supplies each outgoing revision automatically. Reproduce with `./scripts/verify.sh full <sha>`. Push only trusted code. Full exports each tree, shares Cargo artifacts and reuses the last successful tree for up to 24 hours when tool and image fingerprints match. Delete `target/verify/passed` to force a rerun.
+
+Use the smallest sufficient check during development. Avoid repeating checks unless diagnosing or verifying specific behavior. Never bypass hooks. Fix failures without weakening isolation or integrity. Hosted CI is disabled. Run `bash scripts/test-hooks.sh` for disposable Git smoke tests.
+
+Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
+
+```sh
+rustup toolchain install 1.99.0
+rustup toolchain install 1.100.1 --component rustfmt,clippy
+for image in postgres:18.7 mysql:9.7.4.1 mariadb:12.3.4 redis:7.4.2; do
+    podman pull "docker.io/library/$image"
+done
+cargo fetch --locked
+cargo fetch --locked --manifest-path installer/Cargo.toml
+```
+
+Full covers the package and installer, dedicated and shared databases, replication, TLS, Redis, recovery, migrations, fresh applications and examples. Fixtures use disposable loopback services. [Required filters](../scripts/required-tests.txt) retain historical phase coverage.
+
+## Focused checks
+
 [Phase 5A](phase5a.rs) exercises the Linux SQLite lifecycle lab. Run `cargo test --locked --test phase5a` or select an individual requirement with a filter such as `ten_12_`.
 
 See the [Phase 4 evidence and reproduction commands](../docs/PHASE_4.md) for the 20 CI jobs and the opt-in live Redis test.

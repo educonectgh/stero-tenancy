@@ -43,7 +43,7 @@ Local results on 27 December 2026, with the committed Laravel Rust 0.7.0 depende
 | MySQL 9.7.4 and MariaDB 12.3.4 | `sh tests/support/test_mysql_replica.sh mysql` and `sh tests/support/test_mysql_replica.sh mariadb` passed three tests each. Each run used an independent writer/replica pair and included provisioning, recovery and replication checks. |
 | Quality | `cargo fmt --all -- --check`, `git diff --check`, and locked Clippy with `--all-features --all-targets` and `--no-default-features --all-targets`, each with `-D warnings`, passed. |
 
-See [fixture commands](../tests/README.md) for local reproduction and [Package CI](../.github/workflows/ci.yml) for the hosted matrix.
+See [fixture commands](../tests/README.md) for local reproduction and [local Full](../scripts/ci.sh) for the matrix.
 
 ## Security review boundary
 

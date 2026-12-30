@@ -16,7 +16,7 @@ The regression candidate is `c8536eed1b41d8c7d0c8ff4396f196002307c957` on Linux 
 
 The lockfile pins `rusqlite` 0.43.0 and `libsqlite3-sys` 0.40.0 with bundled SQLite 3.54.1, `tokio-postgres` 0.7.19, `mysql_async` 0.37.1, `redis` 1.8.6, and `inertia-laravel-rust` 0.1.2. The Inertia, session, monitoring and integration boundaries remain those in the [source guide](../src/README.md). The [deployment lab](../examples/DEPLOYMENT.md) uses disposable services and fixture credentials.
 
-The default suite includes [synthetic crash recovery](../tests/recovery.rs). It interrupts a guarded worker during a tenant transaction, verifies rollback and reconciliation, and confirms that a fresh catalog can write again. The PostgreSQL run used the fixture setup and five test targets listed in [Package CI](../.github/workflows/ci.yml). The local run also passed `cargo fmt --all --check` and `cargo clippy --locked --offline --all-features --all-targets -- -D warnings`.
+The default suite includes [synthetic crash recovery](../tests/recovery.rs). It interrupts a guarded worker during a tenant transaction, verifies rollback and reconciliation, and confirms that a fresh catalog can write again. The PostgreSQL run used the fixture setup and five test targets listed in [local Full](../scripts/ci.sh). The local run also passed `cargo fmt --all --check` and `cargo clippy --locked --offline --all-features --all-targets -- -D warnings`.
 
 ## Owner approval
 

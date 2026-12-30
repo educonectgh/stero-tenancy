@@ -382,7 +382,7 @@ If main is protected against direct updates, report the actual
 restriction without attempting to circumvent it.
 
 Always include `[skip ci]` in commit messages and skip hosted CI.
-Run all repository CI workflows locally before committing or pushing.
+Let Husky run Quick before commits and Full before pushes.
 Reuse a passing local run for a push of the exact tree already tested.
 If any required check fails or cannot run, report it before proceeding.
 
@@ -871,7 +871,13 @@ For each phase:
 - Resolve introduced failures.
 - Verify that the changes do not leave main in a broken state.
 
-Run full local CI before each commit or push. Phase 7 also requires
+## Local verification and Git workflow
+
+Run `npm ci` after cloning to install Husky. During development use the smallest sufficient check. Run `./scripts/verify.sh standard` manually for affected implementation and integration work. Husky runs Quick on staged changes before commits and Full on outgoing trees before pushes. Let the hooks run without manually repeating checks except for diagnosis or focused verification.
+
+Use Conventional Commits, including for merges and amendments. Every message must include `[skip ci]`. Husky appends it when missing. Ordinary hosted CI stays disabled. Never bypass hooks with `HUSKY=0`, `--no-verify`, temporary removal or alternate Git configuration. Fix failures at their source and preserve correctness, tenant isolation and data integrity. See the [verification guide](../tests/README.md).
+
+Phase 7 also requires
 the complete integrated readiness assessment.
 
 Do not postpone known correctness problems until Phase 7.

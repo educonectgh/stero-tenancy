@@ -14,7 +14,7 @@ On `cee75e4`, `cargo test --locked --offline --test durable_admission sqlite_wor
 
 ## Evidence by requirement
 
-The [workflow](../.github/workflows/phase4.yml) compiles the locked suites once, then reports one job per ID. Each job checks that every requested filter selects tests. The Redis jobs run with a disposable server and explicitly include the live test. The normal package workflow still runs its own feature and database matrix.
+[Local Full](../scripts/ci.sh) checks the required filters and runs the live Redis test against a disposable server.
 
 | ID | Verified behavior in the lab | Evidence |
 |---|---|---|
