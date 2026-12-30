@@ -38,7 +38,7 @@ preserving the application's existing authority. `NativeStaging` permits
 only a separate isolated, already initialized native V4 registry without
 tenant routes, report permissions, extensions or active schema installer.
 The central and tenant engines remain independent. In a trusted central
-operation, `TenancyConfig::open_native_staging(verifier, database,
+operation, `TenancyConfig::open_native_staging(protection, verifier, database,
 tenant_inventory)` opens only that selected native store; supply the
 complete trusted physical tenant inventory, including any non-template
 targets. It validates typed connections and delegates to native target and
@@ -46,6 +46,10 @@ marker checks. It never initializes, migrates, binds an admission service
 or selects a fallback. `NativeDurable` is a deliberate boot error until
 the physical resource and recovery gates pass, not an alias for staging.
 No provider boot is authorized to switch the current authority.
+Register the matching [protected staging bootstrap](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
+and boot under the host's explicit central grant. A staging configuration
+alone cannot authorize a database open. Keep the host-owned selection
+during migration and one-time provisioning.
 
 For package-managed identity creation, `profile.create_generated_in`
 uses the shared central registry contract and the existing checked model

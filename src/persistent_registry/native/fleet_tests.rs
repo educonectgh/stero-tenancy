@@ -1,4 +1,5 @@
 use super::*;
+use crate::persistent_registry::native::{NativeProtection, fixture};
 use crate::{Authority, persistent_registry::AdmissionStore, run_central, run_tenant};
 use laravel::config::database::{ConnectionConfig, SqliteOptions};
 
@@ -28,6 +29,9 @@ mod fleet {
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
+    let trusted = tempfile::tempdir()?;
+    let slot = trusted.path().join("journal");
+    let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let issuer = Authority::new();
     let pending: TenantId = "pending-native".parse()?;
     let other: TenantId = "other-native".parse()?;
@@ -42,16 +46,18 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         domains::migrate(&db).await?;
         leases::migrate(&db).await?;
         assert!(
-            NativeRegistry::initialize_with_fleet(&issuer.verifier(), &config, &[])
+            NativeRegistry::initialize_with_fleet(&protection, &issuer.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         fleet::migrate(&db).await?;
+        fixture::grant(&db).await?;
         let registry =
-            NativeRegistry::initialize_with_fleet(&issuer.verifier(), &config, &[]).await?;
+            NativeRegistry::initialize_with_fleet(&protection, &issuer.verifier(), &config, &[])
+                .await?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::open_with_leases(&issuer.verifier(), &config, &[])
+            NativeRegistry::open_with_leases(&protection, &issuer.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -61,7 +67,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await??;
     let second = run_central(
         issuer.grant_central()?,
-        NativeRegistry::open_with_fleet(&issuer.verifier(), &config, &[]),
+        NativeRegistry::open_with_fleet(&protection, &issuer.verifier(), &config, &[]),
     )
     .await??;
     assert!(
@@ -164,7 +170,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     })
     .await??;
     run_central(issuer.grant_central()?, async {
-        let reopened = NativeRegistry::open_with_fleet(&issuer.verifier(), &config, &[]).await?;
+        let reopened = NativeRegistry::open_with_fleet(&protection,&issuer.verifier(), &config, &[]).await?;
         assert_eq!(
             reopened.pending_tenants().await?[0].state(),
             NativePendingState::Cancelled

@@ -192,8 +192,8 @@ migration or destructive changes.
   by Laravel 0.7.0's nonrecursive migration discovery. Do not apply the central
   set to tenant databases or adopt existing tables.
 - Under explicit central authority, use `NativeRegistry::initialize` once against empty migrated tables, and `NativeRegistry::open` to reopen. Neither operation runs DDL.
-- Pass `(&verifier, &central_config, &tenant_configs)` to either constructor. Supply the complete trusted tenant target inventory, using an empty slice only when there are no tenant targets. Rebuild the registry when the inventory changes. The registry opens its own pool and checks the actual target inside each transaction. Configuration cannot discover undeclared targets or revoke grants.
-- Provide distinct database names and logins for tenant and central stores. PostgreSQL requires ownership of the public registry tables. MySQL and MariaDB require InnoDB and direct database-wide TRIGGER visibility. Keep these privileges confined to the dedicated registry database.
+- Pass `(&protection, &verifier, &central_config, &tenant_configs)` to either constructor. Supply the complete trusted tenant target inventory, using an empty slice only when there are no tenant targets. Rebuild the registry when the inventory changes. The registry opens its own pool and checks the actual target inside each transaction. Configuration cannot discover undeclared targets or revoke grants.
+- Provide distinct database names and logins for tenant and central stores. The inspection connection requires ownership of public registry tables on PostgreSQL. MySQL and MariaDB require InnoDB and direct database-wide TRIGGER visibility for the inspector. Keep these privileges confined to the dedicated registry database.
 - For SQLite provision an existing owner-only file (0600) in a private directory (0700) using an absolute canonical path. Run untrusted tenant processes under separate Unix accounts. File permissions cannot isolate code running under the owner UID.
 - Restrict database credentials and writes to the registry owner. Do not directly mutate these tables. The marker is not a substitute for connection isolation or authorization.
 - This API is experimental and opt-in. It does **not** replace the existing SQLite durable authority, nor is it selected automatically by the provider. Durable leases, receipts, provisioning/fleet state, worker fencing, recovery and migration of existing authoritative data must be ported and verified before native central storage becomes a complete production backend. The installer and existing runtime continue to use their existing authority boundaries.
@@ -221,33 +221,86 @@ model. The package alone controls its lifecycle. Only authorized operators
 may inspect it read-only or preserve it in an approved backup. Package
 upgrades and recovery require explicitly reviewed migrations/procedures.
 
-The native registry validates the singleton, store identity, schema version
-and serial on open and during transactions. Writers acquire the marker lock before reading the
-serial and require exactly one increment before registry work. Each live handle remembers a
-lower bound from its own confirmed transactions. Observable serial
-regression and unexpected marker changes inside a write are rejected;
-legitimate committed increments from independent pools remain valid. On a
-definitive metadata integrity violation, the detecting handle is quarantined
-for its remaining lifetime; it refuses subsequent operations even if the
-row is changed back. An error is returned rather than panicking arbitrarily
-inside a request or risking partial commit. An application using the native
-registry must treat an open failure as fatal to registry startup and must
-not automatically reopen, reinitialize, retry through a new authority, or
-fall back after a detected violation. Stop traffic using that authority,
-investigate and reconcile in-flight transactions before an explicitly
-authorized restart. An operation concurrent with detection may already
-have committed; an error alone does not prove no change.
+#### Protected startup and writes
 
-This is integrity validation, not cryptographic proof of all writes. A
-privileged database owner can forge a valid higher serial (indistinguishable
-from legitimate concurrent increments), or restore/replace a well-formed
-marker before a fresh process opens it. Other handles are not automatically
-notified. Prevent direct application DML/DDL using separate credentials,
-restricted grants, and SQLite owner-only files in a separate OS account
-where applicable. An independently protected expected store identity and
-durable anti-rollback trust anchor would be needed for stronger restart/
-cross-process tamper detection. There is no such anchor or automatic
-provider startup integration in this experimental native registry.
+This changes the experimental native API for V1 through V5. Give every
+constructor a `&NativeProtection` first. Provision exactly one independent
+slot for each new store. Configure every worker with the same absolute
+canonical path on a trusted local Unix filesystem. The directory belongs
+to a dedicated package account, outside SQL backups and the database
+administrator's write boundary. Protect its ancestors from replacement.
+Only use a filesystem that supports process-wide advisory locking,
+atomic rename and directory fsync. Keep this experiment on one host.
+Do not use independent local slots for workers on different hosts.
+
+1. Publish and run the same five central migrations. Keep `HostOwned`
+   during setup. Only the explicit central initializer may insert a marker.
+2. Create `NativeProtection::provision(path, writer)?` once at an unused
+   path. Use `None` for SQLite or `Some(restricted_connection)` on servers.
+   Initialize configured staging with `NativeRegistry::initialize_with_receipts`.
+   The V5 experiment requires its own empty target and its own slot.
+3. At startup use `NativeProtection::load(path, writer)?`. Select
+   `NativeStaging` and register `ConfiguredTenancyProvider::default()
+   .with_native_staging(protection, verifier, inventory)`. Run provider boot
+   under the matching trusted central grant. A missing registration, failed
+   open or mismatch stops boot. The bootstrap issues no grants or DDL.
+   `NativeDurable` continues to deny startup.
+4. Keep prior installations and evidence intact. An enrolled store with a
+   missing or corrupt journal, or a pre-journal store, requires separate
+   offline review. Never enroll by copying the current SQL marker.
+
+The package checks the target, UUID, exact version, serial and recovery
+epoch on each protected operation. It serializes local participants with
+an exclusive journal lock, then locks the SQL marker for writes. After
+checking the mutation and before SQL commit, it records a pending operation
+ID and next serial in the journal. The transition ID combines the external
+recovery epoch with the store UUID, version and serial written in the same
+SQL transaction as the work. It identifies a guarded transition, not its
+business payload. No new column or migration is required. Success confirms
+that serial. A process
+exit, cancellation or lost reply in that window blocks subsequent operations.
+An ordinary transaction failure before reservation leaves the confirmed
+record intact. A busy lock denies the call without declaring corruption.
+
+#### Credentials
+
+Keep inspection and migration credentials inside trusted bootstrap. Never
+give them or the package writer secret to tenants, application code or
+reporting users. Give inspectors who only view metadata SELECT only.
+On SQLite enforce the UID boundary for the database, WAL, journal and
+backups. Code running as the same user can modify those files.
+
+Server runtime connections must use the same engine, host, port and
+database as inspection and a separate login. Grant SELECT and UPDATE
+of **serial only** on `tenancy_meta`, and required DML separately on
+the other package tables. No metadata INSERT, DELETE, DDL, trigger or
+grant options. On PostgreSQL revoke database TEMP from PUBLIC in the
+dedicated fixture and avoid role memberships and public schema CREATE.
+On MySQL and MariaDB use direct table and column grants, no active roles,
+global or schema-wide grants. Verify the effective privileges separately.
+See [fixture grants](../tests/support/native_writer.rs).
+The database cannot distinguish code sharing a writer password. A
+principal controlling both trust domains, an edit reversed before any
+observation, or altered tenant data with an identical marker is outside
+this protection. Preserve independent audit and backup evidence.
+
+#### Incident recovery
+
+Stop traffic, fence all workers and preserve both stores. Inspect
+`protection.incident(&verifier)` in authorized central scope. Reconcile
+the database, operation outcomes, revisions, tombstones, domains,
+reservations, receipts, maintenance and leases against independent
+records. A matching serial alone cannot establish which work committed.
+Do not replay uncertain effects or release leases on timeout.
+
+Only after offline review, supply the exact incident and independently
+proven serial to `protection.reconcile(&verifier, &owner, &inventory,
+&incident, proven_serial)`. The package checks the schema and live marker,
+requires the confirmed predecessor or reserved successor, archives the
+incident and changes the epoch. Reopen explicitly after verifying startup.
+Stale handles stay fenced. This procedure cannot lower a confirmed serial,
+clear a pending receipt, rewrite SQL, or authorize an older backup.
+Missing evidence or an unresolved enrollment without a marker stays blocked.
 
 `tenancy:install` inside the application remains the independent authorized
 installation of `tenancy_fields`; it is not ordinary registry migration or
@@ -286,7 +339,7 @@ apply this additive change to earlier native layouts.
 
 ## Verification
 
-Run `cargo test --locked --all-features --test native_registry` for the local SQLite fixture. For each server driver, create a new empty disposable loopback database named `tenancy_native_registry`, with an isolated `tenancy_native` account. Set `TENANCY_NATIVE_TEST_PASSWORD` and the appropriate port (`TENANCY_NATIVE_POSTGRES_PORT` or `TENANCY_NATIVE_MYSQL_PORT`). Run these tests separately against the matching engine, never production:
+Run `cargo test --locked --all-features --test native_registry` for the local SQLite fixture. For each server driver, create a new empty disposable loopback database named `tenancy_native_registry`, with an isolated `tenancy_native` account. Create a second login `tenancy_writer` with no inherited privileges and allow the isolated fixture owner to grant per-table rights in these databases. PostgreSQL fixtures must revoke TEMP from PUBLIC. Set `TENANCY_NATIVE_WRITER_PASSWORD`, `TENANCY_NATIVE_TEST_PASSWORD` and the appropriate port (`TENANCY_NATIVE_POSTGRES_PORT` or `TENANCY_NATIVE_MYSQL_PORT`). Run these tests separately against the matching engine, never production:
 
 - `cargo test --locked --all-features --test native_registry native_postgres_registry -- --ignored --exact`
 - `cargo test --locked --all-features --test native_registry native_mysql_registry -- --ignored --exact`
@@ -310,6 +363,38 @@ with the same isolated test account, then run the matching legacy test:
 - `cargo test --locked --all-features --test native_registry native_postgres_legacy_upgrade -- --ignored --exact`
 - `cargo test --locked --all-features --test native_registry native_mysql_legacy_upgrade -- --ignored --exact`
 - `cargo test --locked --all-features --test native_registry native_mariadb_legacy_upgrade -- --ignored --exact`
+
+### Protected staging and published migrations
+
+Run in a disposable local checkout. The installer tests create a fresh
+Laravel app, publish twice, run ordinary central migration twice, check
+the five original ledger names, initialize V4, reopen from configuration,
+and launch independent processes for concurrent writes and quarantine.
+Keep the V1 registry fixture separate.
+
+```sh
+cargo test --locked --all-features --lib native_sqlite_
+cargo test --locked --all-features --test native_registry
+cargo test --locked --manifest-path installer/Cargo.toml --test install published_sqlite_v4
+```
+
+For each isolated loopback server, prepare **new empty** databases with
+the same restricted fixture logins as above. Use the prefix
+`tenancy_native_` with each of `published`, `registry`, `registry_legacy`,
+`leases`, `fleet`, `receipts`, `admission` and `import`. Set the passwords
+and corresponding port above. Run each command once per fresh fixture.
+Switch the MySQL port variable to the MariaDB instance before that run.
+
+```sh
+check_native_driver() {
+    cargo test --locked --all-features --test native_registry --lib "native_${1}_" -- --ignored --test-threads=1 &&
+    cargo test --locked --manifest-path installer/Cargo.toml --test install "published_${1}_v4" -- --ignored --exact
+}
+check_native_driver postgres
+check_native_driver mysql
+# Set TENANCY_NATIVE_MYSQL_PORT to the disposable MariaDB port first.
+check_native_driver mariadb
+```
 
 ## Independent review gates
 

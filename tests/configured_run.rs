@@ -330,7 +330,16 @@ async fn staging_rejects_a_separately_registered_console_installer() {
                 config.set(db);
             })
             .create();
-        assert_eq!(app.boot().await.is_err(), installer);
+        let err = app
+            .boot()
+            .await
+            .expect_err("staging must require trusted bootstrap");
+        let expected = if installer {
+            "active central schema installer"
+        } else {
+            "explicit native staging registration"
+        };
+        assert!(err.to_string().contains(expected), "{err}");
     }
 }
 

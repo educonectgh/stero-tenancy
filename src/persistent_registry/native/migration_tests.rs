@@ -1,4 +1,5 @@
 use super::*;
+use crate::persistent_registry::native::{NativeProtection, fixture};
 use crate::{
     Authority, TenantId,
     persistent_registry::{DatabaseOperation, TenantMetadata},
@@ -41,6 +42,9 @@ mod receipts {
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
+    let trusted = tempfile::tempdir()?;
+    let slot = trusted.path().join("journal");
+    let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let root = tempfile::tempdir()?;
     let issuer = Authority::new();
     let verifier = issuer.verifier();
@@ -71,7 +75,8 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         leases::migrate(&db).await?;
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
-        let target = NativeRegistry::initialize_with_receipts(&verifier, &config, &[]).await?;
+        fixture::grant(&db).await?;
+        let target = NativeRegistry::initialize_with_receipts(&protection,&verifier, &config, &[]).await?;
         assert_eq!(target.driver(), driver);
 
         let extended = SqliteRegistry::create_sqlite(&verifier, root.path().join("extended.sqlite")).await?;
@@ -168,7 +173,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .await
                 .is_err()
         );
-        let reopened = NativeRegistry::open_with_receipts(&verifier, &config, &[]).await?;
+        let reopened = NativeRegistry::open_with_receipts(&protection,&verifier, &config, &[]).await?;
         assert_eq!(reopened.get(&id).await?, Some(copied));
         Ok::<_, laravel::Error>(())
     })
