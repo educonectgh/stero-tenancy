@@ -18,11 +18,30 @@ consumers and owner agreement on any change to gate 7.
 | --- | --- | --- |
 | 1 | Sealed persistence/admission contracts | Compile and regression evidence |
 | 2 | Native revision CAS, observers, redacted denial audit | Actual-driver concurrency and rollback evidence |
-| 3 | Native V2 private execution/operation leases and [V5 dedicated resource evidence](PROJECT_STATUS.md#native-database-integration--2026-12-30) | Provider-wide fencing, worker recovery and distributed quiescence |
+| 3 | Native V2 private execution/operation leases and V5 single-host worker recovery | Provider-wide fencing and distributed quiescence |
 | 4 | Native V3 pending reservation and maintenance | Physical verified provisioning/activation, replenishment/pool/cleanup, one-use exception parity |
-| 5 | Native V4 durable receipts and quarantine | Integrate actual native physical effects; deployment-wide worker quiescence and independently reviewed reconciliation |
+| 5 | Native V4 durable receipts and quarantine, V5 offline review of uncertain effects | Distributed worker and resource quiescence |
 | 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
 | 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
+
+### Recovery evidence · 2026-12-30
+
+The [V5 admission fixture](../src/persistent_registry/native/admission_tests.rs)
+extends the [existing process test](../tests/recovery.rs) coverage to native
+central stores. A second process attempts recovery while an application
+holds the guard. It then writes inside a transaction while the application
+reads the committed value. The worker exits before commit. The application
+checks rollback and exits after a synthetic file effect with an unresolved
+receipt. A separate process reopens the protected store, checks stale lease
+counts, maintenance and retirement, reviews outcomes, prunes the interrupted
+allocation and reads the committed value through a fresh catalog.
+
+The dropped transaction future, interrupted template personalization and
+returned operation error are injected in process. The fixture uses actual
+process exits for the worker and application. The earlier protected journal
+tests simulate ambiguous central commits. No host crash, SQL server failure,
+network partition or distributed lock guarantee follows from these results.
+See [supported operation and limits](NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery).
 
 ### Internal runtime evidence · 2026-12-30
 
@@ -30,7 +49,7 @@ The [Phase 3 fixture](PROJECT_STATUS.md#native-application-runtime--2026-12-30)
 now exercises the provider, HTTP, queue, worker, command and resource
 boundaries against V5. The [runtime notes](NATIVE_CENTRAL_REGISTRY.md#internal-application-runtime)
 describe the exercised subset. The historical inventory below predates
-these changes. Public boot, recovery and deployment-wide quiescence still
+these changes. Public boot and distributed quiescence still
 require their separate gates.
 
 ### Integration inventory after PR #77

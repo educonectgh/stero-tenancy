@@ -55,7 +55,7 @@ pub(super) async fn verify_schema(tx: &mut Transaction<'_>) -> laravel::Result<(
     Ok(())
 }
 
-#[derive(FromRow)]
+#[derive(FromRow, serde::Serialize)]
 struct LeaseRow {
     lease_id: String,
     identity_hash: String,
@@ -97,6 +97,47 @@ impl LeaseRow {
 }
 
 impl NativeRegistry {
+    /// Offline V5 recovery. First rotate or retire, stop all workers, and
+    /// independently verify that every external operation has settled.
+    pub async fn reconcile_stopped_workers(
+        &self,
+        expected: &RegistryRevision,
+        review: crate::persistent_registry::Reconciliation,
+    ) -> laravel::Result<u64> {
+        let attempt = self.authority.attempt(
+            crate::audit::Action::Reconcile,
+            Some(expected.tenant_id()),
+            None,
+        );
+        attempt.finish(async {
+            self.check_revision(expected)?;
+            if review.operator <= 0 || review.evidence <= 0 {
+                return Err(RegistryError::InvalidReview.into());
+            }
+            let _exclusive = self.lock_stopped_workers()?;
+            self.transact(true, async |tx| {
+                let id = expected.tenant_id();
+                let current = self.read(tx,id).await?.ok_or(RegistryError::StaleRevision)?;
+                if current.revision() != expected { return Err(RegistryError::StaleRevision.into()); }
+                let rows = self.lease_rows(tx, expected).await?;
+                if rows.is_empty() || rows.iter().any(|r| r.revision >= expected.number()) {
+                    return Err(RegistryError::InvalidLease.into());
+                }
+                self.protection.record_review(serde_json::json!({
+                    "store": self.store, "revision": expected.number(), "leases": rows,
+                    "operator": review.operator, "evidence": review.evidence
+                }))?;
+                let count = tx.query(match tx.driver() {
+                    Driver::Postgres => "DELETE FROM tenancy_native_leases WHERE identity_hash=$1 AND revision<$2",
+                    _ => "DELETE FROM tenancy_native_leases WHERE identity_hash=? AND revision<?",
+                }).bind(key(id)).bind(expected.number()).delete().await?;
+                if count != rows.len() as u64 { return Err(RegistryError::InvalidLease.into()); }
+                self.require_drained(tx,expected).await?;
+                Ok(count)
+            }).await
+        }.await)
+    }
+
     fn require_lease_schema(&self) -> laravel::Result<()> {
         if self.version < LEASE_VERSION {
             return Err(RegistryError::InvalidStore.into());

@@ -432,6 +432,19 @@ fn server_login(config: &ConnectionConfig) -> Option<&str> {
 }
 
 impl NativeRegistry {
+    pub(crate) fn register_worker(&self) -> laravel::Result<()> {
+        self.admission_verifier()?.require_central()?;
+        super::recovery::register_worker(&self.protection.worker_guard(&self.store)?, &self.store)
+    }
+
+    fn lock_stopped_workers(&self) -> laravel::Result<std::fs::File> {
+        self.admission_verifier()?.require_central()?;
+        super::recovery::lock_stopped_workers(
+            &self.protection.worker_guard(&self.store)?,
+            &self.store,
+        )
+    }
+
     pub(crate) fn store_id(&self) -> &str {
         &self.store
     }

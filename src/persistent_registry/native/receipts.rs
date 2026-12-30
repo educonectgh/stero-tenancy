@@ -9,7 +9,7 @@ use crate::{
     audit::Action,
     persistent_registry::{
         DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
-        RegistryError, RegistryRecord, RegistryRevision,
+        RegistryError, RegistryRecord, RegistryRevision, ReviewedOutcome,
     },
     scope::within_central,
 };
@@ -75,7 +75,7 @@ struct Row {
 }
 
 impl Row {
-    fn validate(self) -> laravel::Result<DatabaseEvent> {
+    fn validate(self, version: i64) -> laravel::Result<DatabaseEvent> {
         use DatabaseEventError::CorruptEvent;
         let tenant = decode(&self.identity_hex)?;
         let id = self
@@ -83,10 +83,10 @@ impl Row {
             .parse::<Uuid>()
             .map_err(|_| CorruptEvent)?;
         if id.is_nil()
+            || (version < super::ADMISSION_VERSION && self.evidence != 0)
             || id.to_string() != self.operation_id
             || key(&tenant) != self.identity_hash
             || self.revision <= 0
-            || self.evidence != 0
         {
             return Err(CorruptEvent.into());
         }
@@ -101,9 +101,10 @@ impl Row {
             _ => return Err(CorruptEvent.into()),
         };
         let outcome = match self.outcome {
-            0 => DatabaseOutcome::Pending,
+            0 if self.evidence == 0 => DatabaseOutcome::Pending,
             1 => DatabaseOutcome::Succeeded,
-            2 => DatabaseOutcome::Unconfirmed,
+            2 if self.evidence == 0 => DatabaseOutcome::Unconfirmed,
+            3 if self.evidence > 0 => DatabaseOutcome::ReviewedNoEffect,
             _ => return Err(CorruptEvent.into()),
         };
         Ok(DatabaseEvent {
@@ -112,7 +113,10 @@ impl Row {
             revision: self.revision,
             operation,
             outcome,
-            review_evidence: None,
+            review_evidence: match self.evidence {
+                0 => None,
+                value => Some(value.try_into().map_err(|_| CorruptEvent)?),
+            },
         })
     }
 }
@@ -127,6 +131,7 @@ fn unresolved(event: &DatabaseEvent) -> bool {
 async fn by_operation(
     tx: &mut Transaction<'_>,
     id: Uuid,
+    version: i64,
 ) -> laravel::Result<Option<DatabaseEvent>> {
     let rows = tx.query(match tx.driver() {
         Driver::Postgres => "SELECT operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence FROM tenancy_native_receipts WHERE operation_id=$1",
@@ -135,7 +140,11 @@ async fn by_operation(
     if rows.len() > 1 {
         return Err(DatabaseEventError::CorruptEvent.into());
     }
-    let event = rows.into_iter().next().map(Row::validate).transpose()?;
+    let event = rows
+        .into_iter()
+        .next()
+        .map(|row| row.validate(version))
+        .transpose()?;
     if event.as_ref().is_some_and(|event| event.operation_id != id) {
         return Err(DatabaseEventError::CorruptEvent.into());
     }
@@ -158,6 +167,7 @@ fn validate_history(event: &DatabaseEvent, current: &RegistryRecord) -> laravel:
 async fn for_tenant(
     tx: &mut Transaction<'_>,
     current: &RegistryRecord,
+    version: i64,
 ) -> laravel::Result<Vec<DatabaseEvent>> {
     let id = current.tenant_id();
     let rows = tx.query(match tx.driver() {
@@ -166,7 +176,7 @@ async fn for_tenant(
     }).bind(key(id)).select_as::<Row>().await?;
     let events = rows
         .into_iter()
-        .map(Row::validate)
+        .map(|row| row.validate(version))
         .collect::<laravel::Result<Vec<_>>>()?;
     for event in &events {
         validate_history(event, current)?;
@@ -175,6 +185,45 @@ async fn for_tenant(
 }
 
 impl NativeRegistry {
+    /// Offline V5 only. Independently inspect the physical target and retain
+    /// the evidence externally. A no-effect decision consumes the original ID.
+    pub async fn review_database_event(
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        outcome: ReviewedOutcome,
+        evidence: std::num::NonZeroU32,
+    ) -> laravel::Result<()> {
+        let attempt = self
+            .authority
+            .attempt(Action::Reconcile, Some(expected.tenant_id()), None);
+        attempt.finish(async {
+            self.check_revision(expected)?;
+            let _exclusive = self.lock_stopped_workers()?;
+            self.transact(true, async |tx| {
+                let row = self.read(tx,expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
+                if row.revision()!=expected { return Err(RegistryError::StaleRevision.into()); }
+                self.require_drained(tx, expected).await?;
+                let mut event = by_operation(tx,id,self.version).await?.ok_or(DatabaseEventError::MissingEvent)?;
+                validate_history(&event,&row)?;
+                if !unresolved(&event) { return Err(DatabaseEventError::ReusedId.into()); }
+                event.outcome = match outcome {
+                    ReviewedOutcome::Applied => DatabaseOutcome::Succeeded,
+                    ReviewedOutcome::NoEffect => DatabaseOutcome::ReviewedNoEffect,
+                };
+                event.review_evidence = Some(evidence.get());
+                let changed = tx.query(match tx.driver() {
+                    Driver::Postgres => "UPDATE tenancy_native_receipts SET outcome=$1,evidence=$2 WHERE operation_id=$3 AND outcome IN (0,2)",
+                    _ => "UPDATE tenancy_native_receipts SET outcome=?,evidence=? WHERE operation_id=? AND outcome IN (0,2)",
+                }).bind(event.outcome as i64).bind(i64::from(evidence.get())).bind(id.to_string()).update().await?;
+                if changed != 1 || by_operation(tx,id,self.version).await? != Some(event) {
+                    return Err(DatabaseEventError::CorruptEvent.into());
+                }
+                Ok(())
+            }).await
+        }.await)
+    }
+
     fn require_receipts(&self) -> laravel::Result<()> {
         if self.version < RECEIPT_VERSION {
             return Err(RegistryError::InvalidStore.into());
@@ -188,7 +237,11 @@ impl NativeRegistry {
         current: &RegistryRecord,
     ) -> laravel::Result<()> {
         self.require_receipts()?;
-        if for_tenant(tx, current).await?.iter().any(unresolved) {
+        if for_tenant(tx, current, self.version)
+            .await?
+            .iter()
+            .any(unresolved)
+        {
             return Err(DatabaseEventError::PendingReview.into());
         }
         Ok(())
@@ -200,7 +253,7 @@ impl NativeRegistry {
     pub async fn database_events(&self, id: &TenantId) -> laravel::Result<Vec<DatabaseEvent>> {
         self.require_receipts()?;
         self.transact(false, async |tx| match self.read(tx, id).await? {
-            Some(row) => for_tenant(tx, &row).await,
+            Some(row) => for_tenant(tx, &row, self.version).await,
             None => Ok(Vec::new()),
         })
         .await
@@ -241,16 +294,22 @@ impl NativeRegistry {
     ) -> laravel::Result<Recorded<T>> {
         self.require_receipts()?;
         self.check_revision(expected)?;
+        if self.version == super::ADMISSION_VERSION {
+            self.register_worker()?;
+        }
         if id.is_nil() {
             return Err(DatabaseEventError::InvalidId.into());
         }
         let replay = self.transact(true,async |tx| {
             let row = self.read(tx,expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
-            if let Some(event) = by_operation(tx,id).await? {
+            if let Some(event) = by_operation(tx,id,self.version).await? {
                 if &event.tenant != expected.tenant_id() || event.revision != expected.number() || event.operation != operation {
                     return Err(DatabaseEventError::ReusedId.into());
                 }
                 validate_history(&event, &row)?;
+                if event.outcome == DatabaseOutcome::ReviewedNoEffect {
+                    return Err(DatabaseEventError::ReusedId.into());
+                }
                 return if event.outcome == DatabaseOutcome::Succeeded { Ok(true) } else { Err(DatabaseEventError::PendingReview.into()) };
             }
             if row.revision()!=expected || row.is_active() == (operation==DatabaseOperation::Delete) {
@@ -262,7 +321,7 @@ impl NativeRegistry {
                 Driver::Postgres => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES($1,$2,$3,$4,$5,0,0)",
                 _ => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES(?,?,?,?,?,0,0)",
             }).bind(id.to_string()).bind(key(expected.tenant_id())).bind(hex(&expected.tenant_id().canonical_bytes())).bind(expected.number()).bind(operation as i64).statement().await?;
-            let event = by_operation(tx,id).await?.ok_or(DatabaseEventError::MissingEvent)?;
+            let event = by_operation(tx,id,self.version).await?.ok_or(DatabaseEventError::MissingEvent)?;
             if &event.tenant != expected.tenant_id() || event.revision != expected.number() || event.operation != operation || event.outcome != DatabaseOutcome::Pending {
                 return Err(DatabaseEventError::CorruptEvent.into());
             }
@@ -282,7 +341,7 @@ impl NativeRegistry {
             DatabaseOutcome::Unconfirmed
         };
         self.transact(true,async |tx| {
-            let event = by_operation(tx,id).await?.ok_or(DatabaseEventError::MissingEvent)?;
+            let event = by_operation(tx,id,self.version).await?.ok_or(DatabaseEventError::MissingEvent)?;
             if &event.tenant != expected.tenant_id() || event.revision != expected.number() || event.operation != operation || event.outcome != DatabaseOutcome::Pending {
                 return Err(DatabaseEventError::CorruptEvent.into());
             }
@@ -292,7 +351,7 @@ impl NativeRegistry {
                 Driver::Postgres => "UPDATE tenancy_native_receipts SET outcome=$1 WHERE operation_id=$2 AND outcome=0",
                 _ => "UPDATE tenancy_native_receipts SET outcome=? WHERE operation_id=? AND outcome=0",
             }).bind(outcome as i64).bind(id.to_string()).update().await?;
-            if updated != 1 || by_operation(tx,id).await?.is_none_or(|row| row.outcome != outcome) {
+            if updated != 1 || by_operation(tx,id,self.version).await?.is_none_or(|row| row.outcome != outcome) {
                 return Err(DatabaseEventError::CorruptEvent.into());
             }
             Ok(())

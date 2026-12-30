@@ -1,7 +1,52 @@
 use super::*;
+use crate::persistent_registry::fleet::{NativePool, SqliteFiles, SqliteTemplate};
+use std::sync::Arc;
+
+#[derive(Default)]
+struct Template {
+    pause: Option<Arc<tokio::sync::Notify>>,
+    fail: bool,
+}
+impl SqliteTemplate for Template {
+    async fn seed(&self, tx: &mut Transaction<'_>, _: &TenantMetadata) -> laravel::Result<()> {
+        tx.query("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
+            .statement()
+            .await?;
+        Ok(())
+    }
+    async fn personalize(
+        &self,
+        tx: &mut Transaction<'_>,
+        _: &TenantMetadata,
+    ) -> laravel::Result<()> {
+        tx.query("INSERT INTO sample VALUES(1)").statement().await?;
+        if self.fail {
+            return Err(RegistryError::InvalidGenerator.into());
+        }
+        if let Some(signal) = &self.pause {
+            signal.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+}
 use crate::persistent_registry::native::{NativeProtection, fixture};
 
 const WORKER_FILE: &str = "TENANCY_TEST_EXIT_DURING_NATIVE_WRITE";
+const APPLICATION: &str = "TENANCY_TEST_NATIVE_APPLICATION";
+
+fn child(config: &ConnectionConfig) -> laravel::Result<std::process::Command> {
+    let mut worker = std::process::Command::new(std::env::current_exe()?);
+    worker.args([
+        "--include-ignored",
+        "--exact",
+        std::thread::current().name().unwrap(),
+    ]);
+    if let laravel::config::database::Source::Sqlite(options) = &config.source {
+        worker.env("TENANCY_TEST_NATIVE_CENTRAL", &options.filename);
+    }
+    Ok(worker)
+}
 
 async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> laravel::Result<()> {
     use crate::durable::{NativeAdmission, run_durable_tenant};
@@ -16,7 +61,21 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
         let store =
             NativeRegistry::open_for_admission(&protection, &issuer.verifier(), &config, &[])
                 .await?;
-        let admission = NativeAdmission::new(issuer.clone(), std::sync::Arc::new(store))?;
+        // This child has not registered yet. The other process alone must block review.
+        let stale = store.get(&TenantId::from_key("77")?).await?.unwrap();
+        let review = crate::persistent_registry::Reconciliation {
+            operator: 1,
+            evidence: 2,
+        };
+        assert_eq!(
+            store
+                .reconcile_stopped_workers(stale.revision(), review)
+                .await
+                .unwrap_err()
+                .downcast_ref::<RegistryError>(),
+            Some(&RegistryError::DrainPending)
+        );
+        let admission = NativeAdmission::new(issuer.clone(), Arc::new(store))?;
         let grant = admission.authorize(admission.observe(&tenant).await?)?;
         let catalog = bind(&admission, vec![(tenant, "second".into(), path)], false).await?;
         Ok::<_, laravel::Error>((catalog, grant))
@@ -31,6 +90,10 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
                         .await?,
                     1
                 );
+                println!("transaction open");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                assert_eq!(line, "exit\n");
                 // Exit without polling commit or dropping the scope and transaction.
                 std::process::exit(73);
             })
@@ -40,11 +103,16 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
 }
 
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
-    let trusted = tempfile::tempdir()?;
-    let slot = trusted.path().join("journal");
     if let Some(path) = std::env::var_os(WORKER_FILE) {
         return Box::pin(crash_worker(config, path.into())).await;
     }
+    let Some(root) = std::env::var_os(APPLICATION) else {
+        let trusted = tempfile::tempdir()?;
+        let status = child(&config)?.env(APPLICATION, trusted.path()).status()?;
+        assert_eq!(status.code(), Some(74));
+        return Box::pin(recover(&config, trusted.path())).await;
+    };
+    let slot = std::path::PathBuf::from(root).join("journal");
     let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let a = Authority::new();
     let tenant: TenantId = "pending-receipt".parse()?;
@@ -87,8 +155,184 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await??;
     Box::pin(provisioning(&a, &registry, &protection, &config)).await?;
     Box::pin(exercise_admission(
-        protection, slot, a, registry, &config, &tenant,
+        protection.clone(),
+        slot.clone(),
+        a.clone(),
+        registry,
+        &config,
+        &tenant,
     ))
+    .await?;
+    run_central(a.grant_central()?, async {
+        let registry =
+            NativeRegistry::open_for_admission(&protection, &a.verifier(), &config, &[]).await?;
+        let row = registry
+            .create(&"applied".parse()?, &TenantMetadata::default())
+            .await?;
+        registry
+            .record_trusted_database_operation::<()>(
+                row.revision(),
+                "018f0000-0000-7000-8000-000000000018".parse()?,
+                DatabaseOperation::Seed,
+                async {
+                    std::fs::write(slot.with_extension("effect"), b"once")?;
+                    std::process::exit(74)
+                },
+            )
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?
+}
+
+async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::Result<()> {
+    use crate::durable::{NativeAdmission, run_durable_tenant};
+    use crate::persistent_registry::{Reconciliation, native::NativePendingState};
+    let issuer = Authority::new();
+    let one = TenantId::from_key("77")?;
+    let two = TenantId::from_key(&77_i64)?;
+    issuer.activate(&one)?;
+    let protection = NativeProtection::load(&root.join("journal"), fixture::writer(config)?)?;
+    let review = Reconciliation {
+        operator: 7,
+        evidence: 81,
+    };
+    let (catalog, grant) = run_central(issuer.grant_central()?, async {
+        let registry = std::sync::Arc::new(
+            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
+                .await?,
+        );
+        for id in [&one, &two] {
+            let row = registry.get(id).await?.unwrap();
+            assert_eq!(registry.drain_status(id).await?.stale, 2);
+            assert!(
+                registry
+                    .reconcile_stopped_workers(
+                        row.revision(),
+                        Reconciliation {
+                            operator: 0,
+                            ..review
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                registry
+                    .reconcile_stopped_workers(row.revision(), review)
+                    .await?,
+                2
+            );
+            assert!(
+                registry
+                    .reconcile_stopped_workers(row.revision(), review)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(registry.drain_status(id).await?.stale, 0);
+        }
+        assert!(registry.in_maintenance(&one).await?);
+        let row = registry.get(&one).await?.unwrap();
+        registry.set_maintenance(row.revision(), false).await?;
+        let pending = registry.allocation(&"interrupted-pool".parse()?).await?;
+        assert_eq!(pending.state(), NativePendingState::Personalizing);
+        let failed = registry.reconcile_pending(&pending, review).await?;
+        assert_eq!(failed.state(), NativePendingState::Failed);
+        assert!(registry.reconcile_pending(&pending, review).await.is_err());
+        assert!(registry.get(pending.tenant_id()).await?.is_none());
+        assert_eq!(std::fs::read(root.join("journal.effect"))?, b"once");
+        for (name, before, decision) in [
+            (
+                "pending-receipt",
+                DatabaseOutcome::Unconfirmed,
+                ReviewedOutcome::NoEffect,
+            ),
+            (
+                "applied",
+                DatabaseOutcome::Pending,
+                ReviewedOutcome::Applied,
+            ),
+        ] {
+            let id = name.parse()?;
+            let row = registry.get(&id).await?.unwrap();
+            let event = registry.database_events(&id).await?.pop().unwrap();
+            assert_eq!(event.outcome, before);
+            assert!(registry.rotate(row.revision()).await.is_err());
+            registry
+                .review_database_event(row.revision(), event.operation_id, decision, 81.try_into()?)
+                .await?;
+            assert!(
+                registry
+                    .review_database_event(
+                        row.revision(),
+                        event.operation_id,
+                        decision,
+                        81.try_into()?
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                registry.database_events(&id).await?[0].review_evidence,
+                Some(81)
+            );
+        }
+        let admission = NativeAdmission::new(issuer.clone(), registry.clone())?;
+        assert!(admission.observe(&two).await.is_err());
+        let directory = root.join("pool");
+        let pool = NativePool::open(
+            &admission,
+            SqliteFiles::native(&admission, &directory, "v1", Template::default())?,
+        )?;
+        pool.prune(&failed).await?;
+        assert_eq!(
+            registry.allocation(pending.tenant_id()).await?.state(),
+            NativePendingState::Cleaned
+        );
+        assert_eq!(directory.read_dir()?.count(), 0);
+        for name in ["pending-receipt", "applied"] {
+            let id = name.parse()?;
+            let row = registry.get(&id).await?.unwrap();
+            let event = registry.database_events(&id).await?.pop().unwrap();
+            let replay = registry
+                .record_trusted_database_operation::<()>(
+                    row.revision(),
+                    event.operation_id,
+                    event.operation,
+                    async { panic!("review replayed an effect") },
+                )
+                .await;
+            if name == "applied" {
+                assert_eq!(replay?, Recorded::AlreadyCompleted);
+            } else {
+                assert_eq!(
+                    replay.unwrap_err().downcast_ref::<DatabaseEventError>(),
+                    Some(&DatabaseEventError::ReusedId)
+                );
+            }
+        }
+        let catalog = bind(
+            &admission,
+            vec![(one.clone(), "first".into(), root.join("first"))],
+            false,
+        )
+        .await?;
+        let grant = admission.authorize(admission.observe(&one).await?)?;
+        Ok::<_, laravel::Error>((catalog, grant))
+    })
+    .await??;
+    run_durable_tenant(grant, async {
+        assert_eq!(
+            catalog
+                .current()?
+                .find::<Marker>("records", 1)
+                .await?
+                .unwrap()
+                .marker,
+            "updated"
+        );
+        Ok(())
+    })
     .await
 }
 
@@ -101,42 +345,10 @@ async fn provisioning(
     use crate::{
         database::maintenance::{Migration, TenantMigrations},
         durable::NativeAdmission,
-        persistent_registry::{
-            fleet::{NativePool, SqliteFiles, SqliteTemplate},
-            native::NativePendingState,
-        },
+        persistent_registry::native::NativePendingState,
     };
-    use std::sync::Arc;
-
-    #[derive(Default)]
-    struct Template {
-        pause: Option<Arc<tokio::sync::Notify>>,
-        fail: bool,
-    }
-    impl SqliteTemplate for Template {
-        async fn seed(&self, tx: &mut Transaction<'_>, _: &TenantMetadata) -> laravel::Result<()> {
-            tx.query("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
-                .statement()
-                .await?;
-            Ok(())
-        }
-        async fn personalize(
-            &self,
-            tx: &mut Transaction<'_>,
-            _: &TenantMetadata,
-        ) -> laravel::Result<()> {
-            tx.query("INSERT INTO sample VALUES(1)").statement().await?;
-            if self.fail {
-                return Err(RegistryError::InvalidGenerator.into());
-            }
-            if let Some(signal) = &self.pause {
-                signal.notify_one();
-                std::future::pending::<()>().await;
-            }
-            Ok(())
-        }
-    }
-    let root = tempfile::tempdir()?;
+    let root = std::path::PathBuf::from(std::env::var_os(APPLICATION).unwrap()).join("pool");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&root)?;
     let id: TenantId = "native-pool".parse()?;
     let spare: TenantId = "spare-pool".parse()?;
     issuer.activate(&id)?;
@@ -154,7 +366,7 @@ async fn provisioning(
             let signal = Arc::new(tokio::sync::Notify::new());
             let pool = NativePool::open(
                 &admission,
-                SqliteFiles::native(&admission, root.path(), "v1", Template {
+                SqliteFiles::native(&admission, &root, "v1", Template {
                     pause: Some(signal.clone()),
                     fail: false,
                 })?,
@@ -181,7 +393,7 @@ async fn provisioning(
             }
             let failed = NativePool::open(
                 &admission,
-                SqliteFiles::native(&admission, root.path(), "v2", Template {
+                SqliteFiles::native(&admission, &root, "v2", Template {
                     pause: None,
                     fail: true,
                 })?,
@@ -202,7 +414,7 @@ async fn provisioning(
         Box::pin(server_provisioning(issuer, &admission)).await?;
         let pool = NativePool::open(
             &admission,
-            SqliteFiles::native(&admission, root.path(), "v1", Template::default())?,
+            SqliteFiles::native(&admission, &root, "v1", Template::default())?,
         )?;
         let pending = initial.allocation(&"interrupted-pool".parse()?).await?;
         assert_eq!(pending.state(), NativePendingState::Personalizing);
@@ -266,7 +478,7 @@ async fn provisioning(
             panic!("unexpected command")
         }
     }
-    let directory = root.path().to_owned();
+    let directory = root.to_owned();
     let other_op = "018f0000-0000-7000-8000-000000000108".parse()?;
     let provider =
         ConfiguredTenancyProvider::native(protection, config, &[], &[id.clone(), second.clone()])
@@ -317,7 +529,7 @@ async fn provisioning(
         let admission = reopen().await?;
         let pool = NativePool::open(
             &admission,
-            SqliteFiles::native(&admission, root.path(), "v1", Template::default())?,
+            SqliteFiles::native(&admission, &root, "v1", Template::default())?,
         )?;
         assert_eq!(
             pool.migrate(maintenance.revision(), migration, &steps())
@@ -357,7 +569,7 @@ async fn provisioning(
             pool.delete_retired(retired.revision(), deletion).await?,
             Recorded::AlreadyCompleted
         );
-        assert_eq!(root.path().read_dir()?.count(), 1);
+        assert_eq!(root.read_dir()?.count(), 1);
         assert!(
             !reopen()
                 .await?
@@ -493,13 +705,14 @@ async fn exercise_admission(
         durable::{NativeAdmission, run_durable_tenant},
     };
     use std::sync::Arc;
-    let root = tempfile::tempdir()?;
+    let root = std::path::PathBuf::from(std::env::var_os(APPLICATION).unwrap());
+    let root = root.as_path();
     let one = TenantId::from_key("77")?;
     let two = TenantId::from_key(&77_i64)?;
     let mut files = Vec::new();
     for (id, name) in [(&one, "first"), (&two, "second")] {
         issuer.activate(id)?;
-        let path = root.path().join(name);
+        let path = root.join(name);
         if !matches!(
             target(name, &path)?.source,
             laravel::config::database::Source::Sqlite(_)
@@ -507,7 +720,7 @@ async fn exercise_admission(
             files.push((id.clone(), name.to_owned(), path));
             continue;
         }
-        let db = laravel::db::DatabaseManager::new(&Database::default(), root.path()).connect(
+        let db = laravel::db::DatabaseManager::new(&Database::default(), root).connect(
             ConnectionConfig::sqlite(SqliteOptions::new().filename(&path).create_if_missing(true)),
         )?;
         db.query("CREATE TABLE records(id INTEGER PRIMARY KEY, marker TEXT NOT NULL)")
@@ -722,7 +935,7 @@ async fn exercise_admission(
     }
     drop(cancelled);
     run_central(issuer.grant_central()?, async {
-        peer.rotate(rotated.revision()).await?;
+        peer.set_maintenance(rotated.revision(), true).await?;
         let status = peer.drain_status(&one).await?;
         assert_eq!(
             (status.executions, status.operations, status.stale),
@@ -736,21 +949,44 @@ async fn exercise_admission(
     })
     .await;
     assert!(denied.is_err());
-    let path = root.path().join("second");
-    let mut worker = std::process::Command::new(std::env::current_exe()?);
-    worker
-        .args([
-            "--include-ignored",
-            "--exact",
-            std::thread::current().name().unwrap(),
-        ])
+    let path = root.join("second");
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
+    let mut worker = child(config)?
+        .arg("--nocapture")
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
         .env(WORKER_FILE, &path)
-        .env("TENANCY_TEST_JOURNAL", slot);
-    if let laravel::config::database::Source::Sqlite(options) = &config.source {
-        worker.env("TENANCY_TEST_NATIVE_CENTRAL", &options.filename);
+        .env("TENANCY_TEST_JOURNAL", slot)
+        .spawn()?;
+    let mut output = std::io::BufReader::new(worker.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            output.read_line(&mut line)?,
+            0,
+            "worker exited before opening transaction"
+        );
+        if line.ends_with("transaction open\n") {
+            break;
+        }
     }
-    assert_eq!(worker.status()?.code(), Some(73));
-    let inspect = laravel::db::DatabaseManager::new(&Database::default(), root.path())
+    run_durable_tenant(grant(&two).await?, async {
+        assert_eq!(
+            fresh
+                .current()?
+                .find::<Marker>("records", 1)
+                .await?
+                .unwrap()
+                .marker,
+            "second"
+        );
+        Ok(())
+    })
+    .await?;
+    worker.stdin.take().unwrap().write_all(b"exit\n")?;
+    assert_eq!(worker.wait()?.code(), Some(73));
+    let inspect = laravel::db::DatabaseManager::new(&Database::default(), root)
         .connect(target("second", &path)?)?;
     assert_eq!(
         inspect
@@ -779,7 +1015,20 @@ async fn exercise_admission(
     assert!(blocked.is_err());
     run_central(issuer.grant_central()?, async {
         let current = peer.get(&two).await?.unwrap();
-        peer.retire(current.revision()).await?;
+        let retired = peer.retire(current.revision()).await?;
+        assert_eq!(
+            peer.reconcile_stopped_workers(
+                retired.revision(),
+                crate::persistent_registry::Reconciliation {
+                    operator: 1,
+                    evidence: 1
+                }
+            )
+            .await
+            .unwrap_err()
+            .downcast_ref::<RegistryError>(),
+            Some(&RegistryError::DrainPending)
+        );
         assert!(admission.observe(&two).await.is_err());
         assert!(bind(&admission, files, false).await.is_err());
         assert_eq!(peer.drain_status(&two).await?.stale, 2);
@@ -906,7 +1155,7 @@ async fn bind(
 #[tokio::test]
 async fn native_sqlite_admission() -> laravel::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if std::env::var_os(WORKER_FILE).is_some() {
+    if std::env::var_os(APPLICATION).is_some() {
         let file = std::env::var("TENANCY_TEST_NATIVE_CENTRAL")?;
         return exercise(
             ConnectionConfig::sqlite(SqliteOptions::new().filename(file)),

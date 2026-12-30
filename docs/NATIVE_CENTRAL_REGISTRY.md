@@ -82,10 +82,48 @@ Do not use production data or an authoritative legacy tenant inventory.
    with the original candidate. Consume the grant with `run_durable_tenant`.
    Use the catalog's guarded connection for each operation.
 4. If admission or settlement fails, inspect the central records, leases
-   and receipts. Stop affected work. No timeout, local lock or operator
-   override releases native leases. There is no in-place downgrade. To
-   end a lab run, stop its workers and retain its isolated store for
-   review. Legacy installations need no schema or configuration change.
+   and receipts. Stop affected work and follow [offline recovery](#v5-offline-recovery).
+   Legacy installations need no schema or configuration change.
+
+### V5 offline recovery
+
+Use one Linux application host with a trusted local filesystem and a single
+[protection directory](#protected-startup-and-writes) per store. All application,
+command and queue processes must cooperate. V5 initialization creates a
+store-specific guard beside the journal. Admission and trusted effects retain
+the shared [worker lock](adr/0005-offline-reconciliation.md) until process exit.
+The limit of 256 participating stores per process includes legacy stores.
+Missing guards, including older experimental targets without one, require
+offline review. Never recreate the guard, mix worker versions, replace files
+or share this protocol across hosts or network mounts.
+
+1. Stop ingress and retry dispatch. Inspect the journal first. Resolve any
+   uncertain central commit through the existing protected recovery procedure.
+   Rotate or retire tenants with abandoned leases. Stop **all** participating
+   processes, including idle ones. Use a separate administration process with
+   the matching central grant, without constructing an admission handle.
+2. Authorize the operator for each target. Independently inspect database
+   sessions, physical resources and external effects. A local lock cannot
+   prove that server work has ended. Keep quarantine if anything is unknown.
+   Retain positive operator and evidence references in the incident record.
+3. Call `reconcile_stopped_workers` with the current revision and
+   `Reconciliation` only after every old lease is accounted for. A current
+   lease refuses the entire operation. The protection directory retains
+   `review-*` files with the lease set or provisioning decision. Protect
+   these private records. They document intent before mutation. After a
+   lost acknowledgement, inspect the journal and reread central state.
+4. Inspect `database_events` for pending and unconfirmed operations. On a
+   drained revision, `review_database_event` records evidence for applied
+   or no-effect outcomes. Applied IDs replay without executing. No-effect
+   IDs remain consumed. New work needs separate authorization and a new ID.
+5. For unpublished work, compare `pending_tenants` to the physical allocation.
+   `reconcile_pending` moves interrupted preparation or personalization to
+   failed. Use the ordinary binding-checked `prune` after recovery. Mark
+   interrupted cleaning complete only after independently verifying absence.
+   No review publishes a tenant or authorizes another physical attempt.
+6. Recheck drain status, receipts, tombstones and maintenance. End maintenance
+   explicitly when safe. Reopen the enrolled store, rebuild catalogs and
+   authorize fresh grants before resuming traffic.
 
 Run the [admission fixture](../src/persistent_registry/native/admission_tests.rs)
 with `cargo test --locked --all-features --lib native_sqlite_admission`.
@@ -231,14 +269,8 @@ effect again. The acknowledgement is not independent proof that storage
 was physically changed; native resource adapters still need integration.
 
 Read `database_events` in matching central scope after a restart.
-The absence of a process-local handle or a timestamp is not evidence all
-remote workers and native effects stopped. **No native release/reconcile
-method is exposed.** Legacy SQLite offline reconciliation uses a trusted
-local filesystem guard and cannot be transplanted to distributed server
-stores. Recovery release requires a reviewed deployment-wide worker and
-resource fence and independent physical-effect inspection. Until that
-gate exists, retain all uncertain receipts/leases and keep the native
-runtime disabled. Pending provisioning is not activated by receipts.
+V4 staging retains uncertain outcomes. Only a separately enrolled V5
+store supports [single-host offline review](#v5-offline-recovery).
 
 Run these new fixtures with disposable data only. For server tests create
 a fresh loopback database named `tenancy_native_receipts` with the same

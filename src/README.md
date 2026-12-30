@@ -7,6 +7,12 @@ reference. Obtain a new connection inside each grant, including retries for
 the same tenant. The [V5 fixture](persistent_registry/native/admission_tests.rs)
 exercises this boundary independently of public provider activation.
 
+V5 admission and trusted effects reuse the process locks in
+[`recovery`](persistent_registry/recovery.rs). Offline decisions belong
+to the native lease, receipt and fleet modules. Follow the
+[single-host recovery procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery)
+before starting a replacement worker.
+
 The crate-private [configured provider](provider/configured.rs) builds
 `NativeAdmission` from trusted configuration and shares it with the gateway,
 report catalog, guarded queue, projection listener and fleet console.

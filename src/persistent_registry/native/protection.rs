@@ -94,6 +94,28 @@ fn target(config: &ConnectionConfig) -> laravel::Result<String> {
 }
 
 impl NativeProtection {
+    pub(super) fn worker_guard(&self, store: &str) -> laravel::Result<PathBuf> {
+        self.dir()?;
+        super::super::recovery::guard(&self.directory.join("state"), store, false)
+    }
+
+    // A durable authorization to reconcile, never proof of a committed change.
+    pub(super) fn record_review(&self, decision: impl serde::Serialize) -> laravel::Result<()> {
+        let dir = self.dir()?;
+        let path = self
+            .directory
+            .join(format!("review-{}", generation::new_registry_id()?));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(&serde_json::to_vec(&decision)?)?;
+        file.sync_all()?;
+        dir.sync_all()?;
+        Ok(())
+    }
+
     /// Operator-only first provisioning. Never recreate a lost journal.
     pub fn provision(path: &Path, writer: Option<ConnectionConfig>) -> laravel::Result<Self> {
         if !path.is_absolute() {
@@ -283,6 +305,9 @@ impl Locked {
     ) -> laravel::Result<String> {
         if self.state.is_some() {
             return Err(invalid());
+        }
+        if version == super::ADMISSION_VERSION {
+            super::super::recovery::guard(&self.path.join("state"), store, true)?;
         }
         let epoch = generation::new_registry_id()?;
         self.state = Some(IntegrityIncident {

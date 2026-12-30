@@ -1,5 +1,24 @@
 # Project status
 
+## Native reliability and recovery · 2026-12-30
+
+Phase 4 reuses the protected journal, serialized central transactions,
+process-lifetime worker locks, dedicated catalogs and allocation cleanup.
+V5 now supports [offline review](NATIVE_CENTRAL_REGISTRY.md#v5-offline-recovery)
+of abandoned leases, incomplete provisioning and uncertain database effects.
+Maintenance and tombstones survive reconciliation. Only independently
+verified outcomes may release quarantine.
+
+The local [native matrix](../tests/support/native_admission.sh) passed all
+16 central and dedicated database pairings on Linux with SQLite, PostgreSQL
+18.7, MySQL 9.7.4.1 and MariaDB 12.3.4. Each case used real application
+and worker process exits, a concurrent read during an uncommitted write,
+restart and fresh admission. [Recovery evidence](DURABLE_AUTHORITY_READINESS.md#recovery-evidence--2026-12-30)
+separates process exits from injected failures. The deployment boundary is
+one trusted application host. Independent verification of remote database
+quiescence remains an operator responsibility. Distributed recovery is
+unsupported and public `NativeDurable` activation remains disabled.
+
 ## Native application runtime · 2026-12-30
 
 In Phase 3 the configured provider opens the protected V5 registry and

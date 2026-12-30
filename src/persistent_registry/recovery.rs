@@ -76,28 +76,38 @@ impl SqliteRegistry {
 
     pub(crate) fn lock_stopped_workers(&self) -> laravel::Result<File> {
         self.authority.require_central()?;
-        let exclusive = checked_file(&self.guard, &self.registry_id)?;
-        exclusive
-            .try_lock()
-            .map_err(|_| RegistryError::DrainPending)?;
-        Ok(exclusive)
+        lock_stopped_workers(&self.guard, &self.registry_id)
     }
 
     pub(super) fn register_worker(&self) -> laravel::Result<()> {
-        let mut guards = WORKERS.lock().map_err(|_| RegistryError::InvalidStore)?;
-        if !guards.contains_key(&self.guard) {
-            // Never evict a live worker lock. Cap per-process file use.
-            if guards.len() >= 256 {
-                return Err(RegistryError::InvalidStore.into());
-            }
-            let file = checked_file(&self.guard, &self.registry_id)?;
-            file.try_lock_shared()
-                .map_err(|_| RegistryError::DrainPending)?;
-            guards.insert(self.guard.clone(), file);
-        }
-        Ok(())
+        register_worker(&self.guard, &self.registry_id)
     }
+}
 
+pub(super) fn lock_stopped_workers(path: &Path, id: &str) -> laravel::Result<File> {
+    let exclusive = checked_file(path, id)?;
+    exclusive
+        .try_lock()
+        .map_err(|_| RegistryError::DrainPending)?;
+    Ok(exclusive)
+}
+
+pub(super) fn register_worker(path: &Path, id: &str) -> laravel::Result<()> {
+    let mut guards = WORKERS.lock().map_err(|_| RegistryError::InvalidStore)?;
+    if !guards.contains_key(path) {
+        // Never evict a live worker lock. Cap per-process file use.
+        if guards.len() >= 256 {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        let file = checked_file(path, id)?;
+        file.try_lock_shared()
+            .map_err(|_| RegistryError::DrainPending)?;
+        guards.insert(path.to_owned(), file);
+    }
+    Ok(())
+}
+
+impl SqliteRegistry {
     /// Maintenance only. First rotate or retire, stop all durable workers and
     /// verify ALL effects of prior revisions against an external incident record.
     /// A successful archive releases stale leases without replaying any writes.

@@ -300,6 +300,40 @@ impl NativeRegistry {
             .await
     }
 
+    /// Offline V5 only. Verify external work has stopped. For Cleaning,
+    /// independently confirm the bound allocation is already absent.
+    /// Failed allocations still require the normal binding-checked prune.
+    pub async fn reconcile_pending(
+        &self,
+        expected: &NativePending,
+        review: crate::persistent_registry::Reconciliation,
+    ) -> laravel::Result<NativePending> {
+        use NativePendingState::*;
+        let attempt = self
+            .authority
+            .attempt(Action::Reconcile, Some(expected.tenant_id()), None);
+        attempt.finish(async {
+            let _exclusive = self.lock_stopped_workers()?;
+            if review.operator <= 0 || review.evidence <= 0 {
+                return Err(RegistryError::InvalidReview.into());
+            }
+            let next = match expected.state {
+                Preparing | Personalizing => Failed,
+                Cleaning => Cleaned,
+                _ => return Err(RegistryError::StaleRevision.into()),
+            };
+            if self.allocation(expected.tenant_id()).await? != *expected {
+                return Err(RegistryError::StaleRevision.into());
+            }
+            self.protection.record_review(serde_json::json!({
+                "store": self.store, "request": expected.request.to_string(), "revision": expected.revision,
+                "stage": expected.state as i64, "binding": expected.binding,
+                "operator": review.operator, "evidence": review.evidence
+            }))?;
+            self.advance_pending(expected,next,None).await
+        }.await)
+    }
+
     pub(crate) async fn allocation(&self, id: &TenantId) -> laravel::Result<NativePending> {
         self.admission_verifier()?;
         self.transact(false, async |tx| {

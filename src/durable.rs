@@ -139,6 +139,7 @@ impl NativeAdmission {
         if !authority.verifier().same(verifier) {
             return Err(ScopeError::Conflict.into());
         }
+        registry.register_worker()?;
         Ok(Self {
             authority,
             registry,
