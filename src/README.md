@@ -110,25 +110,22 @@ durable admission for a changing fleet.
 
 Enable `postgres` for PostgreSQL, or `mysql` for both MySQL and MariaDB.
 Keep the existing `Tenancy` section for exact permissions and optional SQLite
-files. Add a `provider::ServerTenancy` section with typed Laravel connection
+files. Use its `servers` list for typed Laravel connection
 options (one distinct database and restricted account per tenant):
 
 ```rust
 use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
-use rust_tenancy_lab::provider::ServerTenancy;
 
-// Inside the application's config callback (with the postgres feature).
-config.set(ServerTenancy {
-    tenants: vec![(
-        "school-a".into(),
-        ConnectionConfig::postgres(PostgresOptions::new()
-            .host("schools.example.test")
-            .database("school_a")
-            .username("school_a_reports")
-            .password(env.get::<String>("SCHOOL_A_REPORT_PASSWORD").expect("report password"))
-            .ssl_mode(SslMode::VerifyFull)),
-    )],
-});
+// In the generated config callback, before config.set(tenancy).
+tenancy.reports.servers.push((
+    "school-a".into(),
+    ConnectionConfig::postgres(PostgresOptions::new()
+        .host("schools.example.test")
+        .database("school_a")
+        .username("school_a_reports")
+        .password(env.get::<String>("SCHOOL_A_REPORT_PASSWORD").expect("report password"))
+        .ssl_mode(SslMode::VerifyFull)),
+));
 ```
 
 For MySQL use `ConnectionConfig::mysql(MySqlOptions::new()...)`; for MariaDB

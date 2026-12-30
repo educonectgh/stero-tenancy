@@ -12,6 +12,20 @@ coverage and final approval. Explicit initialization and protected enrollment
 remain mandatory. No upgrade, data transfer or recovery release is implicit.
 The owner must agree before retiring any transition gate.
 
+**Phase 5 implementation, 2026-12-30.** Application configuration no
+longer selects a registry. V4 inspection runs separately under an explicit
+central grant. The two `StoreFormat` operations require an exact marker
+and share the existing checks, audit and journal. V4 shadow imports remain
+ineligible for V5 admission. Reverting this API change requires reverting
+the calling code together with the package. It requires no SQL rewrite,
+journal replacement or migration ledger change.
+
+The public SQLite authority still owns operational state and recovery
+that the identity-only importer cannot transfer. Keep its runtime and
+the internal V5 binding separate until approved activation. Both use
+one report inventory and runtime builder. A standalone console can use
+that inventory without registering application models.
+
 **Base:** [PR #59](https://github.com/educonectgh/rust-tenancy-lab/pull/59),
 [PR #60](https://github.com/educonectgh/rust-tenancy-lab/pull/60),
 [ADR-003](0003-durable-central-registry.md),

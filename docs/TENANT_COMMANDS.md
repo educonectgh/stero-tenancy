@@ -13,6 +13,11 @@ Run `cargo run --locked -- list` to check registration without opening tenant da
 The operator application supplies its trusted registry, allowed operators and
 allocations. Installation alone grants nobody access.
 
+For `tenancy:run`, put SQLite targets in `reports.tenants`, typed server
+targets in `reports.servers` and exact operator grants in `reports.permissions`.
+The installer checks both lists for overlap with the central database.
+See [configuration](TENANCY_CONFIG.md#authority-and-report-bindings).
+
 | Command | Purpose |
 | --- | --- |
 | `tenancy:list --all` | List authorized active tenants. Use the printed ID for maintenance. |

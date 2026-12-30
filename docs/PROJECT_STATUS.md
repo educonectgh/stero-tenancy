@@ -1,5 +1,30 @@
 # Project status
 
+## Phase 5 consolidation · 2026-12-30
+
+Application boot no longer exposes authority modes or opens a staging
+store. [Report settings](TENANCY_CONFIG.md#authority-and-report-bindings)
+now group paths, typed server connections and permissions. Both console
+and application providers use the same report runtime. The public
+application authority and standalone console remain available while
+V5 activation is private. Earlier entries describe their original builds.
+
+[Administrative registry operations](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
+now take an explicit store format. The five published migrations,
+protected markers and recovery journals are unchanged. No existing data
+was converted. V4 shadow imports remain isolated from admission.
+[ADR-007](adr/0007-driver-independent-durable-contracts.md) records
+the remaining transition boundaries. All [readiness gates](DURABLE_AUTHORITY_READINESS.md)
+remain in force.
+
+Local verification passed the five workflow suites on their pinned
+toolchains, including PostgreSQL replica/TLS, MySQL and MariaDB replicas,
+Redis and the requirement filters. The serial installer run passed all
+13 default tests. The [native matrix](../tests/support/native_admission.sh)
+passed all 16 dedicated pairings and the published V4 fixtures passed
+on all four drivers. Run generated application fixtures serially when
+they share a Cargo target directory.
+
 ## Native reliability and recovery · 2026-12-30
 
 Phase 4 reuses the protected journal, serialized central transactions,

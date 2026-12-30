@@ -21,8 +21,20 @@ consumers and owner agreement on any change to gate 7.
 | 3 | Native V2 private execution/operation leases and V5 single-host worker recovery | Provider-wide fencing and distributed quiescence |
 | 4 | Native V3 pending reservation and maintenance | Physical verified provisioning/activation, replenishment/pool/cleanup, one-use exception parity |
 | 5 | Native V4 durable receipts and quarantine, V5 offline review of uncertain effects | Distributed worker and resource quiescence |
-| 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
+| 6 | Protected administrative inspection, generated IDs and published migrations | Native runtime/provider integration with independently selected central/tenant engines |
 | 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
+
+### Consolidation evidence · 2026-12-30
+
+The provider has no public registry selector. The compile-fail example
+on `TenancyConfig` checks that the V5 constructor remains private.
+The [V5 fixture](../src/persistent_registry/native/admission_tests.rs)
+also checks conflicting console installation at boot. The
+[receipt fixture](../src/persistent_registry/native/receipt_tests.rs)
+exercises V4 refusal under V5, central scope, quarantine and recovery
+through the shared administrative API. The [published fixture](../installer/tests/support/published.rs)
+checks all five migration identities and reopens the named connection.
+These checks do not retire any gate, including full-state transition.
 
 ### Recovery evidence · 2026-12-30
 
@@ -140,6 +152,5 @@ cargo test --locked --all-features --lib native_mariadb_legacy_shadow_import -- 
    destination, backup, rollback, one-authority cutover and stale-client
    refusal. Review that plan separately with the owner.
 
-Until these gates pass, `CentralRegistryMode::NativeDurable` must deny
-boot. No hosted CI was requested, no production access, deployment,
+Until these gates pass, public NativeDurable activation must remain unavailable. No hosted CI was requested, no production access, deployment,
 migration or cutover is authorized by this roadmap.

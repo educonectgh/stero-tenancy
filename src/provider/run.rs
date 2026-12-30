@@ -1,5 +1,5 @@
 //! Configured, read-only console work on existing tenant databases.
-use super::{DatabaseAdapter, TenancyConfig, TenancyProfile};
+use super::{TenancyConfig, TenancyProfile};
 use crate::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
@@ -25,19 +25,14 @@ impl Deref for ConfiguredTenantConnection {
     }
 }
 
-/// Laravel config section. Each canonical ID owns one distinct absolute SQLite path.
-#[derive(Clone)]
-pub struct Tenancy {
-    pub tenants: Vec<(String, PathBuf)>,
-    pub permissions: Vec<RunPermission>,
-}
-
-/// Optional server database bindings. Keep permissions in `Tenancy` and
-/// leave its SQLite list empty for server-only applications. Use typed
-/// Laravel PostgreSQL, MySQL or MariaDB connection options, not URLs.
+/// Dedicated read-only report targets and their exact command permissions.
 #[derive(Clone, Default)]
-pub struct ServerTenancy {
-    pub tenants: Vec<(String, ConnectionConfig)>,
+pub struct Tenancy {
+    /// Canonical IDs and absolute SQLite paths.
+    pub tenants: Vec<(String, PathBuf)>,
+    /// Typed Laravel PostgreSQL, MySQL or MariaDB connections.
+    pub servers: Vec<(String, ConnectionConfig)>,
+    pub permissions: Vec<RunPermission>,
 }
 
 type Dispatch = for<'a> fn(
@@ -107,40 +102,13 @@ impl Runtime {
     async fn build(
         native: Option<NativeAdmission>,
         config: &Tenancy,
-        servers: Option<&ServerTenancy>,
         profile: Option<&TenancyProfile>,
     ) -> Result<Self> {
-        // Legacy hosts without this section keep their explicit per-tenant
-        // bindings. New hosts must select an adapter before admitting work.
-        if let Some(profile) = profile {
-            let adapter = profile.database_adapter()?;
-            if adapter != DatabaseAdapter::Sqlite && !config.tenants.is_empty() {
-                return Err(ScopeError::Conflict.into());
-            }
-            for (_, connection) in servers.into_iter().flat_map(|s| &s.tenants) {
-                if adapter == DatabaseAdapter::Sqlite {
-                    return Err(ScopeError::Conflict.into());
-                }
-                adapter.validate_connection(connection)?;
-            }
-        }
         let authority = native
             .as_ref()
             .map_or_else(Authority::new, |a| a.issuer().clone());
-        let mut files = Vec::new();
         let mut ids = HashSet::new();
-        for (name, path) in &config.tenants {
-            let id = Self::parse_id(profile, name)?;
-            if !path.is_absolute() || !ids.insert(id.clone()) {
-                return Err(ScopeError::Conflict.into());
-            }
-            if native.is_none() {
-                authority.activate(&id)?;
-            }
-            files.push((id, name.clone(), path.clone()));
-        }
-        let mut server_ids = HashSet::new();
-        for (name, _) in servers.into_iter().flat_map(|s| &s.tenants) {
+        let mut bind = |name: &str| -> Result<TenantId> {
             let id = Self::parse_id(profile, name)?;
             if !ids.insert(id.clone()) {
                 return Err(ScopeError::Conflict.into());
@@ -148,6 +116,22 @@ impl Runtime {
             if native.is_none() {
                 authority.activate(&id)?;
             }
+            Ok(id)
+        };
+        let mut files = Vec::new();
+        for (name, path) in &config.tenants {
+            if !path.is_absolute() {
+                return Err(ScopeError::Conflict.into());
+            }
+            files.push((bind(name)?, name.clone(), path.clone()));
+        }
+        let mut server_ids = HashSet::new();
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        let mut servers = Vec::new();
+        for (name, _connection) in &config.servers {
+            let id = bind(name)?;
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            servers.push((id.clone(), name.clone(), _connection.clone()));
             server_ids.insert(id);
         }
         #[cfg(not(any(feature = "postgres", feature = "mysql")))]
@@ -171,18 +155,8 @@ impl Runtime {
                 None => TenantDatabases::sqlite(&verifier, files)?,
             },
             #[cfg(any(feature = "postgres", feature = "mysql"))]
-            servers: TenantDatabases::configured_servers(
-                &verifier,
-                native.as_ref(),
-                servers
-                    .into_iter()
-                    .flat_map(|s| &s.tenants)
-                    .map(|(name, config)| {
-                        Ok((Self::parse_id(profile, name)?, name.clone(), config.clone()))
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-            )
-            .await?,
+            servers: TenantDatabases::configured_servers(&verifier, native.as_ref(), servers)
+                .await?,
             native,
             server_ids,
             authority,
@@ -201,6 +175,22 @@ impl Runtime {
     }
 }
 
+fn reports(host: &laravel::config::Config) -> Result<(&Tenancy, Option<&TenancyProfile>)> {
+    let standalone = host.get::<Tenancy>();
+    let profile = host.get::<TenancyProfile>();
+    match host.get::<TenancyConfig>() {
+        Some(_) if standalone.is_some() || profile.is_some() => Err(ScopeError::Conflict.into()),
+        Some(config) => Ok((&config.reports, Some(&config.identity))),
+        None => {
+            let reports = standalone.ok_or(ScopeError::Missing)?;
+            if let Some(profile) = profile {
+                reports.validate_adapter(profile.database_adapter()?)?;
+            }
+            Ok((reports, profile))
+        }
+    }
+}
+
 pub(super) fn bind(app: &mut Registrar) {
     app.builder::<NativeBinding>();
     app.singleton(|app| async move {
@@ -215,39 +205,20 @@ pub(super) fn bind(app: &mut Registrar) {
                 host.get::<TenancyConfig>().map(|config| &config.database).unwrap_or(&settings),
                 &host.app.base_path,
             )).transpose()?;
-        if let Some(config) = app.config().get::<TenancyConfig>() {
-            if app.config().get::<Tenancy>().is_some()
-                || app.config().get::<ServerTenancy>().is_some()
-                || app.config().get::<TenancyProfile>().is_some()
-            {
-                return Err(ScopeError::Conflict.into());
-            }
+        let (reports, profile) = reports(host)?;
+        if let Some(config) = host.get::<TenancyConfig>() {
             config.validate_host_database(database, central_section, &host.app.base_path)?;
-            if let Some(central) = central.as_ref() {
-                super::configured::reject_report_overlap(central, &config.reports, Some(&config.servers))?;
-            }
-            let native = app.resolve::<NativeBinding>().await?.0.clone();
-            let build = Runtime::build(
-                native.clone(),
-                &config.reports,
-                Some(&config.servers),
-                Some(&config.identity),
-            );
-            // Laravel initializes singletons on a separate task. Enter central scope there.
-            return match native {
-                Some(admission) => run_central(admission.issuer().grant_central()?, build).await?,
-                None => build.await,
-            }.map_err(|_| std::io::Error::other("invalid tenancy report configuration or unavailable database").into());
         }
-        let config = app.config().get::<Tenancy>().ok_or(ScopeError::Missing)?;
-        let servers = app.config().get::<ServerTenancy>();
         if let Some(central) = central.as_ref() {
-            super::configured::reject_report_overlap(central, config, servers)?;
+            super::configured::reject_report_overlap(central, reports)?;
         }
-        let profile = app.config().get::<TenancyProfile>();
-        Runtime::build(None, config, servers, profile).await.map_err(|_| {
-            std::io::Error::other("invalid tenancy configuration, unavailable driver (enable postgres or mysql), or unavailable database").into()
-        })
+        let native = app.resolve::<NativeBinding>().await?.0.clone();
+        let build = Runtime::build(native.clone(), reports, profile);
+        // Laravel initializes singletons on a separate task. Enter central scope there.
+        match native {
+            Some(admission) => run_central(admission.issuer().grant_central()?, build).await?,
+            None => build.await,
+        }.map_err(|_| std::io::Error::other("invalid tenancy report configuration, unavailable driver (enable postgres or mysql), or unavailable database").into())
     });
     // Resolve afresh for each injection. A singleton connection could retain
     // the first command's owner across subsequent calls in the same host.
@@ -277,10 +248,7 @@ impl Run {
             return Err(ScopeError::Conflict.into());
         }
         let host = laravel::config();
-        let config = match host.get::<TenancyConfig>() {
-            Some(config) => &config.reports,
-            None => host.get::<Tenancy>().ok_or(ScopeError::Missing)?,
-        };
+        let (config, _) = reports(&host)?;
         let uid = rustix::process::getuid();
         let effective_uid = rustix::process::geteuid();
         let rule = config

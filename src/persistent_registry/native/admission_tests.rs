@@ -1,5 +1,7 @@
 use super::*;
 use crate::persistent_registry::fleet::{NativePool, SqliteFiles, SqliteTemplate};
+use crate::provider::TenancyConfig;
+use laravel::config::database::Database;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -58,9 +60,9 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
     let tenant = TenantId::from_key(&77_i64)?;
     issuer.activate(&tenant)?;
     let (catalog, grant) = run_central(issuer.grant_central()?, async {
-        let store =
-            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), &config, &[])
-                .await?;
+        let store = StoreFormat::Admission
+            .open(&protection, &issuer.verifier(), &config, &[])
+            .await?;
         // This child has not registered yet. The other process alone must block review.
         let stale = store.get(&TenantId::from_key("77")?).await?.unwrap();
         let review = crate::persistent_registry::Reconciliation {
@@ -127,12 +129,13 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         crate::queue::replay::install_native(&db).await?;
         crate::persistent_registry::sync::install_native(&db).await?;
         fixture::grant(&db).await?;
-        let registry =
-            NativeRegistry::initialize_for_admission(&protection, &a.verifier(), &config, &[])
-                .await?;
+        let registry = StoreFormat::Admission
+            .initialize(&protection, &a.verifier(), &config, &[])
+            .await?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::open_with_receipts(&protection, &a.verifier(), &config, &[])
+            StoreFormat::Receipts
+                .open(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -164,8 +167,9 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     ))
     .await?;
     run_central(a.grant_central()?, async {
-        let registry =
-            NativeRegistry::open_for_admission(&protection, &a.verifier(), &config, &[]).await?;
+        let registry = StoreFormat::Admission
+            .open(&protection, &a.verifier(), &config, &[])
+            .await?;
         let row = registry
             .create(&"applied".parse()?, &TenantMetadata::default())
             .await?;
@@ -199,7 +203,8 @@ async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::
     };
     let (catalog, grant) = run_central(issuer.grant_central()?, async {
         let registry = std::sync::Arc::new(
-            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
+            StoreFormat::Admission
+                .open(&protection, &issuer.verifier(), config, &[])
                 .await?,
         );
         for id in [&one, &two] {
@@ -355,8 +360,9 @@ async fn provisioning(
     let second: TenantId = "second-pool".parse()?;
     issuer.activate(&second)?;
     let reopen = async || -> laravel::Result<NativeAdmission> {
-        let store =
-            NativeRegistry::open_for_admission(protection, &issuer.verifier(), config, &[]).await?;
+        let store = StoreFormat::Admission
+            .open(protection, &issuer.verifier(), config, &[])
+            .await?;
         NativeAdmission::new(issuer.clone(), Arc::new(store))
     };
     let (maintenance,other)=run_central(issuer.grant_central()?,async{
@@ -478,6 +484,44 @@ async fn provisioning(
             panic!("unexpected command")
         }
     }
+    // A console registered before the native provider can carry an independent installer.
+    use crate::provider::{CentralSchema, Layout, TenancyConsoleProvider};
+    struct Unexpected;
+    impl CentralSchema for Unexpected {
+        async fn authorize(&self) -> laravel::Result<crate::CentralGrant> {
+            unreachable!()
+        }
+        async fn inspect(&self) -> laravel::Result<Layout> {
+            unreachable!()
+        }
+        async fn apply(&self, _: crate::provider::Migration) -> laravel::Result<()> {
+            unreachable!()
+        }
+    }
+    let isolated =
+        ConfiguredTenancyProvider::native(protection, config, &[], std::slice::from_ref(&id))
+            .await?;
+    let conflict = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_providers(move |providers| {
+            providers.add(
+                TenancyConsoleProvider::default()
+                    .with_schema(Authority::new().verifier(), Unexpected),
+            );
+            providers.add(isolated);
+        })
+        .with_config(|c, _| {
+            c.set(TenancyConfig::new(TenancyProfile::new::<
+                FixtureModel,
+                FixtureModel,
+            >(
+                DatabaseAdapter::Sqlite,
+                TenantKeyKind::Text,
+                IdGeneration::ModelAssigned,
+            )));
+        })
+        .create();
+    assert!(conflict.boot().await.is_err());
     let directory = root.to_owned();
     let other_op = "018f0000-0000-7000-8000-000000000108".parse()?;
     let provider =
@@ -744,7 +788,8 @@ async fn exercise_admission(
             .await?;
         registry.create(&two, &TenantMetadata::default()).await?;
         let peer = Arc::new(
-            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
+            StoreFormat::Admission
+                .open(&protection, &issuer.verifier(), config, &[])
                 .await?,
         );
         let independent = NativeAdmission::new(issuer.clone(), peer.clone())?;
@@ -998,9 +1043,9 @@ async fn exercise_admission(
     );
     inspect.close().await;
     run_central(issuer.grant_central()?, async {
-        let reopened =
-            NativeRegistry::open_for_admission(&protection, &issuer.verifier(), config, &[])
-                .await?;
+        let reopened = StoreFormat::Admission
+            .open(&protection, &issuer.verifier(), config, &[])
+            .await?;
         let current = reopened.get(&two).await?.unwrap();
         reopened.rotate(current.revision()).await?;
         let drain = reopened.drain_status(&two).await?;

@@ -28,6 +28,51 @@ const RECEIPT_VERSION: i64 = 4;
 // V4 accepts shadow imports. Never allow those stores to issue grants.
 const ADMISSION_VERSION: i64 = 5;
 
+/// Exact protected marker expected by an administrative operation.
+/// No format is inferred or upgraded. Only Admission permits runtime grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub enum StoreFormat {
+    Identity = VERSION,
+    Leases = LEASE_VERSION,
+    Fleet = FLEET_VERSION,
+    Receipts = RECEIPT_VERSION,
+    Admission = ADMISSION_VERSION,
+}
+
+impl StoreFormat {
+    /// Initialize only an empty, already migrated central schema. Native DDL
+    /// remains an explicit Laravel migration operation and is never run here.
+    pub async fn initialize(
+        self,
+        protection: &NativeProtection,
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<NativeRegistry> {
+        let attempt = authority.attempt(Action::Initialize, None, None);
+        attempt.finish(
+            NativeRegistry::try_initialize(protection, authority, central, tenants, self as i64)
+                .await,
+        )
+    }
+
+    /// Reopen without DDL, adoption or implicit initialization. Never select
+    /// this experimental store automatically in the durable runtime.
+    pub async fn open(
+        self,
+        protection: &NativeProtection,
+        authority: &AuthorityVerifier,
+        central: &ConnectionConfig,
+        tenants: &[ConnectionConfig],
+    ) -> laravel::Result<NativeRegistry> {
+        let attempt = authority.attempt(Action::Open, None, None);
+        attempt.finish(
+            NativeRegistry::try_open(protection, authority, central, tenants, self as i64).await,
+        )
+    }
+}
+
 mod fleet;
 mod leases;
 mod migration;
@@ -478,73 +523,6 @@ impl NativeRegistry {
         Ok(same_file::Handle::from_file(file.try_clone()?)? == same_file::Handle::from_path(path)?)
     }
 
-    /// Initialize only an empty, already migrated central schema. Native DDL
-    /// remains an explicit Laravel migration operation and is never run here.
-    pub async fn initialize(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Initialize, None, None);
-        attempt.finish(Self::try_initialize(protection, authority, central, tenants, VERSION).await)
-    }
-
-    /// Stage a fresh, explicitly selected native admission schema. The
-    /// additional migration must already exist and all four tables be empty.
-    /// This does not opt into protected runtime admission or upgrade V1 data.
-    pub async fn initialize_with_leases(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Initialize, None, None);
-        attempt.finish(
-            Self::try_initialize(protection, authority, central, tenants, LEASE_VERSION).await,
-        )
-    }
-
-    /// Explicit fresh native fleet staging store. No V1/V2 adoption.
-    pub async fn initialize_with_fleet(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Initialize, None, None);
-        attempt.finish(
-            Self::try_initialize(protection, authority, central, tenants, FLEET_VERSION).await,
-        )
-    }
-
-    /// Initialize a fresh, explicit native receipt staging store.
-    pub async fn initialize_with_receipts(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Initialize, None, None);
-        attempt.finish(
-            Self::try_initialize(protection, authority, central, tenants, RECEIPT_VERSION).await,
-        )
-    }
-
-    /// Initialize an empty, dedicated experimental V5 store. This uses the
-    /// five published migrations and never upgrades an existing marker.
-    pub async fn initialize_for_admission(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Initialize, None, None);
-        attempt.finish(
-            Self::try_initialize(protection, authority, central, tenants, ADMISSION_VERSION).await,
-        )
-    }
-
     async fn try_initialize(
         protection: &NativeProtection,
         authority: &AuthorityVerifier,
@@ -626,66 +604,6 @@ impl NativeRegistry {
             version,
             observer: None,
         })
-    }
-
-    /// Reopen without DDL, adoption or implicit initialization. Never select
-    /// this experimental store automatically in the durable runtime.
-    pub async fn open(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Open, None, None);
-        attempt.finish(Self::try_open(protection, authority, central, tenants, VERSION).await)
-    }
-
-    /// Reopen only an explicitly initialized lease-capable native schema.
-    /// V1 is refused rather than automatically migrated or adopted.
-    pub async fn open_with_leases(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Open, None, None);
-        attempt.finish(Self::try_open(protection, authority, central, tenants, LEASE_VERSION).await)
-    }
-
-    /// Reopen only an explicitly initialized V3 fleet staging store.
-    pub async fn open_with_fleet(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Open, None, None);
-        attempt.finish(Self::try_open(protection, authority, central, tenants, FLEET_VERSION).await)
-    }
-
-    /// Open only the explicit native receipt schema. No version cutover.
-    pub async fn open_with_receipts(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Open, None, None);
-        attempt
-            .finish(Self::try_open(protection, authority, central, tenants, RECEIPT_VERSION).await)
-    }
-
-    /// Reopen a V5 admission store. Reject staging and imported registries.
-    pub async fn open_for_admission(
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        central: &ConnectionConfig,
-        tenants: &[ConnectionConfig],
-    ) -> laravel::Result<Self> {
-        let attempt = authority.attempt(Action::Open, None, None);
-        attempt.finish(
-            Self::try_open(protection, authority, central, tenants, ADMISSION_VERSION).await,
-        )
     }
 
     async fn writer(

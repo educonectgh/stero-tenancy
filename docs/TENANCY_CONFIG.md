@@ -11,7 +11,7 @@ and validates the entire named extension selection before invoking factories.
 ## One application-owned settings file
 
 Use `TenancyConfig::new(profile)` and edit `database`, `identification`,
-`reports`, `servers` and `extensions`. The `database` section selects named
+`reports` and `extensions`. The `database` section selects named
 central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
 name prefix/suffix. Only the existing dedicated reports are automatically
 wired. A shared strategy requires an explicit PostgreSQL implementation.
@@ -31,30 +31,20 @@ overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
 
-### Temporary lab configuration
+### Authority and report bindings
 
-The owner approved a single built-in authority for the final provider.
-These settings describe the current development build. Do not select a
-staging registry to serve application traffic. The native boot restriction
-remains until the [readiness gates](DURABLE_AUTHORITY_READINESS.md) pass.
+The public runtime still uses the application's authority. Remove the
+former `database.central_registry` field from existing configurations.
+There is no public switch to enable NativeDurable. For isolated V4
+inspection, move the operation out of provider boot and follow
+[protected startup](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes).
+Supply every tenant target including templates. Never attach a staging
+copy to application traffic or a schema installer.
 
-`database.central_registry` defaults to `CentralRegistryMode::HostOwned`,
-preserving the application's existing authority. `NativeStaging` permits
-only a separate isolated, already initialized native V4 registry without
-tenant routes, report permissions, extensions or active schema installer.
-The central and tenant engines remain independent. In a trusted central
-operation, `TenancyConfig::open_native_staging(protection, verifier, database,
-tenant_inventory)` opens only that selected native store; supply the
-complete trusted physical tenant inventory, including any non-template
-targets. It validates typed connections and delegates to native target and
-marker checks. It never initializes, migrates, binds an admission service
-or selects a fallback. `NativeDurable` is a deliberate boot error until
-the physical resource and recovery gates pass, not an alias for staging.
-No provider boot is authorized to switch the current authority.
-Register the matching [protected staging bootstrap](NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
-and boot under the host's explicit central grant. A staging configuration
-alone cannot authorize a database open. Keep the host-owned selection
-during migration and one-time provisioning.
+Move typed server bindings from `servers.tenants` to `reports.servers`.
+Keep absolute SQLite paths in `reports.tenants` and exact command grants
+in `reports.permissions`. Each canonical tenant ID may occur only once
+across both target lists.
 
 For package-managed identity creation, `profile.create_generated_in`
 uses the shared central registry contract and the existing checked model
@@ -181,10 +171,10 @@ provisioners remain explicitly bound; their factories can use
 must retain their own physical identity, authorization and privilege checks.
 Receipts/leases still follow their existing reservation and recovery protocol.
 
-## Legacy profile API
+## Standalone console profile
 
-Existing hosts may keep separate `TenancyProfile`, `Tenancy` and `ServerTenancy`
-sections. Do not mix those sections with `TenancyConfig`. For example,
+Report-only console hosts can register `Tenancy` with an optional
+`TenancyProfile`. Move any separate server bindings into `Tenancy.servers`. Do not mix those sections with `TenancyConfig`. For example,
 with application-owned `School` and `SchoolDomain` implementing `TenantModel`
 and `TenantDomain` and returning UUID keys:
 
@@ -209,9 +199,9 @@ authority is inferred from the selected engine.
 | Adapter | Required Cargo feature | Static reporting bindings |
 | --- | --- | --- |
 | `Sqlite` | `sqlite` | Absolute paths in `Tenancy.tenants` |
-| `Postgres` | `postgres` | Typed PostgreSQL connections in `ServerTenancy.tenants` |
-| `MySql` | `mysql` | Typed MySQL connections in `ServerTenancy.tenants` |
-| `MariaDb` | `mysql` | Typed MariaDB connections in `ServerTenancy.tenants` |
+| `Postgres` | `postgres` | Typed PostgreSQL connections in `Tenancy.servers` |
+| `MySql` | `mysql` | Typed MySQL connections in `Tenancy.servers` |
+| `MariaDb` | `mysql` | Typed MariaDB connections in `Tenancy.servers` |
 
 When a profile is present, `tenancy:run` refuses unselected profiles, unavailable
 features, mismatched engines, mixed adapters and connection URLs before calling

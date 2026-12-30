@@ -53,7 +53,7 @@ pub fn databases() -> [ConnectionConfig; 3] {
     ["school75_central", "school75_a_db", "school75_b_db"].map(|name| connection(name, false))
 }
 pub fn configure(tenancy: &mut TenancyConfig) -> ConnectionConfig {
-    tenancy.servers.tenants = vec![(A.into(), connection("school75_a_db", true))];
+    tenancy.reports.servers = vec![(A.into(), connection("school75_a_db", true))];
     connection("school75_central", false)
 }
 fn allocations() -> [ServerAllocation; 2] {

@@ -12,9 +12,9 @@ use rust_tenancy_lab::{
     Authority, TenantKeyKind,
     persistent_registry::{
         BuiltinIdGenerator,
-        native::{NativeProtection, NativeRegistry},
+        native::{NativeProtection, StoreFormat},
     },
-    provider::{CentralRegistryMode, DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
+    provider::{DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
     run_central,
 };
 mod grants;
@@ -90,7 +90,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         let protection = NativeProtection::load(&journal, grants::writer(&owner)?)?;
         return run_central(authority.grant_central()?, async {
             let opened =
-                NativeRegistry::open_with_receipts(&protection, &authority.verifier(), &owner, &[])
+                StoreFormat::Receipts.open(&protection, &authority.verifier(), &owner, &[])
                     .await;
             if name == "blocked" {
                 assert!(opened.is_err());
@@ -143,16 +143,14 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         TenantKeyKind::Uuid,
         IdGeneration::Builtin(BuiltinIdGenerator::UuidV7),
     ));
-    settings.database.central_registry = CentralRegistryMode::NativeStaging;
     settings.database.central_connection = Some("central".into());
     settings.database.central_adapter = Some(adapter);
     run_central(authority.grant_central()?, async {
         let verifier = authority.verifier();
-        NativeRegistry::initialize_with_receipts(&protection, &verifier, &owner, &[]).await?;
+        StoreFormat::Receipts.initialize(&protection, &verifier, &owner, &[]).await?;
         let reloaded = NativeProtection::load(&journal, grants::writer(&owner)?)?;
-        let active = settings
-            .open_native_staging(&reloaded, &verifier, &database, &[])
-            .await?;
+        settings.validate_database_connections(&database)?;
+        let active = StoreFormat::Receipts.open(&reloaded, &verifier, &database.connections["central"], &[]).await?;
         assert_eq!(
             db.query("SELECT COUNT(*) FROM tenancy_meta WHERE schema_version=4 AND serial=0")
                 .scalar::<i64>()

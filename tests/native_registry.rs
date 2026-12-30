@@ -9,9 +9,7 @@ use laravel::{
 use rust_tenancy_lab::persistent_registry::native::NativeProtection;
 use rust_tenancy_lab::{
     Authority, TenantId, TenantRegistry,
-    persistent_registry::{
-        RegistryError, TenantIdGenerator, TenantMetadata, native::NativeRegistry,
-    },
+    persistent_registry::{RegistryError, TenantIdGenerator, TenantMetadata, native::StoreFormat},
     run_central, run_tenant,
 };
 
@@ -68,14 +66,14 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 assert!(restricted.query(sql).statement().await.is_err(),"{sql}");
             }
             let unsafe_config=NativeProtection::provision(&trusted.path().join("owner"),Some(config.clone()))?;
-            assert!(NativeRegistry::initialize(&unsafe_config,&verifier,&config,&[]).await.is_err());
+            assert!(StoreFormat::Identity.initialize(&unsafe_config,&verifier,&config,&[]).await.is_err());
         }
         if let laravel::config::database::Source::Sqlite(options) = &config.source {
             use std::os::unix::fs::PermissionsExt;
             let path = &options.filename;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
             assert!(
-                NativeRegistry::initialize(&protection,&verifier, &config, &[])
+                StoreFormat::Identity.initialize(&protection,&verifier, &config, &[])
                     .await
                     .is_err()
             );
@@ -84,19 +82,19 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             std::os::unix::fs::symlink(path, &alias)?;
             let tenant = ConnectionConfig::sqlite(SqliteOptions::new().filename(alias));
             assert!(
-                NativeRegistry::initialize(&protection,&verifier, &config, &[tenant])
+                StoreFormat::Identity.initialize(&protection,&verifier, &config, &[tenant])
                     .await
                     .is_err()
             );
         }
         assert!(
-            NativeRegistry::initialize(&protection,&verifier, &config, std::slice::from_ref(&config))
+            StoreFormat::Identity.initialize(&protection,&verifier, &config, std::slice::from_ref(&config))
                 .await
                 .is_err()
         );
         let (first, other) = tokio::join!(
-            NativeRegistry::initialize(&protection,&verifier, &config, &[]),
-            NativeRegistry::initialize(&protection,&verifier, &config, &[]),
+            StoreFormat::Identity.initialize(&protection,&verifier, &config, &[]),
+            StoreFormat::Identity.initialize(&protection,&verifier, &config, &[]),
         );
         assert_ne!(
             first.is_ok(),
@@ -110,16 +108,16 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         if matches!(driver, Driver::MySql | Driver::MariaDb) {
             connection.query("REVOKE SELECT ON tenancy_meta FROM 'tenancy_writer'@'%'")
                 .unprepared().await?;
-            let result = NativeRegistry::open(&protection, &verifier, &config, &[]).await;
+            let result = StoreFormat::Identity.open(&protection, &verifier, &config, &[]).await;
             fixture::grant(&connection).await?;
             assert!(result.is_err(), "UPDATE(serial) alone must not allow boot");
         }
         assert!(
-            NativeRegistry::initialize(&protection,&verifier, &config, &[])
+            StoreFormat::Identity.initialize(&protection,&verifier, &config, &[])
                 .await
                 .is_err()
         );
-        let second = NativeRegistry::open(&protection,&verifier, &config, &[]).await?;
+        let second = StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await?;
         Ok::<_, laravel::Error>((registry, second))
     })
     .await??;
@@ -171,8 +169,9 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         tenants::migrate(&other).await?;
         domains::migrate(&other).await?;
         let other_guard = NativeProtection::provision(&trusted.path().join("other"), None)?;
-        let foreign =
-            NativeRegistry::initialize(&other_guard, &verifier, &other_config, &[]).await?;
+        let foreign = StoreFormat::Identity
+            .initialize(&other_guard, &verifier, &other_config, &[])
+            .await?;
         let replay = foreign.create(&a, &metadata).await?;
         assert_eq!(
             registry
@@ -397,12 +396,12 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         );
         let reviewed_reopen = async || {
             let incident = protection.incident(&verifier).await?.expect("durable quarantine");
-            assert!(NativeRegistry::open(&protection, &verifier, &config, &[]).await.is_err());
+            assert!(StoreFormat::Identity.open(&protection, &verifier, &config, &[]).await.is_err());
             assert!(protection.reconcile(&verifier, &config, &[], &incident, serial+1).await.is_err());
             protection.reconcile(&verifier, &config, &[], &incident, serial).await?;
             assert!(protection.reconcile(&verifier, &config, &[], &incident, serial).await.is_err());
             assert!(second.get(&b).await.is_err());
-            NativeRegistry::open(&protection, &verifier, &config, &[]).await
+            StoreFormat::Identity.open(&protection, &verifier, &config, &[]).await
         };
         // Simulate reviewed restoration only in this disposable test. The
         // previously quarantined handles must not silently resume.
@@ -421,28 +420,28 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             ("UPDATE tenancy_meta SET serial=serial+9","UPDATE tenancy_meta SET serial=serial-9"),
         ] {
             connection.query(change).statement().await?;
-            assert!(NativeRegistry::open(&fresh,&verifier,&config,&[]).await.is_err());
+            assert!(StoreFormat::Identity.open(&fresh,&verifier,&config,&[]).await.is_err());
             let incident=fresh.incident(&verifier).await?.unwrap();
             assert!(fresh.reconcile(&verifier,&config,&[],&incident,serial).await.is_err());
             connection.query(undo).statement().await?;
             fresh.reconcile(&verifier,&config,&[],&incident,serial).await?;
         }
         // Missing table can fail during the lock query before row decoding.
-        let live=NativeRegistry::open(&fresh,&verifier,&config,&[]).await?;
+        let live=StoreFormat::Identity.open(&fresh,&verifier,&config,&[]).await?;
         connection.query("ALTER TABLE tenancy_meta RENAME TO removed_meta").unprepared().await?;
         assert!(live.rotate(b1.revision()).await.is_err());
         connection.query("ALTER TABLE removed_meta RENAME TO tenancy_meta").unprepared().await?;
         assert!(live.get(&b).await.is_err());
         let incident=fresh.incident(&verifier).await?.unwrap();
         fresh.reconcile(&verifier,&config,&[],&incident,serial).await?;
-        let inspected=NativeRegistry::open(&fresh,&verifier,&config,&[]).await?;
+        let inspected=StoreFormat::Identity.open(&fresh,&verifier,&config,&[]).await?;
 
         connection
             .query("UPDATE tenancy_meta SET schema_version = schema_version + 1 WHERE singleton = 1")
             .statement()
             .await?;
         assert!(inspected.get(&b).await.is_err());
-        assert!(NativeRegistry::open(&protection,&verifier, &config, &[]).await.is_err());
+        assert!(StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await.is_err());
         connection
             .query("UPDATE tenancy_meta SET schema_version = schema_version - 1 WHERE singleton = 1")
             .statement()
@@ -455,7 +454,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             .statement()
             .await?;
         assert!(inspected.get(&b).await.is_err());
-        assert!(NativeRegistry::open(&protection,&verifier, &config, &[]).await.is_err());
+        assert!(StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await.is_err());
         connection
             .query("DELETE FROM tenancy_meta WHERE singleton = 2")
             .statement()
@@ -467,15 +466,15 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             .query("UPDATE tenancy_meta SET store_id = '00000000-0000-4000-8000-000000000001' WHERE singleton = 1")
             .statement()
             .await?;
-        assert!(NativeRegistry::open(&fresh,&verifier,&config,&[]).await.is_err());
+        assert!(StoreFormat::Identity.open(&fresh,&verifier,&config,&[]).await.is_err());
         assert!(inspected.get(&b).await.is_err());
         assert!(inspected.rotate(b1.revision()).await.is_err());
         connection
             .query("DELETE FROM tenancy_meta")
             .statement()
             .await?;
-        assert!(NativeRegistry::open(&protection,&verifier, &config, &[]).await.is_err());
-        assert!(NativeRegistry::initialize(&protection,&verifier, &config, &[]).await.is_err());
+        assert!(StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await.is_err());
+        assert!(StoreFormat::Identity.initialize(&protection,&verifier, &config, &[]).await.is_err());
         assert!(connection.schema().has_table("tenancy_meta").await?);
         Ok::<_, laravel::Error>(())
     })
@@ -505,7 +504,8 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             })
             .await?;
         assert!(
-            NativeRegistry::initialize(&protection, &verifier, &config, &[])
+            StoreFormat::Identity
+                .initialize(&protection, &verifier, &config, &[])
                 .await
                 .is_err()
         );
@@ -526,7 +526,8 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             .await?;
         // Interrupted upgrade: columns exist but the unique index is absent.
         assert!(
-            NativeRegistry::initialize(&protection, &verifier, &config, &[])
+            StoreFormat::Identity
+                .initialize(&protection, &verifier, &config, &[])
                 .await
                 .is_err()
         );
@@ -544,7 +545,9 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             })
             .await?;
         fixture::grant(&connection).await?;
-        let registry = NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
+        let registry = StoreFormat::Identity
+            .initialize(&protection, &verifier, &config, &[])
+            .await?;
         let tenant: TenantId = "legacy-upgrade".parse()?;
         let item = registry.create(&tenant, &TenantMetadata::default()).await?;
         let updated = registry
@@ -565,8 +568,12 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
             .statement()
             .await?;
         for result in [
-            NativeRegistry::open(&protection, &verifier, &config, &[]).await,
-            NativeRegistry::initialize(&protection, &verifier, &config, &[]).await,
+            StoreFormat::Identity
+                .open(&protection, &verifier, &config, &[])
+                .await,
+            StoreFormat::Identity
+                .initialize(&protection, &verifier, &config, &[])
+                .await,
         ] {
             let error = result.err().expect("mixed layouts must be refused");
             assert!(error.to_string().contains("legacy central registry schema"));
@@ -640,12 +647,14 @@ async fn sqlite_legacy_or_colliding_schema_refuses_ddl_and_marker() -> laravel::
         let issuer = Authority::new();
         run_central(issuer.grant_central()?, async {
             assert!(
-                NativeRegistry::initialize(&protection, &issuer.verifier(), &config, &[])
+                StoreFormat::Identity
+                    .initialize(&protection, &issuer.verifier(), &config, &[])
                     .await
                     .is_err()
             );
             assert!(
-                NativeRegistry::open(&protection, &issuer.verifier(), &config, &[])
+                StoreFormat::Identity
+                    .open(&protection, &issuer.verifier(), &config, &[])
                     .await
                     .is_err()
             );
@@ -673,7 +682,8 @@ async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
             .statement()
             .await?;
         assert!(
-            NativeRegistry::initialize(&protection, &issuer.verifier(), &config, &[])
+            StoreFormat::Identity
+                .initialize(&protection, &issuer.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -707,7 +717,9 @@ async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle(
         run_central(issuer.grant_central()?, async {
             tenants::migrate(&db).await?;
             domains::migrate(&db).await?;
-            let registry = NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
+            let registry = StoreFormat::Identity
+                .initialize(&protection, &verifier, &config, &[])
+                .await?;
             // Simulate an unauthorized schema change after a successful open.
             db.query(trigger).statement().await?;
             let id: TenantId = "unexpected-write".parse()?;
@@ -769,7 +781,9 @@ async fn check_quarantine(sql: &'static str) -> laravel::Result<()> {
     run_central(issuer.grant_central()?, async {
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
-        let registry = NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
+        let registry = StoreFormat::Identity
+            .initialize(&protection, &verifier, &config, &[])
+            .await?;
         let id: TenantId = "invalid-marker".parse()?;
         let store = db
             .query("SELECT store_id FROM tenancy_meta")
@@ -784,7 +798,8 @@ async fn check_quarantine(sql: &'static str) -> laravel::Result<()> {
             .await?;
         assert!(registry.get(&id).await.is_err(), "{sql}");
         assert!(
-            NativeRegistry::open(&protection, &verifier, &config, &[])
+            StoreFormat::Identity
+                .open(&protection, &verifier, &config, &[])
                 .await
                 .is_err(),
             "{sql}"
@@ -807,12 +822,15 @@ async fn reconciliation_cannot_resume_under_a_new_grant() -> laravel::Result<()>
     let incident = run_central(issuer.grant_central()?, async {
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
-        NativeRegistry::initialize(&protection, &verifier, &config, &[]).await?;
+        StoreFormat::Identity
+            .initialize(&protection, &verifier, &config, &[])
+            .await?;
         db.query("UPDATE tenancy_meta SET serial = 1")
             .statement()
             .await?;
         assert!(
-            NativeRegistry::open(&protection, &verifier, &config, &[])
+            StoreFormat::Identity
+                .open(&protection, &verifier, &config, &[])
                 .await
                 .is_err()
         );
@@ -988,7 +1006,9 @@ async fn empty_store_cannot_be_reenrolled_or_run_without_trusted_evidence() -> l
     run_central(issuer.grant_central()?, async {
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
-        let registry = NativeRegistry::initialize(&control, &verifier, &config, &[]).await?;
+        let registry = StoreFormat::Identity
+            .initialize(&control, &verifier, &config, &[])
+            .await?;
         let id: TenantId = "never-created".parse()?;
         let state = slot.join("state");
         let saved = slot.join("saved");
@@ -1000,24 +1020,28 @@ async fn empty_store_cannot_be_reenrolled_or_run_without_trusted_evidence() -> l
                 .is_err()
         );
         assert!(
-            NativeRegistry::open(&control, &verifier, &config, &[])
+            StoreFormat::Identity
+                .open(&control, &verifier, &config, &[])
                 .await
                 .is_err()
         );
         assert!(
-            NativeRegistry::initialize(&control, &verifier, &config, &[])
+            StoreFormat::Identity
+                .initialize(&control, &verifier, &config, &[])
                 .await
                 .is_err()
         );
         std::fs::rename(&saved, &state)?;
         db.query("DELETE FROM tenancy_meta").statement().await?;
         assert!(
-            NativeRegistry::initialize(&control, &verifier, &config, &[])
+            StoreFormat::Identity
+                .initialize(&control, &verifier, &config, &[])
                 .await
                 .is_err()
         );
         assert!(
-            NativeRegistry::open(&control, &verifier, &config, &[])
+            StoreFormat::Identity
+                .open(&control, &verifier, &config, &[])
                 .await
                 .is_err()
         );

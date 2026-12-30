@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_registry::native::{NativeProtection, fixture};
+use crate::persistent_registry::native::{NativeProtection, StoreFormat, fixture};
 use crate::{Authority, persistent_registry::TenantMetadata, run_central, run_tenant};
 use laravel::config::database::{ConnectionConfig, SqliteOptions};
 
@@ -37,23 +37,26 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         tenants::migrate(&connection).await?;
         domains::migrate(&connection).await?;
         assert!(
-            NativeRegistry::initialize_with_leases(&protection, &a.verifier(), &config, &[])
+            StoreFormat::Leases
+                .initialize(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         leases::migrate(&connection).await?;
         fixture::grant(&connection).await?;
-        let registry =
-            NativeRegistry::initialize_with_leases(&protection, &a.verifier(), &config, &[])
-                .await?;
+        let registry = StoreFormat::Leases
+            .initialize(&protection, &a.verifier(), &config, &[])
+            .await?;
         assert_eq!(registry.driver(), driver);
         assert!(
-            NativeRegistry::open(&protection, &a.verifier(), &config, &[])
+            StoreFormat::Identity
+                .open(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         assert!(
-            NativeRegistry::initialize_with_leases(&protection, &a.verifier(), &config, &[])
+            StoreFormat::Leases
+                .initialize(&protection, &a.verifier(), &config, &[])
                 .await
                 .is_err()
         );
@@ -63,7 +66,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await??;
     let second = run_central(
         b.grant_central()?,
-        NativeRegistry::open_with_leases(&protection, &b.verifier(), &config, &[]),
+        StoreFormat::Leases.open(&protection, &b.verifier(), &config, &[]),
     )
     .await??;
     let owner_a = a.verifier().snapshot_tenant(&id)?;
@@ -203,7 +206,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     let newest = run_central(b.grant_central()?, second.rotate(changed.revision())).await??;
     let reopened = run_central(
         b.grant_central()?,
-        NativeRegistry::open_with_leases(&protection, &b.verifier(), &config, &[]),
+        StoreFormat::Leases.open(&protection, &b.verifier(), &config, &[]),
     )
     .await??;
     let status = run_central(b.grant_central()?, reopened.drain_status(&id)).await??;
@@ -257,23 +260,28 @@ async fn native_sqlite_v1_cannot_be_adopted() -> laravel::Result<()> {
         let (db, _) = super::super::connect(&config, &[])?;
         tenants::migrate(&db).await?;
         domains::migrate(&db).await?;
-        let registry =
-            NativeRegistry::initialize(&protection, &issuer.verifier(), &config, &[]).await?;
+        let registry = StoreFormat::Identity
+            .initialize(&protection, &issuer.verifier(), &config, &[])
+            .await?;
         let id: TenantId = "kept".parse()?;
         let before = registry.create(&id, &TenantMetadata::default()).await?;
         leases::migrate(&db).await?;
         assert!(
-            NativeRegistry::open_with_leases(&protection, &issuer.verifier(), &config, &[])
+            StoreFormat::Leases
+                .open(&protection, &issuer.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         assert!(
-            NativeRegistry::initialize_with_leases(&protection, &issuer.verifier(), &config, &[])
+            StoreFormat::Leases
+                .initialize(&protection, &issuer.verifier(), &config, &[])
                 .await
                 .is_err()
         );
         assert!(registry.drain_status(&id).await.is_err());
-        let reopened = NativeRegistry::open(&protection, &issuer.verifier(), &config, &[]).await?;
+        let reopened = StoreFormat::Identity
+            .open(&protection, &issuer.verifier(), &config, &[])
+            .await?;
         assert_eq!(reopened.get(&id).await?, Some(before));
         Ok::<_, laravel::Error>(())
     })

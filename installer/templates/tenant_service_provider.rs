@@ -14,9 +14,6 @@ impl ServiceProvider for TenantServiceProvider {
         // database managers, resources, fleet and lifecycle registrations.
         // Configure .with_schema(verifier, authorized_schema) for an explicit
         // central schema adapter; do not register another console provider.
-        // NativeStaging is isolated, opened explicitly in trusted central
-        // scope via TenancyConfig::open_native_staging; do not bind it as
-        // runtime authority, mix it with legacy storage or auto-migrate it.
         providers.add(ConfiguredTenancyProvider::default());
     }
 

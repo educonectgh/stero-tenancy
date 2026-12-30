@@ -4,6 +4,7 @@ use rust_tenancy_lab::provider::{RunPermission, Tenancy};
 
 pub fn configure(config: &mut Config, env: &Env) {
     config.set(Tenancy {
+        servers: vec![],
         tenants: vec![
             (
                 "school-a".into(),

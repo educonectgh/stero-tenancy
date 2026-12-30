@@ -11,7 +11,7 @@ use laravel::{
 };
 use rust_tenancy_lab::{
     Authority, TenantId,
-    provider::{CentralTenancy, ServerTenancy, Tenancy, TenancyConsoleProvider},
+    provider::{CentralTenancy, Tenancy, TenancyConsoleProvider},
     run_tenant,
 };
 
@@ -45,9 +45,9 @@ fn host_with_env(
             }
             config.set(Tenancy {
                 tenants: files,
+                servers,
                 permissions: vec![],
             });
-            config.set(ServerTenancy { tenants: servers });
             config.set(CentralTenancy {
                 connection,
                 install_uids: uids,

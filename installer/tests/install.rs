@@ -159,7 +159,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
         .host("127.0.0.1").port({port}).username("postgres")
         .password("fixture-admin").ssl_mode(SslMode::Disable);
     let tenant = ConnectionConfig::postgres(options.clone().database("scaffold56_tenant"));
-    tenancy.servers.tenants.push(("school".into(), tenant.clone()));
+    tenancy.reports.servers.push(("school".into(), tenant.clone()));
     config.set(tenancy);
     let connection = match mode.as_str() {{
         "missing" => None,
@@ -251,7 +251,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
 #[tokio::test]
 async fn opens_published_registry() -> laravel::Result<()> {{
     use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
-    use rust_tenancy_lab::{{Authority, TenantId, run_central, persistent_registry::{{TenantMetadata, native::NativeRegistry}}}};
+    use rust_tenancy_lab::{{Authority, TenantId, run_central, persistent_registry::{{TenantMetadata, native::StoreFormat}}}};
     let central = ConnectionConfig::postgres(PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("postgres")
         .password("fixture-admin").database("scaffold56_central").ssl_mode(SslMode::Disable));
@@ -265,11 +265,11 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let issuer = Authority::new();
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
-        let registry = NativeRegistry::initialize_with_receipts(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let registry = StoreFormat::Receipts.initialize(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
         let id: TenantId = "published-fixture".parse()?;
         let record = registry.create(&id, &TenantMetadata::default()).await?;
         let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
-        let reopened = NativeRegistry::open_with_receipts(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
+        let reopened = StoreFormat::Receipts.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
         reopened.verify_current(record.revision()).await?;
         assert_eq!(reopened.resolve_domain("fixture.example.test").await?.unwrap().tenant_id(), &id);
         Ok::<_, laravel::Error>(())

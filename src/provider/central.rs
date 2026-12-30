@@ -1,5 +1,4 @@
 //! Opt-in installation against the application's configured central database.
-use super::ServerTenancy;
 use super::{DatabaseSettings, Layout, Migration, Tenancy, central_source};
 use crate::{Authority, AuthorityVerifier, ScopeError, current_tenant, run_central};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -177,10 +176,10 @@ pub(super) fn bind(app: &mut Registrar) {
                 )
                 .collect(),
             tenant_servers: config
-                .get::<ServerTenancy>()
+                .get::<Tenancy>()
                 .into_iter()
-                .chain(unified.map(|tenancy| &tenancy.servers))
-                .flat_map(|tenancy| &tenancy.tenants)
+                .chain(unified.map(|tenancy| &tenancy.reports))
+                .flat_map(|tenancy| &tenancy.servers)
                 .map(|(_, connection)| connection.clone())
                 .chain(template.cloned())
                 .collect(),

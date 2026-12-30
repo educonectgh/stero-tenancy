@@ -31,7 +31,7 @@ The internal Phase 3 provider takes the central connection, protection
 settings, target inventory and trusted tenant IDs. It opens the protected
 V5 registry, checks active enrollment and builds the issuer and admission
 handle privately. The provider rejects competing central configuration
-and staging or installation bindings. Laravel builds its report singleton
+and installation bindings. Laravel builds its report singleton
 on a separate task, so the catalog opens under an explicit central grant
 inside that task. A command still needs its exact operator, tenant and
 argument permission. An HTTP request still needs a policy decision.
@@ -67,9 +67,9 @@ Use a new disposable central store, the five published migration templates
 and existing dedicated tenant databases with stable, exclusive ownership.
 Do not use production data or an authoritative legacy tenant inventory.
 
-1. In matching central scope, call `NativeRegistry::initialize_for_admission`
+1. In matching central scope, call `StoreFormat::Admission.initialize`
    once with the typed central configuration and trusted target inventory.
-   Use `open_for_admission` for subsequent opens. Both verify the native
+   Use `StoreFormat::Admission.open` for subsequent opens. Both verify the native
    schema. V5 reuses V4's tables with a distinct marker so an old staging
    client cannot import shadow records or reopen it. Never change a marker.
 2. Hold the registry in an `Arc`. Bind `durable::NativeAdmission::new`
@@ -182,8 +182,8 @@ The host remains responsible for granting application table privileges.
 
 For fresh disposable stores only, review and apply
 `installer/templates/create_native_leases.rs` alongside the existing
-native central migrations. Use `NativeRegistry::initialize_with_leases`
-and `open_with_leases` explicitly. A V1 marker cannot open as V2, even
+native central migrations. Use `StoreFormat::Leases.initialize`
+and `StoreFormat::Leases.open` explicitly. A V1 marker cannot open as V2, even
 if the extra table has been added. V2 cannot open via V1 entry points.
 Initialization requires all four tables to be empty. No version change,
 reuse of an existing store, automatic migration, or fallback is provided.
@@ -227,7 +227,7 @@ and actual driver execution; no test success is implied by adding them.
 
 Apply the additional `create_native_fleet.rs` migration only to a fresh,
 dedicated disposable native store, and explicitly use
-`initialize_with_fleet` / `open_with_fleet`. Older marker versions do
+`StoreFormat::Fleet.initialize` / `StoreFormat::Fleet.open`. Older marker versions do
 not open as V3. A pending identity reservation binds the complete typed
 identity, exact request ID, profile and a nonsecret immutable placement
 digest. It is not an active tenant or a provisioned resource. Cancelled
@@ -257,7 +257,7 @@ remain separate gates.
 
 The additional `create_native_receipts.rs` template requires a fresh
 disposable native store explicitly initialized/opened with
-`initialize_with_receipts` / `open_with_receipts`. It does not upgrade
+`StoreFormat::Receipts.initialize` / `StoreFormat::Receipts.open`. It does not upgrade
 an existing marker. `record_trusted_database_operation` is an experimental
 central boundary for a trusted, lazy application effect that verifies its
 own physical target. It commits a pending receipt before polling the
@@ -295,7 +295,7 @@ migration or destructive changes.
   the dedicated central connection. The `tenant/` subdirectory is excluded
   by Laravel 0.7.0's nonrecursive migration discovery. Do not apply the central
   set to tenant databases or adopt existing tables.
-- Under explicit central authority, use `NativeRegistry::initialize` once against empty migrated tables, and `NativeRegistry::open` to reopen. Neither operation runs DDL.
+- Under explicit central authority, use `StoreFormat::Identity.initialize` once against empty migrated tables, and `StoreFormat::Identity.open` to reopen. Neither operation runs DDL.
 - Pass `(&protection, &verifier, &central_config, &tenant_configs)` to either constructor. Supply the complete trusted tenant target inventory, using an empty slice only when there are no tenant targets. Rebuild the registry when the inventory changes. The registry opens its own pool and checks the actual target inside each transaction. Configuration cannot discover undeclared targets or revoke grants.
 - Provide distinct database names and logins for tenant and central stores. The inspection connection requires ownership of public registry tables on PostgreSQL. MySQL and MariaDB require InnoDB and direct database-wide TRIGGER visibility for the inspector. Keep these privileges confined to the dedicated registry database.
 - For SQLite provision an existing owner-only file (0600) in a private directory (0700) using an absolute canonical path. Run untrusted tenant processes under separate Unix accounts. File permissions cannot isolate code running under the owner UID.
@@ -313,7 +313,7 @@ migration or destructive changes.
   write locks/increments this row inside the same transaction, fencing
   concurrent registry writers across pools. The UUID distinguishes revisions
   from different stores. The migration creates the table **empty**; only
-  explicitly authorized `NativeRegistry::initialize` can mint the marker.
+  explicitly authorized `StoreFormat::Identity.initialize` can mint the marker.
 
 ### Required, package-owned metadata — do not edit
 
@@ -327,8 +327,8 @@ upgrades and recovery require explicitly reviewed migrations/procedures.
 
 #### Protected startup and writes
 
-This changes the experimental native API for V1 through V5. Give every
-constructor a `&NativeProtection` first. Provision exactly one independent
+Import `persistent_registry::native::StoreFormat` for administrative work.
+Pass `&NativeProtection` first to both `initialize` and `open`. Provision exactly one independent
 slot for each new store. Configure every worker with the same absolute
 canonical path on a trusted local Unix filesystem. The directory belongs
 to a dedicated package account, outside SQL backups and the database
@@ -337,18 +337,18 @@ Only use a filesystem that supports process-wide advisory locking,
 atomic rename and directory fsync. Keep this experiment on one host.
 Do not use independent local slots for workers on different hosts.
 
-1. Publish and run the same five central migrations. Keep `HostOwned`
-   during setup. Only the explicit central initializer may insert a marker.
+1. Run the five published migrations on an empty, isolated V4 or V5
+   target. Only the explicit central initializer may insert a marker.
 2. Create `NativeProtection::provision(path, writer)?` once at an unused
    path. Use `None` for SQLite or `Some(restricted_connection)` on servers.
-   Initialize configured staging with `NativeRegistry::initialize_with_receipts`.
+   Call `StoreFormat::Receipts.initialize` for V4 under a central grant.
    The V5 experiment requires its own empty target and its own slot.
-3. At startup use `NativeProtection::load(path, writer)?`. Select
-   `NativeStaging` and register `ConfiguredTenancyProvider::default()
-   .with_native_staging(protection, verifier, inventory)`. Run provider boot
-   under the matching trusted central grant. A missing registration, failed
-   open or mismatch stops boot. The bootstrap issues no grants or DDL.
-   `NativeDurable` continues to deny startup.
+3. For subsequent V4 inspection load `NativeProtection::load(path, writer)?`.
+   In a separate administrative process under the matching central grant,
+   call `StoreFormat::Receipts.open(&protection, &verifier, &central, &targets).await?`.
+   Pass the typed central connection and complete trusted tenant inventory,
+   including templates. Stop on any error. No provider registration or
+   automatic enrollment is involved.
 4. Keep prior installations and evidence intact. An enrolled store with a
    missing or corrupt journal, or a pre-journal store, requires separate
    offline review. Never enroll by copying the current SQL marker.
@@ -472,7 +472,7 @@ with the same isolated test account, then run the matching legacy test:
 
 Run in a disposable local checkout. The installer tests create a fresh
 Laravel app, publish twice, run ordinary central migration twice, check
-the five original ledger names, initialize V4, reopen from configuration,
+the five original ledger names, initialize V4, reopen the named central target,
 and launch independent processes for concurrent writes and quarantine.
 Keep the V1 registry fixture separate.
 

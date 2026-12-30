@@ -2,14 +2,12 @@
 //! A selected facility must have a matching registered implementation. The
 //! package never treats a configuration setting as an authorization grant.
 
-use super::{
-    CentralSchema, DatabaseAdapter, ServerTenancy, Tenancy, TenancyConsoleProvider, TenancyProfile,
-};
+use super::{CentralSchema, DatabaseAdapter, Tenancy, TenancyConsoleProvider, TenancyProfile};
 use crate::{
     Authority, AuthorityVerifier, ScopeError,
     identification::{self, Directory, Gateway, Ingress, Policy},
     lifecycle::Pipeline,
-    persistent_registry::native::{NativeProtection, NativeRegistry},
+    persistent_registry::native::{NativeProtection, NativeRegistry, StoreFormat},
 };
 use laravel::{
     config::database::{ConnectionConfig, Database, Source},
@@ -25,19 +23,6 @@ pub enum DatabaseStrategy {
     SharedPostgresRows,
 }
 
-/// Configuration declares which central registry is intended; it never
-/// grants authority or silently switches between authoritative stores.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CentralRegistryMode {
-    /// Preserve the existing application-owned authority binding.
-    #[default]
-    HostOwned,
-    /// Explicit isolated V4 native inspection/staging, not runtime admission.
-    NativeStaging,
-    /// Reserved until the native runtime and recovery gates have passed.
-    NativeDurable,
-}
-
 /// Central and tenant connection names refer to the application's native
 /// database configuration; credentials stay in its protected configuration.
 /// Database factories consume these settings. A report-only host need not
@@ -48,7 +33,6 @@ pub struct DatabaseSettings {
     /// Optional check of the central engine, independently of the tenant
     /// engine. None accepts the resolved native central connection's driver.
     pub central_adapter: Option<DatabaseAdapter>,
-    pub central_registry: CentralRegistryMode,
     pub tenant_template: Option<String>,
     pub strategy: DatabaseStrategy,
     pub prefix: String,
@@ -60,7 +44,6 @@ impl Default for DatabaseSettings {
         Self {
             central_connection: None,
             central_adapter: None,
-            central_registry: CentralRegistryMode::HostOwned,
             tenant_template: None,
             strategy: DatabaseStrategy::Dedicated,
             prefix: "tenant_".into(),
@@ -116,6 +99,12 @@ impl Selection {
     }
 }
 
+/// Native durable activation is unavailable through application settings.
+/// ```compile_fail
+/// use rust_tenancy_lab::provider::ConfiguredTenancyProvider;
+/// let activate = ConfiguredTenancyProvider::native;
+/// ```
+///
 /// One application configuration for the package. No features are enabled
 /// implicitly and no database or authority is inferred from a default login.
 #[derive(Clone)]
@@ -124,9 +113,25 @@ pub struct TenancyConfig {
     pub database: DatabaseSettings,
     pub identification: Option<identification::Config>,
     pub reports: Tenancy,
-    pub servers: ServerTenancy,
     /// Ordered, explicitly enabled service/behavior implementations.
     pub extensions: Vec<Selection>,
+}
+
+impl Tenancy {
+    pub(super) fn validate_adapter(&self, adapter: DatabaseAdapter) -> laravel::Result<()> {
+        if adapter != DatabaseAdapter::Sqlite && !self.tenants.is_empty() {
+            return Err(invalid(
+                "SQLite report paths conflict with the selected adapter",
+            ));
+        }
+        for (_, connection) in &self.servers {
+            if adapter == DatabaseAdapter::Sqlite {
+                return Err(invalid("server report bindings conflict with SQLite"));
+            }
+            adapter.validate_connection(connection)?;
+        }
+        Ok(())
+    }
 }
 
 impl TenancyConfig {
@@ -135,11 +140,7 @@ impl TenancyConfig {
             identity,
             database: DatabaseSettings::default(),
             identification: None,
-            reports: Tenancy {
-                tenants: vec![],
-                permissions: vec![],
-            },
-            servers: ServerTenancy::default(),
+            reports: Tenancy::default(),
             extensions: vec![],
         }
     }
@@ -152,29 +153,6 @@ impl TenancyConfig {
 
     pub fn validate(&self) -> laravel::Result<()> {
         let adapter = self.identity.database_adapter()?;
-        match self.database.central_registry {
-            CentralRegistryMode::HostOwned => {}
-            CentralRegistryMode::NativeDurable => {
-                return Err(invalid(
-                    "native durable tenancy authority is not available; complete the resource and recovery verification gates before activation",
-                ));
-            }
-            CentralRegistryMode::NativeStaging => {
-                if self.database.central_adapter.is_none()
-                    || self.database.central_connection.is_none()
-                    || self.database.strategy != DatabaseStrategy::Dedicated
-                    || self.identification.is_some()
-                    || !self.extensions.is_empty()
-                    || !self.reports.tenants.is_empty()
-                    || !self.reports.permissions.is_empty()
-                    || !self.servers.tenants.is_empty()
-                {
-                    return Err(invalid(
-                        "native staging requires an isolated dedicated central connection and no tenancy runtime selections",
-                    ));
-                }
-            }
-        }
         let mut selected = HashSet::new();
         let mut single = HashSet::new();
         for entry in &self.extensions {
@@ -199,7 +177,7 @@ impl TenancyConfig {
             ));
         }
         if self.database.strategy != DatabaseStrategy::Dedicated
-            && (!self.reports.tenants.is_empty() || !self.servers.tenants.is_empty())
+            && (!self.reports.tenants.is_empty() || !self.reports.servers.is_empty())
         {
             return Err(invalid(
                 "static report bindings require dedicated databases",
@@ -237,10 +215,7 @@ impl TenancyConfig {
                 "central database adapter is unavailable; enable its Cargo driver feature",
             ));
         }
-        if self.database.tenant_template.is_some()
-            && self.database.central_registry != CentralRegistryMode::NativeStaging
-            && !self.enabled(Facility::Database)
-        {
+        if self.database.tenant_template.is_some() && !self.enabled(Facility::Database) {
             return Err(invalid(
                 "tenant template requires a registered database implementation",
             ));
@@ -262,18 +237,7 @@ impl TenancyConfig {
         if self.enabled(Facility::Redis) && !cfg!(feature = "redis") {
             return Err(invalid("enable the redis Cargo feature for Redis tenancy"));
         }
-        if adapter != DatabaseAdapter::Sqlite && !self.reports.tenants.is_empty() {
-            return Err(invalid(
-                "SQLite report paths conflict with the selected adapter",
-            ));
-        }
-        for (_, connection) in &self.servers.tenants {
-            if adapter == DatabaseAdapter::Sqlite {
-                return Err(invalid("server report bindings conflict with SQLite"));
-            }
-            adapter.validate_connection(connection)?;
-        }
-        Ok(())
+        self.reports.validate_adapter(adapter)
     }
 
     /// Validate actual typed Laravel connection definitions, without opening
@@ -306,7 +270,7 @@ impl TenancyConfig {
                 .tenant_template
                 .as_ref()
                 .and_then(|name| database.connections.get(name));
-            reject_report_overlap(&connection, &self.reports, Some(&self.servers))?;
+            reject_report_overlap(&connection, &self.reports)?;
             if template.is_some_and(|tenant| overlaps(&connection.source, &tenant.source)) {
                 return Err(overlapping_databases());
             }
@@ -320,56 +284,6 @@ impl TenancyConfig {
             validate_named_source(connection)?;
         }
         Ok(())
-    }
-
-    /// Open an already initialized isolated native V4 staging registry
-    /// using the configured central engine, independent of the tenant engine.
-    /// This explicitly requires a matching central grant and the complete
-    /// trusted tenant-target inventory. Never creates or migrates a store,
-    /// issues a grant, installs a service or selects a fallback. Not for
-    /// a host with active tenant runtime/resource bindings.
-    pub async fn open_native_staging(
-        &self,
-        protection: &NativeProtection,
-        authority: &AuthorityVerifier,
-        database: &Database,
-        tenant_inventory: &[ConnectionConfig],
-    ) -> laravel::Result<NativeRegistry> {
-        authority.require_central()?;
-        self.validate_database_connections(database)?;
-        if self.database.central_registry != CentralRegistryMode::NativeStaging {
-            return Err(invalid(
-                "select native staging explicitly; no central registry fallback",
-            ));
-        }
-        let name = self
-            .database
-            .central_connection
-            .as_ref()
-            .ok_or_else(|| invalid("missing central connection"))?;
-        let named = database
-            .connections
-            .get(name)
-            .ok_or_else(|| invalid("missing central connection"))?;
-        // Use the same strict URL normalization as the configuration check.
-        // Staging still requires an explicit name and never selects a default.
-        let central = super::central_source::normalize(named, None)?;
-        let mut targets = tenant_inventory.to_vec();
-        if let Some(name) = &self.database.tenant_template {
-            targets.push(
-                database
-                    .connections
-                    .get(name)
-                    .ok_or_else(|| invalid("missing tenant template"))?
-                    .clone(),
-            );
-        }
-        let tenant_adapter = self.identity.database_adapter()?;
-        for target in &targets {
-            tenant_adapter.validate_connection(target)?;
-            validate_named_source(target)?;
-        }
-        NativeRegistry::open_with_receipts(protection, authority, &central, &targets).await
     }
 
     pub(super) fn validate_host_database(
@@ -415,11 +329,10 @@ fn sqlite_overlap(central: &std::path::Path, tenant: &std::path::Path) -> bool {
 pub(super) fn reject_report_overlap(
     central: &ConnectionConfig,
     reports: &Tenancy,
-    servers: Option<&ServerTenancy>,
 ) -> laravel::Result<()> {
-    if servers
-        .into_iter()
-        .flat_map(|servers| &servers.tenants)
+    if reports
+        .servers
+        .iter()
         .any(|(_, tenant)| overlaps(&central.source, &tenant.source))
         || matches!(&central.source, Source::Sqlite(options) if reports.tenants.iter()
             .any(|(_, path)| sqlite_overlap(&options.filename, path)))
@@ -473,7 +386,6 @@ struct Extension {
 pub struct ConfiguredTenancyProvider {
     native: Option<crate::durable::NativeAdmission>,
     extensions: Vec<Extension>,
-    staging: Option<(NativeProtection, AuthorityVerifier, Vec<ConnectionConfig>)>,
     installer: Option<super::Installer>,
 }
 
@@ -483,18 +395,6 @@ struct RegistrationResult(Option<String>);
 struct ConfiguredProviderRegistered(bool);
 
 impl ConfiguredTenancyProvider {
-    /// Boot must run inside the matching trusted central grant. This check
-    /// never creates a marker, issues a grant or installs runtime services.
-    #[must_use]
-    pub fn with_native_staging(
-        mut self,
-        protection: NativeProtection,
-        verifier: AuthorityVerifier,
-        inventory: Vec<ConnectionConfig>,
-    ) -> Self {
-        self.staging = Some((protection, verifier, inventory));
-        self
-    }
     /// Supply the existing explicitly authorized schema adapter without
     /// registering a second console provider. This does not issue a grant.
     #[must_use]
@@ -563,13 +463,9 @@ impl ConfiguredTenancyProvider {
         let issuer = Authority::new();
         crate::run_central(issuer.grant_central()?, async {
             let registry = Arc::new(
-                NativeRegistry::open_for_admission(
-                    protection,
-                    &issuer.verifier(),
-                    central,
-                    inventory,
-                )
-                .await?,
+                StoreFormat::Admission
+                    .open(protection, &issuer.verifier(), central, inventory)
+                    .await?,
             );
             // Trust only the explicitly enrolled, active subset. Membership and
             // command permissions still have to be established at dispatch.
@@ -758,7 +654,6 @@ impl ServiceProvider for ConfiguredTenancyProvider {
             None => Err(invalid("missing TenancyConfig")),
             Some(config) => {
                 if app.config().get::<Tenancy>().is_some()
-                    || app.config().get::<ServerTenancy>().is_some()
                     || app.config().get::<TenancyProfile>().is_some()
                 {
                     Err(invalid(
@@ -767,13 +662,11 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                 } else {
                     self.selected(&config).and_then(|selected| {
                         if let Some(native) = &self.native {
-                            if config.database.central_registry != CentralRegistryMode::HostOwned
-                                || config.database.strategy != DatabaseStrategy::Dedicated
+                            if config.database.strategy != DatabaseStrategy::Dedicated
                                 || config.database.central_connection.is_some()
                                 || config.database.central_adapter.is_some()
                                 || app.config().get::<super::CentralTenancy>().is_some_and(super::CentralTenancy::is_configured)
                                 || self.installer.is_some()
-                                || self.staging.is_some()
                             {
                                 return Err(ScopeError::Conflict.into());
                             }
@@ -806,29 +699,11 @@ impl ServiceProvider for ConfiguredTenancyProvider {
             return Err(std::io::Error::other(message.clone()).into());
         }
         if self.native.is_some() {
+            // A separately registered console provider can also supply an installer.
+            if !app.resolve::<super::SchemaAdapters>().await?.0.is_empty() {
+                return Err(ScopeError::Conflict.into());
+            }
             app.resolve::<super::run::Runtime>().await?;
-        }
-        let config = app.config().get::<TenancyConfig>();
-        match (
-            config.filter(|c| c.database.central_registry == CentralRegistryMode::NativeStaging),
-            &self.staging,
-        ) {
-            (None, None) => {}
-            (Some(settings), Some((protection, verifier, inventory))) => {
-                let database = app
-                    .config()
-                    .get::<Database>()
-                    .ok_or_else(|| invalid("missing central connection"))?;
-                settings
-                    .open_native_staging(protection, verifier, database, inventory)
-                    .await
-                    .map_err(|_| invalid("native staging integrity check failed. Stop and inspect the central registry"))?;
-            }
-            _ => {
-                return Err(invalid(
-                    "explicit native staging registration and selection must match",
-                ));
-            }
         }
         Ok(())
     }

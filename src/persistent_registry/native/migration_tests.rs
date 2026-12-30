@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_registry::native::{NativeProtection, fixture};
+use crate::persistent_registry::native::{NativeProtection, StoreFormat, fixture};
 use crate::{
     Authority, TenantId,
     persistent_registry::{DatabaseOperation, TenantMetadata},
@@ -76,7 +76,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
         fixture::grant(&db).await?;
-        let target = NativeRegistry::initialize_with_receipts(&protection,&verifier, &config, &[]).await?;
+        let target = StoreFormat::Receipts.initialize(&protection,&verifier, &config, &[]).await?;
         assert_eq!(target.driver(), driver);
 
         let extended = SqliteRegistry::create_sqlite(&verifier, root.path().join("extended.sqlite")).await?;
@@ -173,7 +173,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .await
                 .is_err()
         );
-        let reopened = NativeRegistry::open_with_receipts(&protection,&verifier, &config, &[]).await?;
+        let reopened = StoreFormat::Receipts.open(&protection,&verifier, &config, &[]).await?;
         assert_eq!(reopened.get(&id).await?, Some(copied));
         Ok::<_, laravel::Error>(())
     })
