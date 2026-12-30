@@ -50,7 +50,7 @@ use crate::{
     AuthorityVerifier, ScopeError, TenantId,
     authority::TenantSnapshot,
     current_tenant,
-    durable::DurableExecution,
+    durable::{DurableExecution, NativeAdmission, RegistryHandle},
     persistent_registry::{RegistryError, RegistryRevision, SqliteRegistry},
     scope::{current_durable, require_owner, within_tenant},
 };
@@ -79,7 +79,7 @@ enum UpdateCount {
 
 #[derive(Clone)]
 struct ResourceFence {
-    registry: Arc<SqliteRegistry>,
+    registry: RegistryHandle,
     revision: RegistryRevision,
 }
 
@@ -144,7 +144,7 @@ impl TenantDatabases {
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
-        Self::open_durable_sqlite(registry, databases, true).await
+        Self::open_durable_sqlite(RegistryHandle::Legacy(registry), databases, true).await
     }
 
     /// Register a writable durable catalog. Old catalog revisions cannot
@@ -153,7 +153,35 @@ impl TenantDatabases {
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
     ) -> laravel::Result<Self> {
-        Self::open_durable_sqlite(registry, databases, false).await
+        Self::open_durable_sqlite(RegistryHandle::Legacy(registry), databases, false).await
+    }
+
+    /// Bind existing dedicated writable SQLite files to an experimental V5
+    /// central admission handle. Keep paths and ownership stable. No legacy
+    /// provisioning, maintenance, checkpoint or recovery is available here.
+    pub async fn sqlite_native_writable(
+        admission: &NativeAdmission,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_durable_sqlite(
+            RegistryHandle::Native(admission.registry().clone()),
+            databases,
+            false,
+        )
+        .await
+    }
+
+    /// Read-only variant of [Self::sqlite_native_writable].
+    pub async fn sqlite_native(
+        admission: &NativeAdmission,
+        databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
+    ) -> laravel::Result<Self> {
+        Self::open_durable_sqlite(
+            RegistryHandle::Native(admission.registry().clone()),
+            databases,
+            true,
+        )
+        .await
     }
 
     /// Checkpoint the file bound to a retired tenant and let SQLite clean up
@@ -168,11 +196,11 @@ impl TenantDatabases {
         let tenant = retired.tenant_id();
         let name = self.names.get(tenant).ok_or(ScopeError::Conflict)?;
         let fence = self.fences.get(name).ok_or(ScopeError::Conflict)?;
-        let attempt =
-            fence
-                .registry
-                .verifier()
-                .attempt(crate::audit::Action::Checkpoint, Some(tenant), None);
+        let attempt = fence.registry.legacy()?.verifier().attempt(
+            crate::audit::Action::Checkpoint,
+            Some(tenant),
+            None,
+        );
         attempt.finish(self.checkpoint_retired_file(name, fence, retired).await)
     }
 
@@ -182,7 +210,7 @@ impl TenantDatabases {
         fence: &ResourceFence,
         retired: &RegistryRevision,
     ) -> laravel::Result<()> {
-        let registry = &fence.registry;
+        let registry = fence.registry.legacy()?;
         let _exclusive = registry.lock_stopped_workers()?;
         self.verify_owned_file(name)?;
         let tenant = retired.tenant_id();
@@ -217,35 +245,43 @@ impl TenantDatabases {
     }
 
     async fn open_durable_sqlite(
-        registry: Arc<SqliteRegistry>,
+        registry: RegistryHandle,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
-        let attempt = registry
-            .verifier()
-            .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(Self::try_open_durable_sqlite(registry.clone(), databases, read_only).await)
+        let verifier = match &registry {
+            RegistryHandle::Legacy(store) => store.verifier(),
+            RegistryHandle::Native(store) => store.admission_verifier()?,
+        };
+        let attempt = verifier.attempt(crate::audit::Action::Catalog, None, None);
+        attempt
+            .finish(Self::try_open_durable_sqlite(&registry, verifier, databases, read_only).await)
     }
 
     async fn try_open_durable_sqlite(
-        registry: Arc<SqliteRegistry>,
+        registry: &RegistryHandle,
+        verifier: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        verifier.require_central()?;
         let databases: Vec<_> = databases.into_iter().collect();
         let mut fences = HashMap::new();
         for (tenant, name, path) in &databases {
-            if registry.is_registry_file(path)? {
+            let central = match registry {
+                RegistryHandle::Legacy(store) => store.is_registry_file(path)?,
+                RegistryHandle::Native(store) => store.is_registry_file(path)?,
+            };
+            if central {
                 return Err(ScopeError::Conflict.into());
             }
             fences.insert(
                 name.clone(),
-                ResourceFence::current(&registry, tenant).await?,
+                ResourceFence::current(registry, tenant).await?,
             );
         }
-        registry.verifier().require_central()?;
-        let mut catalog = Self::try_open_sqlite(registry.verifier(), databases, read_only)?;
+        verifier.require_central()?;
+        let mut catalog = Self::try_open_sqlite(verifier, databases, read_only)?;
         catalog.fences = fences;
         catalog.with_runtime_guards()
     }
@@ -457,12 +493,8 @@ impl TenantDatabases {
 }
 
 impl ResourceFence {
-    async fn current(registry: &Arc<SqliteRegistry>, tenant: &TenantId) -> laravel::Result<Self> {
-        let record = registry
-            .get(tenant)
-            .await?
-            .filter(|record| record.is_active())
-            .ok_or(RegistryError::StaleRevision)?;
+    async fn current(registry: &RegistryHandle, tenant: &TenantId) -> laravel::Result<Self> {
+        let record = registry.active(tenant).await?;
         Ok(Self {
             registry: registry.clone(),
             revision: record.revision().clone(),

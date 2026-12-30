@@ -30,6 +30,7 @@ struct Target {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MySqlProvisioningError {
     InvalidConfiguration,
+    MissingCreateDatabase,
     CreateUnconfirmed,
     SetupUnconfirmed,
     OwnershipUnverified,
@@ -43,6 +44,7 @@ impl fmt::Display for MySqlProvisioningError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidConfiguration => "invalid MySQL-compatible provisioning configuration",
+            Self::MissingCreateDatabase => "database provisioning requires direct CREATE on the target database and INSERT on its ownership table",
             Self::CreateUnconfirmed => "database creation is unconfirmed",
             Self::SetupUnconfirmed => "ownership record setup is unconfirmed",
             Self::OwnershipUnverified => "could not verify database ownership",
@@ -532,6 +534,25 @@ impl MySqlProvisioner {
         target: &Target,
     ) -> laravel::Result<()> {
         let database = &target.database;
+        connection
+            .transaction(async |tx| {
+                use crate::provider::central::mysql_direct_privilege;
+                if !mysql_direct_privilege(tx, database, None, "CREATE").await?
+                    || !mysql_direct_privilege(
+                        tx,
+                        database,
+                        Some("tenancy_lab_allocation"),
+                        "INSERT",
+                    )
+                    .await?
+                {
+                    return Err(MySqlProvisioningError::MissingCreateDatabase.into());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| MySqlProvisioningError::MissingCreateDatabase)?;
+        self.registry.verifier().require_central()?;
         execute(
             connection,
             format!("CREATE DATABASE `{database}` CHARACTER SET utf8mb4"),

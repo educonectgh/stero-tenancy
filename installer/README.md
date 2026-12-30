@@ -6,16 +6,18 @@ reconcile the files and each tenant's migration history before publishing.
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, two native central schema
-templates in `database/tenancy_migrations/central/`, and an empty
+`src/models/domain.rs`, `src/routes/tenant.rs`, five native central schema
+templates in `database/migrations/`, and an empty
 `database/migrations/tenant/` directory. Model and route modules are wired in
-the supported entry point; the route is not implicitly mounted. The central
-templates are staged outside the ordinary Laravel migration set until the
-driver-independent registry is reviewed and explicitly selected. Neither
-publishing nor provider boot executes database changes.
+the supported entry point; the route is not implicitly mounted. With the
+standard Laravel 0.7.0 `migrations!` registration, ordinary `migrate` discovers
+the central files, not the tenant subdirectory. Neither publishing nor provider
+boot executes database changes or initializes the registry.
 
-Existing customized config/provider/model/route/migration files are retained;
-an older generated provider can continue operating in legacy mode. Upgrade
+Existing customized config/provider/model/route files are retained;
+existing migration files are preserved, but conflicting executable migration
+content is reported before any source publication.
+An older generated provider can continue operating in legacy mode. Upgrade
 its config and provider together using the new templates; never silently replace
 explicit authorization or register an additional provider.
 
@@ -60,15 +62,76 @@ application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
 
+## Run the central registry migrations
+
+On a fresh, explicitly selected central database, inspect the published files
+and run Laravel's ordinary `migrate --database central` (substitute your
+configured central connection name). Do not run this migration set on tenant
+databases. The standard application already registers
+`laravel::db::migrations!(fn migrations = "database/migrations")` and passes
+`migrations()` to `with_migrations`; a custom/minimal host must do so itself.
+Ensure its `build.rs` watches `database/migrations` so new files are discovered
+on rebuild. Tenant files need their own explicit migration registration and
+authorized tenant lifecycle execution. The central files create `tenancy_meta`,
+`tenants`, `domains`, and the staged lease, fleet and receipt tables. They do not create `tenancy_fields`, mint a store
+ID, or change the selected durable authority.
+
+**Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
+owned by the tenancy package. Do not edit its published migration, add an
+application model for it, seed it, write to it, rename it, or remove it.
+Restrict access to the dedicated registry identity; authorized operators may
+inspect read-only. The package rejects detectable metadata corruption; see
+the [metadata integrity and recovery contract](../docs/NATIVE_CENTRAL_REGISTRY.md#required-package-owned-metadata--do-not-edit).
+
+## Existing installs
+
+The installer refuses the old `database/tenancy_migrations/` or
+`database/tenant_migrations/` directories, or conflicting files at the new
+central paths (including relocated old generated files). It cannot inspect a
+host's databases or migration ledger. Preserve the original files, inspect
+`migrate:status` and schema on every affected central target, and coordinate
+with the application owner before retrying:
+
+- If the old central migrations have **never** run anywhere, archive their
+  sources outside the registered path, move tenant migrations individually
+  into `database/migrations/tenant/` without changing filenames, remove the
+  obsolete empty directories, then publish the new templates. Preserve any
+  custom application edits for review.
+- If any migration has run or its status is uncertain, stop. Do not rename an
+  applied migration file, edit the ledger, drop tables, copy records into a
+  second store, or run `migrate:fresh`. Retain the original migration
+  identities and use a reviewed forward migration (see the
+  [native registry guide](../docs/NATIVE_CENTRAL_REGISTRY.md)).
+  Existing application config/provider files do not require republishing.
+
+If earlier directories are no longer present but old tables exist, the
+generated migrations reject collisions before creating registry tables.
+MySQL/MariaDB DDL can commit in stages; an interrupted first migration is an
+explicit conflict to reconcile, not an automatic retry or adoption.
+
 ## Enable central schema installation
 
 The generated provider supports package-owned installation through
 `CentralTenancy`. The scaffold starts with `CentralTenancy::default()`
-(no database and no authorized operators). In an already scaffolded
+(no override and no authorized operators). In an already scaffolded
 application, add the section manually; reinstall deliberately preserves
 your edited provider and config.
 
-For example, enable the package's `postgres` feature and put this inside
+If Laravel already configures the desired central database, including with
+`DB_CONNECTION` and `DATABASE_URL`, do not duplicate its connection:
+
+```rust
+config.set(CentralTenancy {
+    connection: None,
+    install_uids: vec![1000], // replace with the explicitly trusted operator UID
+});
+```
+
+Set `tenancy.database.central_connection` when the central database is not
+Laravel's configured default. Optionally set `central_adapter` to validate its
+engine, independently of tenant storage. No active tenant connection is used.
+
+For a separate restricted migration login, enable the package's `postgres` feature and put this inside
 `src/config/tenancy.rs`'s config callback (with `env: &Env`). Replace
 the database, login and UID with your own explicitly authorized values:
 
@@ -77,7 +140,9 @@ use laravel::config::database::{ConnectionConfig, PostgresOptions, SslMode};
 use rust_tenancy_lab::provider::CentralTenancy;
 
 config.set(CentralTenancy {
-    connection: env.get::<String>("CENTRAL_INSTALL_PASSWORD").ok().map(|password| {
+    connection: Some({
+        let password = env.get::<String>("CENTRAL_INSTALL_PASSWORD")
+            .expect("configure the central migration password");
         ConnectionConfig::postgres(PostgresOptions::new()
             .host("central.example.test")
             .database("application_central")
@@ -98,8 +163,10 @@ TLS. The same section accepts typed `ConnectionConfig::mysql(MySqlOptions)`
 or `ConnectionConfig::mariadb(MySqlOptions)` with the `mysql` feature, and
 `ConnectionConfig::sqlite(SqliteOptions::new().filename("/absolute/central.sqlite"))`
 with the default SQLite feature. The database/file must already exist.
-Never configure a tenant database as the central database, use a URL or
-add connection-routing overrides or startup SQL. Central and configured
+Never configure a tenant database as the central database or add
+connection-routing overrides or startup SQL. URL-backed central sources must
+use the supported options described in the configuration guide and verified
+TLS (explicit disable is allowed only for loopback fixtures). Central and configured
 tenant database names must be distinct within a server-driver family, and
 SQLite central and tenant files must be physically distinct. Protect the
 configuration, file paths and environment from untrusted callers.
@@ -119,11 +186,18 @@ tenant migrations. Existing V1 data is retained, V2 installs are no-ops,
 and an unexpected layout is rejected. Run offline without independent
 schema writers. The MySQL or MariaDB installation account needs a direct
 database-wide or global `TRIGGER` grant to verify trigger metadata before DDL.
+For a pending schema migration it additionally checks direct CREATE, ALTER and
+INSERT privileges before the first DDL. When MySQL enables partial revokes,
+use explicit database grants because global grants can hide restrictions.
+PostgreSQL checks public schema USAGE, CREATE for a missing table, and
+ownership rights for a pending ALTER. A current schema needs no ownership. A
+central-only PostgreSQL installer does not need CREATEDB. SQLite requires
+effective read/write file access and write/search directory access.
 PostgreSQL and SQLite use transactional DDL; MySQL and
 MariaDB can implicitly commit, so inspect the schema after interruption
 before retrying. Keep a separately authorized manual migration role for
-unrelated application schema. No default database, central registry
-creation or tenant provisioning is inferred.
+unrelated application schema. Selecting a configured Laravel default does not
+create the central registry or provision tenant databases.
 
 Applications with a custom `CentralSchema` adapter can still use
 `.with_schema(verifier, store)` instead. Leave the central config disabled

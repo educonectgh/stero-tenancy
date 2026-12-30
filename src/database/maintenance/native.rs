@@ -36,6 +36,12 @@ pub(crate) struct ScopedFiles<'a> {
     owner: TenantSnapshot,
 }
 
+impl ScopedFiles<'_> {
+    pub(super) fn grant(&self) -> Result<crate::TenantGrant, ScopeError> {
+        self.issuer.grant_tenant(self.owner.clone())
+    }
+}
+
 pub(crate) enum Steps<'a> {
     Laravel(ScopedFiles<'a>),
     Reversible(&'a [Migration]),
@@ -118,6 +124,10 @@ impl<'a> Plan<'a> {
         if scoped.owner.tenant_id() != tenant || !scoped.owner.issued_by(registry.verifier()) {
             return Some(Ok(Err(ScopeError::Conflict.into())));
         }
+        let grant = match scoped.grant() {
+            Ok(grant) => grant,
+            Err(error) => return Some(Ok(Err(error.into()))),
+        };
         let runner = Migrator {
             connection: connection.clone(),
             migrations: scoped.files,
@@ -138,10 +148,6 @@ impl<'a> Plan<'a> {
         if applied && !changes.is_empty() {
             // Use a separate Laravel context even for default db helpers in a
             // migration. Never inherit the host's central connection or providers.
-            let grant = match scoped.issuer.grant_tenant(scoped.owner.clone()) {
-                Ok(grant) => grant,
-                Err(error) => return Some(Ok(Err(error.into()))),
-            };
             let work = apply_native(&scoped.owner, tenant, &runner, &changes);
             if let Err(error) = run_tenant(grant, work)
                 .await
@@ -242,7 +248,10 @@ async fn pending(runner: &Migrator<'_>, tenant: &TenantId) -> laravel::Result<Ve
         // Seed receipts remain package-owned. Never import reversible history
         // or a compacted checkpoint by matching its name to a Laravel file.
         let owner = tenant.canonical_bytes();
-        if history.iter().any(|row| row.kind != 1 || row.owner != owner) {
+        if history
+            .iter()
+            .any(|row| row.kind != 1 || row.owner != owner)
+        {
             return Err(invalid(
                 "existing maintenance history requires explicit reconciliation",
             ));

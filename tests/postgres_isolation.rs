@@ -736,8 +736,9 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                     .await
                     .unwrap_err()
                     .downcast_ref(),
-                Some(&ProvisioningError::CreateUnconfirmed)
+                Some(&ProvisioningError::MissingCreateDatabase)
             );
+            assert_eq!(admin.query("SELECT count(*) FROM pg_catalog.pg_database WHERE datname='newtenant_a_db'").scalar::<i64>().await?, Some(0));
             registry.install_database_events().await?;
             let id = Uuid::from_u128(1);
             assert_eq!(

@@ -37,7 +37,12 @@ fn configure_schools(root: &Path) {
         include_str!("schools.rs").replace("UID: u32 = 0", &format!("UID: u32 = {uid}")),
     )
     .unwrap();
-    let main = root.join("src/main.rs");
+    let main = if root.join("src/lib.rs").exists() {
+        root.join("src/lib.rs")
+    } else {
+        root.join("src/main.rs")
+    };
+    fs::write(root.join("src/servers.rs"), include_str!("servers.rs")).unwrap();
     let entry = fs::read_to_string(&main).unwrap() + "\nmod schools;\n";
     fs::write(&main, &entry).unwrap();
     let provider = root.join("src/providers/tenant_service_provider.rs");
@@ -53,6 +58,8 @@ fn configure_schools(root: &Path) {
     );
     let settings = fs::read_to_string(&config)
         .unwrap()
+        .replace("CentralTenancy, DatabaseAdapter, ", "")
+        .replace("DatabaseAdapter::Sqlite,", "crate::schools::adapter(),")
         .replace(
             "config.set(tenancy);",
             "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
@@ -80,7 +87,10 @@ fn fresh_sqlite_consumer_runs_one_tenant_through_the_generated_provider() {
     let dir = fixture();
     let root = dir.path();
     let manifest = root.join("Cargo.toml");
-    let dependencies = r#"[dependencies]
+    let dependencies = r#"[features]
+servers = []
+[dependencies]
+tokio = {version = "1", features = ["macros", "rt"]}
 sha2 = "=0.11.3"
 rustix = { version = "=1.1.6", features = ["process"] }"#;
     let host = fs::read_to_string(&manifest)
@@ -96,6 +106,44 @@ rustix = { version = "=1.1.6", features = ["process"] }"#;
         main + "\nlaravel::db::migrations!(fn central_files = \"database/migrations\");\n",
     )
     .unwrap();
+    exercise(root, false);
+}
+
+#[test]
+#[ignore = "requires a clean Laravel Rust v0.7.0 source tree and disposable databases"]
+fn laravel_scaffold() {
+    let source = fs::canonicalize(std::env::var_os("TENANCY_SCAFFOLD").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    success(
+        Command::new("cp")
+            .arg("-R")
+            .arg(source.join("."))
+            .arg(root)
+            .output()
+            .unwrap(),
+    );
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let manifest = root.join("Cargo.toml");
+    let server = std::env::var("TENANCY_DRIVER").unwrap() != "sqlite";
+    let default = if server { r#""servers""# } else { "" };
+    let host = fs::read_to_string(&manifest).unwrap().replace(
+        "[dependencies]",
+        &format!(
+            r#"[features]
+default = [{default}]
+servers = []
+[dependencies]
+rust-tenancy-lab = {{ path = {package:?}, features = ["postgres", "mysql"] }}
+sha2 = "=0.11.3"
+rustix = {{ version = "=1.1.6", features = ["process"] }}"#
+        ),
+    );
+    fs::write(manifest, host).unwrap();
+    exercise(root, server);
+}
+
+fn exercise(root: &Path, server: bool) {
     fs::create_dir_all(root.join("database/migrations")).unwrap();
     fs::write(
         root.join("database/migrations/0000_central.rs"),
@@ -107,41 +155,63 @@ rustix = { version = "=1.1.6", features = ["process"] }"#;
     .unwrap();
     cargo(root, &["generate-lockfile"]);
     success(install(root));
-    let list = cargo(root, &["run", "--locked", "--", "list"]);
+    let build = || {
+        cargo(root, &["build", "--locked"]);
+        let bin = if root.join("src/lib.rs").exists() {
+            "laravel-rust-skeleton"
+        } else {
+            "tenancy-install-fixture"
+        };
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/debug")
+            .join(bin);
+        fs::copy(path, root.join("artisan")).unwrap();
+    };
+    let run = |args: &[&str]| {
+        Command::new(root.join("artisan"))
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    build();
+    let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
-    for name in ["tenancy:list", "tenancy:migrate", "tenancy:fresh", "tenancy:seed"] {
-        let help = cargo(root, &["run", "--locked", "--", name, "--help"]);
+    for name in [
+        "tenancy:list",
+        "tenancy:migrate",
+        "tenancy:fresh",
+        "tenancy:seed",
+    ] {
+        let help = success(run(&[name, "--help"]));
         assert!(help.contains("--tenant") && help.contains("--all"));
         assert!(!help.contains("--central"));
     }
     assert!(!root.join("private").exists());
     configure_schools(root);
     let test = |name: &str| {
-        let output = cargo(
-            root,
-            &["test", "--locked", "--bin", "tenancy-install-fixture", name],
-        );
+        let output = if root.join("src/lib.rs").exists() {
+            cargo(root, &["test", "--locked", "--lib", name])
+        } else {
+            cargo(root, &["test", "--locked", name])
+        };
         assert!(output.contains("1 passed"), "{output}");
     };
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO"))
-            .args(["run", "--locked", "--"])
-            .args(args)
-            .env(
-                "CARGO_TARGET_DIR",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
-            )
-            .current_dir(root)
-            .output()
-            .unwrap()
-    };
+    build();
     test("prepare_schools");
     success(run(&["list"]));
     let central = root.join("private/central.sqlite");
-    assert_eq!(fs::metadata(central).unwrap().len(), 0);
-    for _ in 0..2 {
+    if !server {
+        assert_eq!(fs::metadata(central).unwrap().len(), 0);
+    } else {
+        test("before_migrations");
+    }
+    for pass in 0..2 {
         success(run(&["migrate", "--database", "central", "--force"]));
+        if pass == 0 {
+            test("after_central_migration");
+        }
         success(run(&["tenancy:install"]));
     }
     let listed = success(run(&["tenancy:list", "--all"]));
@@ -162,8 +232,15 @@ rustix = { version = "=1.1.6", features = ["process"] }"#;
         let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));
         assert!(output.contains(&format!("{count} changes")));
     }
+    if server {
+        test("enable_report");
+    }
     let report = |id: &str| run(&["tenancy:run", "--tenant", id, "--", "school:report"]);
     assert!(success(report("00000000-0000-4000-8000-000000000001")).contains("school-a-only"));
-    assert!(!report("00000000-0000-4000-8000-000000000002").status.success());
+    assert!(
+        !report("00000000-0000-4000-8000-000000000002")
+            .status
+            .success()
+    );
     test("verify_schools");
 }

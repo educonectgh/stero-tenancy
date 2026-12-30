@@ -58,10 +58,11 @@ provider extension, a two-school allocation and a report permission. The UID
 and data in that exercise are synthetic. Use your own trusted application policy.
 
 Ordinary central `migrate`, authorized application `tenancy:install` for
-`tenancy_fields`, and registry initialization remain separate. Reconcile
-central publication with #69 and configuration resolution with #71. Until
-then the current base stages the central registry templates separately
-and requires an explicit central connection. Never enable a second authority.
+`tenancy_fields`, and registry initialization remain separate. The installer
+publishes central files directly in `database/migrations`. Configure the
+[central connection](TENANCY_CONFIG.md) before running them. The example
+uses Laravel's configured default and a separate SQLite allocation registry on
+every driver. It leaves native registry authority disabled.
 
 ## Compatibility and recovery
 
@@ -76,7 +77,9 @@ and requires an explicit central connection. Never enable a second authority.
   directory exists, inspect all targets before moving any files. For files
   confirmed unapplied everywhere, preserve their names in the tenant directory.
   For applied or uncertain history, stop for a reviewed forward transition.
-- Tenant history belongs to Laravel's `migrations` table. The old maintenance
+- Tenant history belongs to Laravel's `migrations` table. Runtime grants
+  exclude this table. Audit existing roles for grants issued before this
+  restriction, including grants inherited through other roles. The old maintenance
   ledger can retain seeder evidence. Conflicting migration history, missing
   files, duplicate entries or a compacted legacy checkpoint require review.
 - A failure can follow a committed file on every driver. MySQL and MariaDB
@@ -110,7 +113,34 @@ TENANCY_MYSQL_FLAVOR=mysql cargo test --locked --features mysql --test mysql_iso
 TENANCY_MYSQL_FLAVOR=mariadb cargo test --locked --features mysql --test mysql_isolation mysql_native_tenant_files -- --exact --ignored
 ```
 
-The generated application exercise is SQLite. Server cases use the actual
-console provider and the engine-specific provisioners. They do not establish
-fresh scaffold parity on those engines. Repeat the complete consumer workflow
-with the integrated central changes before release.
+### Official application scaffold
+
+Use an unpacked, clean [Laravel Rust v0.7.0 application](https://github.com/laravel/rust/tree/v0.7.0).
+The test copies it into a temporary directory, adds this package as a path
+dependency and runs the installer before adding the school policy. Run one
+test at a time. The server fixtures require fresh loopback instances with
+the synthetic admin password `fixture-admin` for `postgres` or `root`.
+They create `school75_*` databases and roles. Dispose of the instances
+after testing. Set the three port variables to your fixture ports.
+
+```sh
+export TENANCY_SCAFFOLD="$PWD/target/laravel75"
+mkdir -p "$TENANCY_SCAFFOLD"
+curl -fsSL https://github.com/laravel/rust/archive/refs/tags/v0.7.0.tar.gz |
+  tar -xz --strip-components=1 -C "$TENANCY_SCAFFOLD"
+verify_scaffold() {
+  TENANCY_DRIVER="$1" TENANCY_PORT="$2" cargo test --locked \
+    --manifest-path installer/Cargo.toml --test install consumer::laravel_scaffold -- --ignored --exact
+}
+verify_scaffold sqlite ""
+verify_scaffold postgres "$TENANCY_POSTGRES_PORT"
+verify_scaffold mysql "$TENANCY_MYSQL_PORT"
+verify_scaffold mariadb "$TENANCY_MARIADB_PORT"
+```
+
+The exercise checks command discovery, reinstalling after local edits,
+central migrations, authorized field installation, two tenant allocations,
+denied selection, preview, apply, repeat and a read-only report. The
+[server fixture](../installer/tests/support/servers.rs) provisions a
+dedicated report login with SELECT on school A's records. Its admin access,
+UID policy and synthetic credentials are for disposable tests only.

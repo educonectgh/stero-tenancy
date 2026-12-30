@@ -1,5 +1,5 @@
-//! Native durable lease primitives for an explicitly initialized V2 store.
-//! They are not wired into the public durable runtime yet. No expiry or
+//! Native durable lease primitives for V2 and later. Only V5 supports
+//! explicit runtime admission. No expiry or
 //! automatic cleanup: an uncertain native effect may outlive its caller.
 
 use super::{FLEET_VERSION, LEASE_VERSION, NativeRegistry, RECEIPT_VERSION, key};
@@ -129,10 +129,7 @@ impl NativeRegistry {
         self.check_owner(owner, expected)?;
         within_tenant(
             owner,
-            Box::pin(self.connection.transaction(async |tx| {
-                // Linearize against every lifecycle writer and every other lease
-                // operation using the same marker. No central grant is minted.
-                self.transaction_header(tx, true).await?;
+            Box::pin(self.guarded_transaction(true, async |tx| {
                 let value = operation(tx).await?;
                 owner.require_current()?;
                 Ok(value)

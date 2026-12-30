@@ -4,10 +4,9 @@ use rust_tenancy_lab::{durable::console::FleetConsole, provider::TenancyConsoleP
 
 laravel::db::migrations!(pub fn files = "tests/fixtures/tenant");
 
-#[cfg(any(feature = "postgres", feature = "mysql"))]
-laravel::db::migrations!(fn interrupted = "tests/fixtures/tenant_failure");
+laravel::db::migrations!(pub fn interrupted = "tests/fixtures/tenant_failure");
 
-fn application(service: FleetConsole) -> Application {
+pub fn application(service: FleetConsole) -> Application {
     Application::configure()
         .replace_env(Env::default())
         .with_providers(|providers| {
@@ -104,13 +103,16 @@ pub async fn exercise_server(
     migrations.add(interrupted());
     let app = application(service(migrations)?);
     let a: TenantId = "a".parse()?;
-    let receipts = async || {
-        run_central(issuer.grant_central()?, registry.database_events(&a)).await?
-    };
-    app.command("tenancy:migrate --tenant a").await.assert_failed();
+    let receipts =
+        async || run_central(issuer.grant_central()?, registry.database_events(&a)).await?;
+    app.command("tenancy:migrate --tenant a")
+        .await
+        .assert_failed();
     let events = receipts().await?;
     assert_eq!(events.last().unwrap().outcome, DatabaseOutcome::Unconfirmed);
-    app.command("tenancy:migrate --tenant a").await.assert_failed();
+    app.command("tenancy:migrate --tenant a")
+        .await
+        .assert_failed();
     assert_eq!(receipts().await?, events);
     for name in ["fleet55_a_db", "fleet55_b_db", "fleet55_central"] {
         let db = connect(name)?;

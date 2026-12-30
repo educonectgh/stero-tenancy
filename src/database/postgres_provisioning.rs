@@ -32,6 +32,7 @@ struct Target {
 pub enum ProvisioningError {
     InvalidConfiguration,
     InvalidRole,
+    MissingCreateDatabase,
     CreateUnconfirmed,
     SetupUnconfirmed,
     OwnershipUnverified,
@@ -45,6 +46,7 @@ impl fmt::Display for ProvisioningError {
         f.write_str(match self {
             Self::InvalidConfiguration => "invalid PostgreSQL provisioning configuration",
             Self::InvalidRole => "could not verify a restricted PostgreSQL login",
+            Self::MissingCreateDatabase => "PostgreSQL database provisioning requires CREATEDB on the actual provisioning login",
             Self::CreateUnconfirmed => "PostgreSQL database creation is unconfirmed",
             Self::SetupUnconfirmed => "PostgreSQL database setup is unconfirmed",
             Self::OwnershipUnverified => "could not verify PostgreSQL database ownership",
@@ -509,6 +511,13 @@ impl PostgresProvisioner {
         connection: &Connection,
         target: &Target,
     ) -> laravel::Result<()> {
+        // Verify the actual provisioning login, not the application role
+        // name or its central schema privileges. Database creation alone
+        // needs CREATEDB (or superuser); read/maintenance paths do not.
+        if connection.query("SELECT rolsuper OR rolcreatedb FROM pg_catalog.pg_roles WHERE rolname=current_user")
+            .scalar::<bool>().await.map_err(|_| ProvisioningError::MissingCreateDatabase)? != Some(true) {
+            return Err(ProvisioningError::MissingCreateDatabase.into());
+        }
         self.verify_role(connection, target).await?;
         let template = &self.template;
         let allowed = connection.query("SELECT EXISTS (

@@ -9,6 +9,7 @@ use crate::{
     Authority, AuthorityVerifier, ScopeError,
     identification::{self, Directory, Gateway, Ingress, Policy},
     lifecycle::Pipeline,
+    persistent_registry::native::NativeRegistry,
 };
 use laravel::{
     config::database::{ConnectionConfig, Database, Source},
@@ -24,6 +25,19 @@ pub enum DatabaseStrategy {
     SharedPostgresRows,
 }
 
+/// Configuration declares which central registry is intended; it never
+/// grants authority or silently switches between authoritative stores.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CentralRegistryMode {
+    /// Preserve the existing application-owned authority binding.
+    #[default]
+    HostOwned,
+    /// Explicit isolated V4 native inspection/staging, not runtime admission.
+    NativeStaging,
+    /// Reserved until the native runtime and recovery gates have passed.
+    NativeDurable,
+}
+
 /// Central and tenant connection names refer to the application's native
 /// database configuration; credentials stay in its protected configuration.
 /// Database factories consume these settings. A report-only host need not
@@ -31,9 +45,10 @@ pub enum DatabaseStrategy {
 #[derive(Clone)]
 pub struct DatabaseSettings {
     pub central_connection: Option<String>,
-    /// The central engine is independent of the tenant engine. None leaves
-    /// the application's existing authority/central binding unchanged.
+    /// Optional check of the central engine, independently of the tenant
+    /// engine. None accepts the resolved native central connection's driver.
     pub central_adapter: Option<DatabaseAdapter>,
+    pub central_registry: CentralRegistryMode,
     pub tenant_template: Option<String>,
     pub strategy: DatabaseStrategy,
     pub prefix: String,
@@ -45,6 +60,7 @@ impl Default for DatabaseSettings {
         Self {
             central_connection: None,
             central_adapter: None,
+            central_registry: CentralRegistryMode::HostOwned,
             tenant_template: None,
             strategy: DatabaseStrategy::Dedicated,
             prefix: "tenant_".into(),
@@ -136,6 +152,29 @@ impl TenancyConfig {
 
     pub fn validate(&self) -> laravel::Result<()> {
         let adapter = self.identity.database_adapter()?;
+        match self.database.central_registry {
+            CentralRegistryMode::HostOwned => {}
+            CentralRegistryMode::NativeDurable => {
+                return Err(invalid(
+                    "native durable tenancy authority is not available; complete the resource and recovery verification gates before activation",
+                ));
+            }
+            CentralRegistryMode::NativeStaging => {
+                if self.database.central_adapter.is_none()
+                    || self.database.central_connection.is_none()
+                    || self.database.strategy != DatabaseStrategy::Dedicated
+                    || self.identification.is_some()
+                    || !self.extensions.is_empty()
+                    || !self.reports.tenants.is_empty()
+                    || !self.reports.permissions.is_empty()
+                    || !self.servers.tenants.is_empty()
+                {
+                    return Err(invalid(
+                        "native staging requires an isolated dedicated central connection and no tenancy runtime selections",
+                    ));
+                }
+            }
+        }
         let mut selected = HashSet::new();
         let mut single = HashSet::new();
         for entry in &self.extensions {
@@ -189,11 +228,6 @@ impl TenancyConfig {
                 "invalid or overlapping central and tenant connection settings",
             ));
         }
-        if self.database.central_connection.is_some() != self.database.central_adapter.is_some() {
-            return Err(invalid(
-                "select both central_connection and central_adapter, or leave both unset",
-            ));
-        }
         if self
             .database
             .central_adapter
@@ -203,7 +237,10 @@ impl TenancyConfig {
                 "central database adapter is unavailable; enable its Cargo driver feature",
             ));
         }
-        if self.database.tenant_template.is_some() && !self.enabled(Facility::Database) {
+        if self.database.tenant_template.is_some()
+            && self.database.central_registry != CentralRegistryMode::NativeStaging
+            && !self.enabled(Facility::Database)
+        {
             return Err(invalid(
                 "tenant template requires a registered database implementation",
             ));
@@ -243,23 +280,33 @@ impl TenancyConfig {
     /// a connection or granting access. Factories must still verify physical
     /// database identity and isolation (distinct names do not prove that).
     pub fn validate_database_connections(&self, database: &Database) -> laravel::Result<()> {
+        let base = std::env::current_dir()?;
+        self.validate_database_connections_at(database, None, &base)
+    }
+
+    fn validate_database_connections_at(
+        &self,
+        database: &Database,
+        central: Option<&super::CentralTenancy>,
+        base: &std::path::Path,
+    ) -> laravel::Result<()> {
         self.validate()?;
-        if let (Some(name), Some(adapter)) = (
-            &self.database.central_connection,
-            self.database.central_adapter,
-        ) {
-            let connection = database.connections.get(name).ok_or_else(|| {
-                invalid("central_connection is not defined in Laravel's database configuration")
-            })?;
-            adapter.validate_connection(connection)
-                .map_err(|_| invalid("central connection does not match central_adapter; use a typed connection and enable its driver feature"))?;
-            validate_named_source(connection)?;
+        if self.database.central_connection.is_some()
+            || self.database.central_adapter.is_some()
+            || central.is_some_and(super::CentralTenancy::is_configured)
+        {
+            let default = super::CentralTenancy::default();
+            let connection =
+                central
+                    .unwrap_or(&default)
+                    .resolve_connection(database, &self.database, base)?;
+            validate_named_source(&connection)?;
             let template = self
                 .database
                 .tenant_template
                 .as_ref()
                 .and_then(|name| database.connections.get(name));
-            reject_report_overlap(connection, &self.reports, Some(&self.servers))?;
+            reject_report_overlap(&connection, &self.reports, Some(&self.servers))?;
             if template.is_some_and(|tenant| overlaps(&connection.source, &tenant.source)) {
                 return Err(overlapping_databases());
             }
@@ -275,13 +322,66 @@ impl TenancyConfig {
         Ok(())
     }
 
+    /// Open an already initialized isolated native V4 staging registry
+    /// using the configured central engine, independent of the tenant engine.
+    /// This explicitly requires a matching central grant and the complete
+    /// trusted tenant-target inventory. Never creates or migrates a store,
+    /// issues a grant, installs a service or selects a fallback. Not for
+    /// a host with active tenant runtime/resource bindings.
+    pub async fn open_native_staging(
+        &self,
+        authority: &AuthorityVerifier,
+        database: &Database,
+        tenant_inventory: &[ConnectionConfig],
+    ) -> laravel::Result<NativeRegistry> {
+        authority.require_central()?;
+        self.validate_database_connections(database)?;
+        if self.database.central_registry != CentralRegistryMode::NativeStaging {
+            return Err(invalid(
+                "select native staging explicitly; no central registry fallback",
+            ));
+        }
+        let name = self
+            .database
+            .central_connection
+            .as_ref()
+            .ok_or_else(|| invalid("missing central connection"))?;
+        let central = database
+            .connections
+            .get(name)
+            .ok_or_else(|| invalid("missing central connection"))?;
+        let mut targets = tenant_inventory.to_vec();
+        if let Some(name) = &self.database.tenant_template {
+            targets.push(
+                database
+                    .connections
+                    .get(name)
+                    .ok_or_else(|| invalid("missing tenant template"))?
+                    .clone(),
+            );
+        }
+        let tenant_adapter = self.identity.database_adapter()?;
+        for target in &targets {
+            tenant_adapter.validate_connection(target)?;
+            validate_named_source(target)?;
+        }
+        NativeRegistry::open_with_receipts(authority, central, &targets).await
+    }
+
     pub(super) fn validate_host_database(
         &self,
         database: Option<&Database>,
+        central: Option<&super::CentralTenancy>,
+        base: &std::path::Path,
     ) -> laravel::Result<()> {
-        if self.database.central_connection.is_some() || self.database.tenant_template.is_some() {
+        if self.database.central_connection.is_some()
+            || self.database.central_adapter.is_some()
+            || self.database.tenant_template.is_some()
+            || central
+                .is_some_and(|operator| operator.connection.is_none() && operator.is_configured())
+        {
             let database = database.ok_or_else(|| invalid("define named connections in Laravel's database configuration before enabling tenancy database settings"))?;
-            self.validate_database_connections(database)
+            self.validate_database_connections_at(database, central, base)
         } else {
             self.validate()
         }
@@ -481,7 +581,11 @@ impl ServiceProvider for ConfiguredTenancyProvider {
                     ))
                 } else {
                     self.selected(&config).and_then(|selected| {
-                        config.validate_host_database(app.config().get::<Database>())?;
+                        config.validate_host_database(
+                            app.config().get::<Database>(),
+                            app.config().get::<super::CentralTenancy>(),
+                            &app.config().app.base_path,
+                        )?;
                         for extension in selected {
                             // Do not expose arbitrary factory errors, which
                             // may contain credentials or private endpoints.

@@ -99,6 +99,13 @@ impl<T: SqliteTemplate> SqliteFiles<T> {
         let path = self.file(id)?;
         let created = seed.is_some() && !path.try_exists()?;
         if created {
+            rustix::fs::accessat(
+                rustix::fs::CWD,
+                &self.root,
+                rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                rustix::fs::AtFlags::EACCESS,
+            )
+            .map_err(|_| std::io::Error::other("SQLite provisioning requires write/search access to the configured tenant directory"))?;
             fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)

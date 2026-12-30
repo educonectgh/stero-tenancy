@@ -1,7 +1,10 @@
-//! Disposable application policy for the SQLite consumer exercise.
+//! Disposable application policy for the scaffold exercises.
 use laravel::{
     Result,
-    config::{Config, database::{ConnectionConfig, Database, SqliteOptions}},
+    config::{
+        Config,
+        database::{ConnectionConfig, Database, SqliteOptions},
+    },
     console::{Console, clap},
     container::Inject,
     db::{DatabaseManager, Transaction},
@@ -9,9 +12,15 @@ use laravel::{
 };
 use rust_tenancy_lab::{
     Authority, TenantId,
-    durable::{DurableAuthority, console::{CommandOutput, FleetConsole, Operator}},
+    durable::{
+        DurableAuthority,
+        console::{CommandOutput, FleetConsole, Operator},
+    },
     persistent_registry::{SqliteRegistry, TenantMetadata, fleet::*},
-    provider::{CentralTenancy, ConfiguredTenantConnection, Facility, RunPermission, Selection, TenancyConfig},
+    provider::{
+        CentralTenancy, ConfiguredTenantConnection, Facility, RunPermission, Selection,
+        TenancyConfig,
+    },
     resources::Disk,
     run_central,
 };
@@ -42,16 +51,35 @@ fn sqlite(path: PathBuf) -> ConnectionConfig {
     ConnectionConfig::sqlite(SqliteOptions::new().filename(path).create_if_missing(false))
 }
 
+use rust_tenancy_lab::provider::DatabaseAdapter;
+#[cfg(feature = "servers")]
+#[path = "servers.rs"]
+mod servers;
+#[cfg(feature = "servers")]
+pub use servers::adapter;
+#[cfg(not(feature = "servers"))]
+pub fn adapter() -> DatabaseAdapter {
+    DatabaseAdapter::Sqlite
+}
+
 pub fn configure(config: &mut Config, tenancy: &mut TenancyConfig) {
+    #[cfg(feature = "servers")]
+    let central = servers::configure(tenancy);
+    #[cfg(not(feature = "servers"))]
     let central = sqlite(root().join("central.sqlite"));
     config.database.default = "central".into();
-    config.database.add_connection("central", central.clone());
+    config.database.add_connection("central", central);
     config.set(CentralTenancy {
-        connection: Some(central),
+        connection: None,
         install_uids: vec![UID],
     });
-    tenancy.extensions.push(Selection::new(Facility::Fleet, "schools"));
-    tenancy.reports.tenants = vec![(A.into(), file(A)), (B.into(), file(B))];
+    tenancy
+        .extensions
+        .push(Selection::new(Facility::Fleet, "schools"));
+    #[cfg(not(feature = "servers"))]
+    {
+        tenancy.reports.tenants = vec![(A.into(), file(A)), (B.into(), file(B))];
+    }
     tenancy.reports.permissions = vec![RunPermission::new::<Report>(UID, A, &[])];
 }
 
@@ -66,7 +94,11 @@ struct Report;
 
 #[laravel::console::command]
 impl Report {
-    async fn handle(self, db: Inject<ConfiguredTenantConnection>, console: &mut Console) -> Result<()> {
+    async fn handle(
+        self,
+        db: Inject<ConfiguredTenantConnection>,
+        console: &mut Console,
+    ) -> Result<()> {
         let row = db.find::<Record>("records", 1).await?.unwrap();
         console.line(row.marker);
         Ok(())
@@ -77,7 +109,9 @@ struct Schools;
 
 impl Operator for Schools {
     fn permit(&self, name: &str, args: &[String], tenant: Option<&TenantId>) -> bool {
-        if rustix::process::getuid().as_raw() != UID || rustix::process::getuid() != rustix::process::geteuid() {
+        if rustix::process::getuid().as_raw() != UID
+            || rustix::process::getuid() != rustix::process::geteuid()
+        {
             return false;
         }
         match name {
@@ -87,7 +121,11 @@ impl Operator for Schools {
         }
     }
 
-    fn invoke(&self, _: String, _: Vec<String>) -> Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
+    fn invoke(
+        &self,
+        _: String,
+        _: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
         Box::pin(async { Err(std::io::Error::other("unsupported command").into()) })
     }
 }
@@ -123,50 +161,120 @@ pub async fn operations() -> Result<FleetConsole> {
     issuer.activate(&id(A))?;
     issuer.activate(&id(B))?;
     run_central(issuer.grant_central()?, async {
-        let registry = Arc::new(SqliteRegistry::open_sqlite(&issuer.verifier(), root().join("registry.sqlite")).await?);
-        let pool = Arc::new(pool(registry.clone()).await?);
-        Ok(FleetConsole::new(DurableAuthority::new(issuer.clone(), registry)?, Arc::new(Schools))
-            .with_lifecycle(pool, tenant_files(), vec![], vec![]))
-    }).await?
+        let registry = Arc::new(
+            SqliteRegistry::open_sqlite(&issuer.verifier(), root().join("registry.sqlite")).await?,
+        );
+        let fleet = FleetConsole::new(
+            DurableAuthority::new(issuer.clone(), registry.clone())?,
+            Arc::new(Schools),
+        );
+        #[cfg(feature = "servers")]
+        {
+            servers::operations(registry, fleet)
+        }
+        #[cfg(not(feature = "servers"))]
+        {
+            Ok(fleet.with_lifecycle(
+                Arc::new(pool(registry).await?),
+                tenant_files(),
+                vec![],
+                vec![],
+            ))
+        }
+    })
+    .await?
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn prepare_schools() -> Result<()> {
     let issuer = Authority::new();
     run_central(issuer.grant_central()?, async {
-        let registry = Arc::new(SqliteRegistry::create_sqlite(&issuer.verifier(), root().join("registry.sqlite")).await?);
+        let registry = Arc::new(
+            SqliteRegistry::create_sqlite(&issuer.verifier(), root().join("registry.sqlite"))
+                .await?,
+        );
+        #[cfg(not(feature = "servers"))]
         registry.install_lifecycle().await?;
-        let pool = pool(registry).await?;
-        for (name, value) in [("a", A), ("b", B)] {
-            let signup = Registration {
-                request_id: format!("signup-{name}"),
-                external: name.into(),
-                domain: None,
-                metadata: TenantMetadata::default(),
-            };
-            assert!(matches!(pool.create_with_id(&signup, &id(value)).await?, Claim::Active(_)));
+        #[cfg(feature = "servers")]
+        {
+            servers::prepare(registry).await?;
+        }
+        #[cfg(not(feature = "servers"))]
+        {
+            let pool = pool(registry).await?;
+            for (name, value) in [("a", A), ("b", B)] {
+                let signup = Registration {
+                    request_id: format!("signup-{name}"),
+                    external: name.into(),
+                    domain: None,
+                    metadata: TenantMetadata::default(),
+                };
+                assert!(matches!(
+                    pool.create_with_id(&signup, &id(value)).await?,
+                    Claim::Active(_)
+                ));
+            }
         }
         Ok(())
-    }).await?
+    })
+    .await?
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn after_central_migration() -> Result<()> {
+    #[cfg(feature = "servers")]
+    let central = servers::databases().into_iter().next().unwrap();
+    #[cfg(not(feature = "servers"))]
+    let central = sqlite(root().join("central.sqlite"));
+    let db = DatabaseManager::new(&Database::default(), ".").connect(central)?;
+    assert!(db.schema().has_table("tenancy_meta").await?);
+    assert!(!db.schema().has_table("tenancy_fields").await?);
+    assert!(!db.schema().has_table("records").await?);
+    db.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
 #[tokio::test]
 async fn verify_schools() -> Result<()> {
-    for (path, central, migrated) in [
-        (root().join("central.sqlite"), true, false),
-        (file(A), false, true),
-        (file(B), false, false),
-    ] {
-        let db = DatabaseManager::new(&Database::default(), ".").connect(sqlite(path))?;
+    #[cfg(not(feature = "servers"))]
+    let databases = [
+        sqlite(root().join("central.sqlite")),
+        sqlite(file(A)),
+        sqlite(file(B)),
+    ];
+    #[cfg(feature = "servers")]
+    let databases = servers::databases();
+    for (connection, (central, migrated)) in
+        databases
+            .into_iter()
+            .zip([(true, false), (false, true), (false, false)])
+    {
+        let db = DatabaseManager::new(&Database::default(), ".").connect(connection)?;
         assert_eq!(db.schema().has_table("records").await?, migrated);
         assert_eq!(db.schema().has_table("tenancy_fields").await?, central);
         assert_eq!(db.schema().has_table("central_only").await?, central);
-        assert_eq!(db.schema().has_table("migrations").await?, central || migrated);
+        assert_eq!(
+            db.schema().has_table("migrations").await?,
+            central || migrated
+        );
         if migrated {
-            assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(1));
+            assert_eq!(
+                db.query("SELECT COUNT(*) FROM migrations")
+                    .scalar::<i64>()
+                    .await?,
+                Some(1)
+            );
         }
         if central && db.schema().has_table("tenancy_meta").await? {
-            assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
+            assert_eq!(
+                db.query("SELECT COUNT(*) FROM tenancy_meta")
+                    .scalar::<i64>()
+                    .await?,
+                Some(0)
+            );
         }
         db.close().await;
     }

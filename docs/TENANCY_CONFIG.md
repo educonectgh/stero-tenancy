@@ -16,12 +16,13 @@ central/template connections, independent central adapter, dedicated/PG-schema/s
 name prefix/suffix. Only the existing dedicated reports are automatically
 wired. A shared strategy requires an explicit PostgreSQL implementation.
 
-Specify `database.central_connection` and `database.central_adapter` together
-(or leave both unset for the existing host-owned authority). The tenant adapter
-remains the one selected in `TenancyProfile`. The provider checks named typed
-Laravel database definitions against each engine independently before invoking
+Specify `database.central_connection` to name a central Laravel connection.
+`database.central_adapter` is optional, independently validates the actual
+central engine, and never changes the tenant adapter selected in
+`TenancyProfile`. The provider checks configured connections before invoking
 any factory. Mixed central/tenant driver pairs are permitted. Missing features,
-missing names, ambiguous URL-only definitions and engine mismatches fail boot.
+missing names, unsupported URL/routing settings and engine mismatches fail
+validation. A named tenant template still requires a typed connection.
 Named connections require a direct source without read/write endpoint overrides
 or initialization SQL. Named SQLite paths must be absolute and use the default VFS.
 When both sides use SQLite, the provider requires distinct existing files
@@ -29,6 +30,26 @@ whose identities it can verify. For PostgreSQL and the MySQL/MariaDB family it c
 overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
+
+### Explicit central registry mode
+
+`database.central_registry` defaults to `CentralRegistryMode::HostOwned`,
+preserving the application's existing authority. `NativeStaging` permits
+only a separate isolated, already initialized native V4 registry without
+tenant routes, report permissions, extensions or active schema installer.
+The central and tenant engines remain independent. In a trusted central
+operation, `TenancyConfig::open_native_staging(verifier, database,
+tenant_inventory)` opens only that selected native store; supply the
+complete trusted physical tenant inventory, including any non-template
+targets. It validates typed connections and delegates to native target and
+marker checks. It never initializes, migrates, binds an admission service
+or selects a fallback. `NativeDurable` is a deliberate boot error until
+the physical resource and recovery gates pass, not an alias for staging.
+No provider boot is authorized to switch the current authority.
+
+For package-managed identity creation, `profile.create_generated_in`
+uses the shared central registry contract and the existing checked model
+key/ID policy. It does not select or authorize a tenant runtime.
 Use `identification::Config` for exact central/entry hosts, suffixes, origins,
 headers, query inputs, allowed columns, relations, timeout and route modes.
 `ConfiguredTenancyProvider::ingress` builds the actual early gateway from that
@@ -101,19 +122,55 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 `src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
 contracts and are deliberately not unrestricted ORM writers. The installer
-publishes native Laravel migration templates under
-`database/tenancy_migrations/central/`, separately from Laravel's usual
-application migrations, and an empty `database/migrations/tenant/` directory.
-The native registry tables are staged for the independently reviewed
-driver-independent registry implementation. Do **not** register/run them as
-a second authoritative central registry or switch existing tenants to them.
+publishes native Laravel migration templates directly under
+`database/migrations/` and creates `database/migrations/tenant/` for tenant
+migrations. Laravel's ordinary registered migration set discovers the five
+central files and excludes subdirectories. Run only against the explicitly
+reviewed central connection. The identity, domain, metadata,
+lease, fleet and receipt tables remain experimental. Migrating does not initialize or select a
+second authoritative registry or switch existing tenants to it.
+The visible `tenancy_meta` table is required and package-owned. Never
+configure it as an application model, edit its migration, seed, directly
+write, rename, or drop it. Treat detected integrity violations as fatal to
+the affected registry; do not reopen or fall back automatically.
 The present durable registry remains SQLite; its leases, domain ownership,
 operation journals and reconciliation are not moved by a configuration flag.
 The central install command can use the explicit adapter from the application
-or the separate `CentralTenancy` connection and Unix operator UID allowlist.
+or the configured `CentralTenancy` Unix operator UID allowlist. For the latter,
+connection precedence is explicit override, named central, then Laravel's
+configuration-time default (`DB_CONNECTION` / `DATABASE_URL`). It never uses
+the database manager's active tenant default. The override may use a different
+login on the same named target; a conflicting target is rejected. With no
+named central, the override explicitly designates the central target. A missing
+or invalid connection does not fall through to another connection.
 Named engine settings alone grant no schema permissions. The native installer
 checks unified reports and the named tenant template for overlap before DDL.
-Source publishing preserves existing files and custom edits.
+Source publishing preserves existing files and custom edits, reporting old
+migration locations or conflicting migration content before publishing. See
+the [installer's existing-install guidance](../installer/README.md#existing-installs).
+
+Laravel 0.7.0's URL parser is not public. Central URL resolution therefore accepts
+a deliberately restricted subset of its native driver options: explicit host,
+login and database, percent-encoded credentials, verified TLS mode and CA/client
+certificate paths, and supported cache/application-name/charset settings.
+Routing overrides, startup SQL, sockets, duplicate/unknown URL parameters and
+unverified remote TLS fail closed. SQLite defaults resolve relative to the
+application base path; explicitly named and override paths must be absolute.
+Central installation only opens existing files, even when the application's
+SQLite default uses `mode=rwc`. It never creates a central database/file.
+
+The built-in server provisioners check their actual authenticated provisioning
+login before physical database creation: PostgreSQL needs CREATEDB (or
+superuser); MySQL and MariaDB need direct CREATE on the target database and
+INSERT on its ownership table. When MySQL partial revokes are enabled,
+global grants alone cannot prove access to the target database. Use an
+explicit database grant. SQLite provisioning checks effective write/search
+access to the configured tenant directory. These checks are operation-specific,
+not new boot prerequisites, and do not grant privileges. Application-defined
+provisioners remain explicitly bound; their factories can use
+`CentralTenancy::resolve_connection` to obtain typed central login options, but
+must retain their own physical identity, authorization and privilege checks.
+Receipts/leases still follow their existing reservation and recovery protocol.
 
 ## Legacy profile API
 

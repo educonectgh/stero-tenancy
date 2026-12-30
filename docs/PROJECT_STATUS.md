@@ -2,11 +2,78 @@
 
 ## Tenant command and migration review (#72–74)
 
-The [consumer workflow](TENANT_COMMANDS.md) adds direct tenant commands,
-an opt-in Laravel migration set, and disposable application and driver
-fixtures. It retains existing maintenance authority. Compilation and runtime
-verification are pending. Recheck standard central publication (#69) and
-Laravel connection resolution (#71) on the combined base before sign-off.
+The [consumer workflow](TENANT_COMMANDS.md) adds direct tenant commands
+and opt-in Laravel tenant migrations alongside the standard central files
+from #69 and configured connection resolution from #71.
+
+On 2026-12-30 the local [Laravel Rust v0.7.0 scaffold exercise](TENANT_COMMANDS.md#official-application-scaffold)
+passed on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. It installed
+twice, used the configured central connection and verified that only the
+selected school received the tenant migration. The example still supplies
+its own allocation registry, operator policy and report permissions.
+
+The native migration interruption tests passed on all four drivers.
+SQLite also rejected a tenant generation rotated during seed authorization.
+Server grant validation now reserves Laravel's migration history. Existing
+runtime roles need a separate privilege review. Native files remain forward
+only and reject fresh operations.
+
+## Native registry publication
+
+Issue #67 aligns native registry publication with Laravel 0.7.0's standard
+central and tenant migration paths and names the native tables
+`tenants`, `domains`, and `tenancy_meta`. Migration identity names are
+unchanged across all five published migrations. Previously applied layouts
+require a separately reviewed forward migration. The domains migration
+checks both predecessor schemas before creating its foreign key.
+
+On 2026-12-29 the reconciled PR #69 passed local registry, legacy upgrade,
+lease, fleet, receipt, shadow import, admission and configured installation
+tests on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. The installer
+suite passed, including SQLite discovery and the PostgreSQL scaffold.
+SQLite regressions cover malformed marker storage, trigger changes during
+the serial increment and tenant insert, and unrelated predecessor tables.
+Writers lock and validate the package-owned marker before incrementing it
+and verify the exact increment before tenant work. Quarantine and the
+committed serial lower bound remain local to each handle. This provides
+no cross-process rollback anchor or production sign-off.
+
+PR #59 proposes a unified typed configuration, ordered provider extension
+
+## Native admission follow-up after #68
+
+On 2026-12-29 the [V5 tests](../src/persistent_registry/native/admission_tests.rs)
+passed locally with SQLite, PostgreSQL, MySQL and MariaDB central stores
+and dedicated SQLite tenant files. They cover typed identity isolation,
+exact handle binding, stale grants and connections, receipt quarantine,
+concurrent rotation, cancellation and a separate worker exiting inside a
+transaction. The replacement revision stays fenced after rollback.
+This is partial evidence for CTX-02/03, DB-07 and SEC-05/12. The release
+hold in [readiness](DURABLE_AUTHORITY_READINESS.md) remains in force.
+The entries below describe each increment at review time.
+
+Durable roadmap step 7 (#68, based on merged #66) adds a guarded,
+identity-only legacy SQLite shadow-import preflight and exact snapshot
+copy into a separate empty native V4 staging store on all four drivers.
+It refuses additional history/state, existing target data, changed
+snapshots and same-store copies. Revisions and tombstones are copied but
+the target retains a distinct store ID; no old grants or authority
+selection move. Complex existing fleet/receipt/reconciliation migration,
+native runtime and verified cutover remain blocked. The four local driver
+fixtures passed, including rejection of schema extensions after preview
+and verification of source preservation. **Not production ready.**
+
+Durable roadmap step 6 (#66, based on merged #65) adds explicit
+host-owned/native-staging configuration selection, fail-closed rejection of
+native durable authority, and config-driven explicit staged registry
+opening across independent central/tenant adapters. The installer publishes
+the three additional staged migrations without overwriting existing files;
+configured ID generation delegates to either central registry contract.
+Native physical resource/provider admission wiring remains disabled
+pending earlier gates. Local review verified configured staging on all
+four drivers, fresh installer publication and preservation of host edits.
+Console boot checks all registered schema adapters, including adapters
+supplied separately from the configured provider.
 
 Durable roadmap step 5 (#65, based on merged #64) adds native V4 receipt
 reservation and exact replay, atomic exclusion of admission and lifecycle
@@ -117,6 +184,23 @@ PostgreSQL 18.7, MySQL 9.7.4.1 and MariaDB 12.3.4, including the freshly
 scaffolded PostgreSQL application. Server regression cases reject rewrite
 rules, prefix primary keys and insufficient trigger metadata privileges.
 No new phase or production approval is claimed.
+
+Issue #70 extends the opt-in installer connection selection to Laravel's
+configuration-time default or named central connection, with typed override
+precedence and no tenant-scope fallback. The native install and provisioning
+paths add operation-specific privilege checks for SQLite, PostgreSQL, MySQL and
+MariaDB. The package grants no privileges automatically.
+
+On 2026-12-30 PR #71 passed local formatting, strict Clippy, installer,
+registry and legacy upgrade checks after integration with PR #69. Disposable
+SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3 fixtures covered installation
+and isolation. The MySQL partial-revoke test verified refusal before table
+creation. A PostgreSQL non-owner verified a current schema and was denied a
+pending upgrade. A fresh PostgreSQL application ran migrations and installation
+using the environment default. Local tests and strict Clippy passed with
+default, SQLite-only, PostgreSQL-only, MySQL-only, all features and no default
+features. Hosted checks did not start. The authoritative registry backend is
+unchanged.
 
 Issue #44 adds [configured tenant reports](../src/README.md#running-a-tenant-report)
 on existing read-only SQLite files. The console provider supplies the authority,

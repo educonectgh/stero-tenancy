@@ -1,10 +1,11 @@
 use super::*;
 use crate::{
-    Authority,
-    persistent_registry::{AdmissionStore, TenantMetadata},
+    Authority, TenantDomain, TenantKeyKind, TenantModel,
+    persistent_registry::{AdmissionStore, BuiltinIdGenerator, TenantMetadata},
+    provider::{CentralRegistryMode, DatabaseAdapter, IdGeneration, TenancyConfig, TenancyProfile},
     run_central, run_tenant,
 };
-use laravel::config::database::{ConnectionConfig, SqliteOptions};
+use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
 
 mod tenants {
     include!(concat!(
@@ -37,6 +38,26 @@ mod receipts {
     ));
 }
 
+#[path = "admission_tests.rs"]
+mod admission;
+
+struct FixtureModel(String);
+impl TenantModel for FixtureModel {
+    type Key = String;
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+}
+impl TenantDomain for FixtureModel {
+    type Key = String;
+    fn tenant_key(&self) -> &String {
+        &self.0
+    }
+    fn domain(&self) -> &str {
+        "native-config.example.test"
+    }
+}
+
 async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<()> {
     let a = Authority::new();
     let b = Authority::new();
@@ -63,16 +84,60 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         let registry =
             NativeRegistry::initialize_with_receipts(&a.verifier(), &config, &[]).await?;
         assert_eq!(registry.driver(), driver);
+        assert!(
+            NativeRegistry::open_for_admission(&a.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
+        assert!(
+            NativeRegistry::initialize_for_admission(&a.verifier(), &config, &[])
+                .await
+                .is_err()
+        );
         let record = registry.create(&tenant, &TenantMetadata::default()).await?;
         let another = registry.create(&other, &TenantMetadata::default()).await?;
         let failed_row = registry.create(&failed, &TenantMetadata::default()).await?;
         Ok::<_, laravel::Error>((registry, record, another, failed_row))
     })
     .await??;
+    let profile = TenancyProfile::new::<FixtureModel, FixtureModel>(
+        DatabaseAdapter::Sqlite,
+        TenantKeyKind::Text,
+        IdGeneration::Builtin(BuiltinIdGenerator::RandomHex { bytes: 16 }),
+    );
+    let mut settings = TenancyConfig::new(profile);
+    settings.database.central_registry = CentralRegistryMode::NativeStaging;
+    settings.database.central_connection = Some("central".into());
+    settings.database.central_adapter = Some(match driver {
+        Driver::Sqlite => DatabaseAdapter::Sqlite,
+        Driver::Postgres => DatabaseAdapter::Postgres,
+        Driver::MySql => DatabaseAdapter::MySql,
+        Driver::MariaDb => DatabaseAdapter::MariaDb,
+    });
+    let mut database = Database::default();
+    database
+        .connections
+        .insert("central".into(), config.clone());
+    assert!(
+        settings
+            .open_native_staging(&b.verifier(), &database, &[])
+            .await
+            .is_err()
+    );
     let second = run_central(
         b.grant_central()?,
-        NativeRegistry::open_with_receipts(&b.verifier(), &config, &[]),
+        settings.open_native_staging(&b.verifier(), &database, &[]),
     )
+    .await??;
+    assert_eq!(second.driver(), driver);
+    run_central(b.grant_central()?, async {
+        let generated = settings
+            .identity
+            .create_generated_in(&second, &TenantMetadata::default(), 3)
+            .await?;
+        assert_eq!(generated.tenant_id().key_kind(), &TenantKeyKind::Text);
+        Ok::<_, laravel::Error>(())
+    })
     .await??;
     let owner = a.verifier().snapshot_tenant(&tenant)?;
     let lease = run_tenant(
