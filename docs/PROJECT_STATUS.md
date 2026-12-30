@@ -1,5 +1,25 @@
 # Project status
 
+## Tenant command and migration review (#72–74)
+
+The [consumer workflow](TENANT_COMMANDS.md) adds direct tenant commands
+and opt-in Laravel tenant migrations alongside the standard central files
+from #69 and configured connection resolution from #71.
+
+On 2026-12-30 the local [Laravel Rust v0.7.0 scaffold exercise](TENANT_COMMANDS.md#official-application-scaffold)
+passed on SQLite, PostgreSQL 18.7, MySQL 9.7 and MariaDB 12.3. It installed
+twice, used the configured central connection and verified that only the
+selected school received the tenant migration. The example still supplies
+its own allocation registry, operator policy and report permissions.
+
+The native migration interruption tests passed on all four drivers.
+SQLite also rejected a tenant generation rotated during seed authorization.
+Server grant validation now reserves Laravel's migration history. Existing
+runtime roles need a separate privilege review. Native files remain forward
+only and reject fresh operations.
+
+## Native registry publication
+
 Issue #67 aligns native registry publication with Laravel 0.7.0's standard
 central and tenant migration paths and names the native tables
 `tenants`, `domains`, and `tenancy_meta`. Migration identity names are

@@ -3128,6 +3128,7 @@ version = "0.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "laravel-rust",
+ "laravel-rust-database",
  "percent-encoding",
  "rustix",
  "same-file",

@@ -5,6 +5,10 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "support/consumer.rs"]
+mod consumer;
+
 const MAIN: &str = r#"use laravel::Application;
 
 fn main() -> std::process::ExitCode {
@@ -460,7 +464,15 @@ pub fn configure() -> ApplicationBuilder {
         commands.sort_unstable();
         assert_eq!(
             commands,
-            ["tenancy:fleet", "tenancy:install", "tenancy:run"]
+            [
+                "tenancy:fleet",
+                "tenancy:fresh",
+                "tenancy:install",
+                "tenancy:list",
+                "tenancy:migrate",
+                "tenancy:run",
+                "tenancy:seed",
+            ]
         );
     }
     assert_eq!(fs::read(root.join("Cargo.lock")).unwrap(), lock);
