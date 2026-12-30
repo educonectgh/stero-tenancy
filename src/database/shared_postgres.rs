@@ -80,7 +80,7 @@ impl SharedPostgresDatabases {
             .map(|(tenant, _, options)| (tenant.clone(), options.username.clone()))
             .collect();
         let inner = TenantDatabases::open_postgres(
-            registry,
+            &RegistryHandle::Legacy(registry.clone()),
             databases
                 .into_iter()
                 .map(|(tenant, name, options)| (tenant, name, options, None)),

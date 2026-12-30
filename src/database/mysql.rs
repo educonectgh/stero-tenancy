@@ -31,7 +31,14 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, MySqlOptions)>,
         limits: ServerPoolLimits,
     ) -> laravel::Result<Self> {
-        Self::open_mysql(registry, flavor, databases, None, limits).await
+        Self::open_mysql(
+            RegistryHandle::Legacy(registry),
+            flavor,
+            databases,
+            None,
+            limits,
+        )
+        .await
     }
 
     /// Use a validated read endpoint for the same databases and roles. The
@@ -43,17 +50,24 @@ impl TenantDatabases {
         reader: ReadEndpoint,
         limits: ServerPoolLimits,
     ) -> laravel::Result<Self> {
-        Self::open_mysql(registry, flavor, databases, Some(reader), limits).await
+        Self::open_mysql(
+            RegistryHandle::Legacy(registry),
+            flavor,
+            databases,
+            Some(reader),
+            limits,
+        )
+        .await
     }
 
-    async fn open_mysql(
-        registry: Arc<SqliteRegistry>,
+    pub(crate) async fn open_mysql(
+        registry: RegistryHandle,
         flavor: MySqlFlavor,
         databases: impl IntoIterator<Item = (TenantId, String, MySqlOptions)>,
         reader: Option<ReadEndpoint>,
         limits: ServerPoolLimits,
     ) -> laravel::Result<Self> {
-        let authority = registry.verifier();
+        let authority = registry.verifier()?;
         let attempt = authority.attempt(crate::audit::Action::Catalog, None, None);
         let result = async {
             authority.require_central()?;
@@ -79,7 +93,26 @@ impl TenantDatabases {
                     Ok::<_, laravel::Error>(flavor.connection(options.clone().host(host).port(port))
                         .initialize("SET SESSION TRANSACTION READ ONLY"))
                 }).transpose()?;
-                bindings.push((tenant, name, flavor.connection(options), read_config));
+                let mut writer = flavor.connection(options.clone());
+                if matches!(registry, RegistryHandle::Native(_)) {
+                    // MySQL division by zero may only warn. A scalar subquery
+                    // returning two rows fails even without strict SQL mode.
+                    let maria = matches!(flavor, MySqlFlavor::MariaDb);
+                    writer = writer.initialize(laravel::db::AssertSqlSafe(format!(
+                        "SELECT IF(BINARY DATABASE()='{database}'
+                            AND BINARY SUBSTRING_INDEX(CURRENT_USER(),'@',1)='{}'
+                            AND (VERSION() LIKE '%MariaDB%')={maria}
+                            AND COALESCE(CURRENT_ROLE(),'NONE')='NONE'
+                            AND NOT EXISTS (
+                                SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE <> 'USAGE'
+                                UNION ALL SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES
+                                UNION ALL SELECT GRANTEE FROM information_schema.COLUMN_PRIVILEGES
+                                UNION ALL SELECT GRANTEE FROM information_schema.TABLE_PRIVILEGES
+                                WHERE BINARY TABLE_SCHEMA<>DATABASE() OR IS_GRANTABLE='YES'
+                                OR PRIVILEGE_TYPE NOT IN ('SELECT','INSERT','UPDATE','DELETE')
+                            ), 1, (SELECT 1 UNION ALL SELECT 2))", options.username)));
+                }
+                bindings.push((tenant, name, writer, read_config));
             }
             Self::open_server(
                 &registry,

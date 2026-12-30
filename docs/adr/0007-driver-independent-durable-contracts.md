@@ -2,6 +2,16 @@
 
 **Status:** Proposed for owner review; step 1 of the approved roadmap.
 
+**Owner decision, 2026-12-30.** The final installer and provider will use
+one native authority. This supersedes any expectation that host-owned
+authority, staging or registry generation will remain application choices.
+Reuse the existing scopes, policy boundaries, catalogs, provisioning and
+worker integrations. Keep staging inspection and enrollment administrative.
+Remove redundant paths together with validated activation after equivalent
+coverage and final approval. Explicit initialization and protected enrollment
+remain mandatory. No upgrade, data transfer or recovery release is implicit.
+The owner must agree before retiring any transition gate.
+
 **Base:** [PR #59](https://github.com/educonectgh/rust-tenancy-lab/pull/59),
 [PR #60](https://github.com/educonectgh/rust-tenancy-lab/pull/60),
 [ADR-003](0003-durable-central-registry.md),

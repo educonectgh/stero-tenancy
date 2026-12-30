@@ -26,6 +26,13 @@ pub(crate) enum RegistryHandle {
 }
 
 impl RegistryHandle {
+    pub(crate) fn verifier(&self) -> laravel::Result<&crate::AuthorityVerifier> {
+        match self {
+            Self::Legacy(store) => Ok(store.verifier()),
+            Self::Native(store) => store.admission_verifier(),
+        }
+    }
+
     pub(crate) fn legacy(&self) -> Result<&Arc<SqliteRegistry>, ScopeError> {
         match self {
             Self::Legacy(store) => Ok(store),
@@ -58,8 +65,8 @@ impl RegistryHandle {
     }
 }
 
-/// Explicit V5 admission for isolated experiments with dedicated SQLite
-/// tenant files. Never bind a staging copy of an authoritative registry.
+/// Explicit V5 admission for experiments with dedicated tenant databases.
+/// Never bind a staging copy of an authoritative registry.
 /// The host must enforce exclusive ownership and authorize each candidate.
 /// Uncertain leases remain quarantined. No remote release is available.
 pub struct NativeAdmission {
@@ -407,13 +414,18 @@ impl DurableExecution {
     }
 
     pub(crate) async fn verify_current(&self) -> laravel::Result<()> {
-        AdmissionStore::read_for_execution(
-            self.registry.legacy()?.as_ref(),
-            &self.owner,
-            &self.lease,
-            false,
-        )
-        .await?;
+        match &self.registry {
+            RegistryHandle::Legacy(store) => {
+                store
+                    .read_for_execution(&self.owner, &self.lease, false)
+                    .await?
+            }
+            RegistryHandle::Native(store) => {
+                store
+                    .read_for_execution(&self.owner, &self.lease, false)
+                    .await?
+            }
+        };
         Ok(())
     }
 

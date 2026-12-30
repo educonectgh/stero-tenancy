@@ -327,6 +327,8 @@ async fn exercise() -> laravel::Result<()> {
 
     run_durable_tenant(grant(&issuer, &durable, &a).await?, async {
         assert!(handle_b.find::<Marker>("shared_parents", 1).await.is_err());
+        assert!(handle_a.exists_id("shared_parents", 2).await.is_err());
+        let handle_a = catalog.current()?;
         assert!(!handle_a.exists_id("shared_parents", 3).await?);
         assert!(handle_a.exists_id("shared_parents", 2).await?);
         assert!(
@@ -387,6 +389,7 @@ async fn exercise() -> laravel::Result<()> {
     .await?;
 
     run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
+        let handle_b = catalog.current()?;
         assert_eq!(
             handle_b
                 .find::<Marker>("shared_parents", 1)
@@ -522,7 +525,7 @@ async fn exercise() -> laravel::Result<()> {
     // foreign key may be interpreted as an empty successful scoped query.
     for table in ["shared_unpoliced", "shared_broken_children"] {
         let rejected = run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
-            handle_b.find::<Marker>(table, 1).await
+            catalog.current()?.find::<Marker>(table, 1).await
         })
         .await;
         assert_eq!(

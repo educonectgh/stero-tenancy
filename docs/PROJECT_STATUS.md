@@ -1,5 +1,24 @@
 # Project status
 
+## Native database integration · 2026-12-30
+
+Phase 1 extends the existing V5 execution and operation leases to the
+dedicated server catalogs. Each durable connection belongs to one execution,
+even if the next grant has the same tenant and revision. The catalog and its
+bounded pools can be reused. Application boot remains disabled for native
+authority.
+
+The [local matrix](../tests/support/native_admission.sh) passed all 16
+central and tenant pairings across SQLite, PostgreSQL 18.7, MySQL 9.7.4.1
+and MariaDB 12.3.4. The [admission test](../src/persistent_registry/native/admission_tests.rs)
+exercised tenant separation, nested denial, streaming, rotation during a
+transaction, maintenance, cancellation, child exit before commit, rollback,
+retained leases after reopen and retirement. Fresh and legacy registry,
+lease, fleet, receipt, shadow import and published migration fixtures
+also passed on each server engine. This extends DB-07/21 and SEC-05/07/12
+evidence for dedicated resources only. Distributed recovery and provider
+activation remain gated.
+
 ## Native metadata protection after #69 and #71
 
 On 2026-12-30 the experimental native registry gained

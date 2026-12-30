@@ -3,6 +3,29 @@ use super::*;
 use laravel::config::database::PostgresOptions;
 
 impl TenantDatabases {
+    pub(crate) async fn dedicated_postgres(
+        registry: RegistryHandle,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        limits: Option<ServerPoolLimits>,
+        reader: Option<&ReadEndpoint>,
+    ) -> laravel::Result<Self> {
+        let attempt = registry
+            .verifier()?
+            .attempt(crate::audit::Action::Catalog, None, None);
+        attempt.finish(
+            Self::open_postgres(
+                &registry,
+                databases
+                    .into_iter()
+                    .map(|(tenant, name, options)| (tenant, name, options, None)),
+                false,
+                limits,
+                reader,
+            )
+            .await,
+        )
+    }
+
     /// Bind pre-provisioned PostgreSQL databases and dedicated runtime roles to
     /// the local durable registry. Call from the registry's central scope.
     ///
@@ -13,21 +36,7 @@ impl TenantDatabases {
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
     ) -> laravel::Result<Self> {
-        let attempt = registry
-            .verifier()
-            .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(
-            Self::open_postgres(
-                &registry,
-                databases
-                    .into_iter()
-                    .map(|(tenant, name, options)| (tenant, name, options, None)),
-                false,
-                None,
-                None,
-            )
-            .await,
-        )
+        Self::dedicated_postgres(RegistryHandle::Legacy(registry), databases, None, None).await
     }
 
     /// Bind PostgreSQL databases across validated writer endpoints with explicit
@@ -37,21 +46,13 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
         limits: ServerPoolLimits,
     ) -> laravel::Result<Self> {
-        let attempt = registry
-            .verifier()
-            .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(
-            Self::open_postgres(
-                &registry,
-                databases
-                    .into_iter()
-                    .map(|(tenant, name, options)| (tenant, name, options, None)),
-                false,
-                Some(limits),
-                None,
-            )
-            .await,
+        Self::dedicated_postgres(
+            RegistryHandle::Legacy(registry),
+            databases,
+            Some(limits),
+            None,
         )
+        .await
     }
 
     /// Route ordinary reads to a PostgreSQL physical standby and keep all
@@ -63,21 +64,13 @@ impl TenantDatabases {
         reader: ReadEndpoint,
         limits: ServerPoolLimits,
     ) -> laravel::Result<Self> {
-        let attempt = registry
-            .verifier()
-            .attempt(crate::audit::Action::Catalog, None, None);
-        attempt.finish(
-            Self::open_postgres(
-                &registry,
-                databases
-                    .into_iter()
-                    .map(|(tenant, name, options)| (tenant, name, options, None)),
-                false,
-                Some(limits),
-                Some(&reader),
-            )
-            .await,
+        Self::dedicated_postgres(
+            RegistryHandle::Legacy(registry),
+            databases,
+            Some(limits),
+            Some(&reader),
         )
+        .await
     }
 
     /// Bind tenants to distinct pre-provisioned schemas and roles in one database.
@@ -94,7 +87,7 @@ impl TenantDatabases {
             .attempt(crate::audit::Action::Catalog, None, None);
         attempt.finish(
             Self::open_postgres(
-                &registry,
+                &RegistryHandle::Legacy(registry.clone()),
                 schemas
                     .into_iter()
                     .map(|(tenant, name, options, schema)| (tenant, name, options, Some(schema))),
@@ -107,13 +100,13 @@ impl TenantDatabases {
     }
 
     pub(super) async fn open_postgres(
-        registry: &Arc<SqliteRegistry>,
+        registry: &RegistryHandle,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions, Option<String>)>,
         shared: bool,
         limits: Option<ServerPoolLimits>,
         reader: Option<&ReadEndpoint>,
     ) -> laravel::Result<Self> {
-        registry.verifier().require_central()?;
+        registry.verifier()?.require_central()?;
         let mut bindings = Vec::new();
         let mut database_names = HashSet::new();
         let mut shared_database = None;
@@ -176,12 +169,23 @@ impl TenantDatabases {
                 Ok::<_, laravel::Error>(ConnectionConfig::postgres(options.clone().host(host).port(port))
                     .initialize("SELECT 1 / CASE WHEN pg_catalog.pg_is_in_recovery() THEN 1 ELSE 0 END"))
             }).transpose()?;
-            bindings.push((
-                tenant,
-                name,
-                ConnectionConfig::postgres(options),
-                read_config,
-            ));
+            // The identifier checks above restrict both substitutions to ASCII
+            // letters, digits and underscores. Check each physical pool session.
+            let mut writer = ConnectionConfig::postgres(options.clone());
+            if matches!(registry, RegistryHandle::Native(_)) {
+                writer = writer.initialize(laravel::db::AssertSqlSafe(format!(
+                    "SELECT 1 / CASE WHEN EXISTS (
+                        SELECT FROM pg_catalog.pg_roles r
+                        WHERE r.rolname=current_user AND current_user='{}'
+                        AND session_user=current_user AND pg_catalog.current_database()='{}'
+                        AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+                        AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member=r.oid)
+                        AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP')
+                        AND NOT pg_catalog.has_schema_privilege('public','CREATE')
+                        AND pg_catalog.current_schema()='public'
+                    ) THEN 1 ELSE 0 END", options.username, database)));
+            }
+            bindings.push((tenant, name, writer, read_config));
         }
 
         Self::open_server(registry, bindings, limits, search_paths).await

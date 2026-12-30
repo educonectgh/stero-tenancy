@@ -1,5 +1,10 @@
 # Rust Tenancy
 
+This private package is moving to one built-in native authority. The
+[release gates](docs/DURABLE_AUTHORITY_READINESS.md) still block native
+application boot. Use the [current configuration guide](docs/TENANCY_CONFIG.md)
+for lab applications. Keep experimental registries isolated from existing data.
+
 **Phase 4 is signed off for the Linux lab.** See the [owner decision, CI evidence and integration boundaries](docs/PHASE_4.md#owner-sign-off).
 
 An independently designed, Rust-native multi-tenancy package for Laravel Rust. The project targets functional parity with the public behavior of Stancl Tenancy v3 and v4 while using idiomatic Rust, asynchronous execution and native Laravel Rust integration.

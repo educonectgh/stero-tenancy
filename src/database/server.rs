@@ -189,13 +189,21 @@ impl TenantDatabases {
     }
 
     pub(super) async fn open_server(
-        registry: &Arc<SqliteRegistry>,
+        registry: &RegistryHandle,
         bindings: Vec<ServerBinding>,
         limits: Option<ServerPoolLimits>,
         #[cfg(feature = "postgres")] search_paths: HashMap<String, String>,
     ) -> laravel::Result<Self> {
-        let authority = registry.verifier();
+        let authority = registry.verifier()?;
         authority.require_central()?;
+        if let RegistryHandle::Native(store) = registry {
+            for (_, _, connection, reader) in &bindings {
+                if reader.is_some() {
+                    return Err(ScopeError::Conflict.into());
+                }
+                store.require_separate_server(connection)?;
+            }
+        }
         if let Some(limits) = limits {
             let mut by_server = HashMap::new();
             let configs = bindings
@@ -240,7 +248,7 @@ impl TenantDatabases {
             config.add_connection(&name, connection);
             fences.insert(
                 name.clone(),
-                ResourceFence::current(&RegistryHandle::Legacy(registry.clone()), &tenant).await?,
+                ResourceFence::current(registry, &tenant).await?,
             );
             owners.insert(name.clone(), authority.snapshot_tenant(&tenant)?);
             names.insert(tenant, name);

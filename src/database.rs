@@ -249,10 +249,7 @@ impl TenantDatabases {
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
         read_only: bool,
     ) -> laravel::Result<Self> {
-        let verifier = match &registry {
-            RegistryHandle::Legacy(store) => store.verifier(),
-            RegistryHandle::Native(store) => store.admission_verifier()?,
-        };
+        let verifier = registry.verifier()?;
         let attempt = verifier.attempt(crate::audit::Action::Catalog, None, None);
         attempt
             .finish(Self::try_open_durable_sqlite(&registry, verifier, databases, read_only).await)
@@ -479,8 +476,9 @@ impl TenantDatabases {
         let owner = self.owners.get(name).ok_or(ScopeError::Conflict)?;
         require_owner(owner)?;
         let fence = self.fences.get(name);
-        match_durable(fence)?;
+        let execution = match_durable(fence)?.as_ref().map(Arc::downgrade);
         Ok(TenantConnection {
+            execution,
             owner: owner.clone(),
             connection: self.manager.connection(name)?,
             reader: self.readers.get(name).cloned(),
@@ -505,6 +503,7 @@ impl ResourceFence {
 /// A connection handle whose operations require its owner's scope.
 #[derive(Clone)]
 pub struct TenantConnection {
+    execution: Option<std::sync::Weak<DurableExecution>>,
     owner: TenantSnapshot,
     connection: Connection,
     reader: Option<Connection>,
@@ -621,6 +620,13 @@ impl TenantConnection {
         }
         within_tenant(&self.owner, async {
             if let Some(context) = match_durable(self.fence.as_ref())? {
+                if !self
+                    .execution
+                    .as_ref()
+                    .is_some_and(|lease| lease.ptr_eq(&Arc::downgrade(&context)))
+                {
+                    return Err(ScopeError::Conflict.into());
+                }
                 let lease = context.acquire_operation(&self.owner).await?;
                 // Only a positively acknowledged native result is released.
                 // On cancellation/error, preserve the durable quarantine.

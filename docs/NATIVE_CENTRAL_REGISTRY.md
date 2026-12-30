@@ -28,7 +28,7 @@ Existing active/tombstone status remains unchanged.
 ## V5 admission experiment
 
 Use a new disposable central store, the five published migration templates
-and existing dedicated SQLite tenant files with stable, exclusive ownership.
+and existing dedicated tenant databases with stable, exclusive ownership.
 Do not use production data or an authoritative legacy tenant inventory.
 
 1. In matching central scope, call `NativeRegistry::initialize_for_admission`
@@ -63,10 +63,21 @@ cargo test --locked --all-features --lib native_mysql_admission -- --ignored
 cargo test --locked --all-features --lib native_mariadb_admission -- --ignored
 ```
 
-These tests use SQLite tenant resources on each central driver. Server
-tenant catalogs, provisioning, fleet execution, queues and HTTP integrations
-still require their existing authority. No automatic provider selection,
-production migration or distributed incident release is available.
+By default these tests use SQLite tenant files. Run
+`bash tests/support/native_admission.sh` with local Podman images for
+PostgreSQL 18.7, MySQL 9.7.4.1 and MariaDB 12.3.4 to test each central
+driver with all four dedicated tenant drivers. The script uses disposable
+loopback servers, restricted runtime users and synthetic data.
+
+Server bindings are internal. Provide stable trusted endpoints, distinct
+databases, distinct restricted runtime logins and immutable assignments.
+The fixture grants only SELECT and UPDATE on the tenant records table.
+Pool initialization checks database and login identity. PostgreSQL checks
+role membership, administrative flags and creation privileges. MySQL and
+MariaDB check the server flavor, active role and visible grants.
+Operators still control role changes, aliases and placement across catalogs.
+Provisioning, fleet execution, queues and HTTP still require their current
+authority. There is no production cutover or distributed incident release.
 
 ## Native V2 lease experiment (roadmap step 3)
 

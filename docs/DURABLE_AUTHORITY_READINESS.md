@@ -3,21 +3,38 @@
 The seven roadmap increments are sequential review candidates, not seven
 production sign-offs. Native V1–V4 are staging stores. The separate
 [V5 experiment](NATIVE_CENTRAL_REGISTRY.md#v5-admission-experiment)
-binds guarded SQLite tenant operations to each supported central driver.
+binds dedicated tenant databases to each supported central driver in lab tests.
 Do not configure multiple stores for the same tenants, rewrite a store
 marker, enable provider cutover or migrate production data.
 
 ## Review order
 
+The final provider will select native authority automatically after owner
+approval. The following gates still apply. The private pre-release policy
+allows explicit refusal of historical stores, pending an inventory of real
+consumers and owner agreement on any change to gate 7.
+
 | Step | Candidate scope | Remaining gate |
 | --- | --- | --- |
 | 1 | Sealed persistence/admission contracts | Compile and regression evidence |
 | 2 | Native revision CAS, observers, redacted denial audit | Actual-driver concurrency and rollback evidence |
-| 3 | Native V2 private execution/operation leases | Real resource-bound runtime fencing, worker recovery and actual-engine tests |
+| 3 | Native V2 private execution/operation leases and [V5 dedicated resource evidence](PROJECT_STATUS.md#native-database-integration--2026-12-30) | Provider-wide fencing, worker recovery and distributed quiescence |
 | 4 | Native V3 pending reservation and maintenance | Physical verified provisioning/activation, replenishment/pool/cleanup, one-use exception parity |
 | 5 | Native V4 durable receipts and quarantine | Integrate actual native physical effects; deployment-wide worker quiescence and independently reviewed reconciliation |
 | 6 | Config-driven staging and generated IDs; publish migrations | Native runtime/provider integration with independently selected central/tenant engines |
 | 7 | Eligible legacy identity-only shadow import | Full existing-state migration, authority transition, rollback and production verification |
+
+### Integration inventory after PR #77
+
+| Classification | Existing owner and evidence | Acceptance still required |
+| --- | --- | --- |
+| Complete, reuse | Typed identity, policy grants and scoped polling in `authority` and `scope`, covered by `tests/foundation.rs` | Keep grant checks at every runtime entry |
+| Extend, verify | Dedicated catalogs, operation leases and native admission fixture | Runtime integration, stale worker and recovery tests |
+| Integrate | Provisioners, maintenance, native fleet and receipt tests | Bind pending work to physical effects, verify before activation and preserve uncertain outcomes |
+| Consolidate | Configured provider, queue, commands and installer consumer tests | One enrolled store across requests, jobs, commands and resources |
+| Missing | Distributed quiescence beyond the local protection journal | Review protocol and demonstrate isolation after process and network failures |
+| Verify | Shadow import and migration tests | Confirm consumers, rehearse necessary transitions and rollback |
+| Remove after verification | Public mode selection in provider and templates | Fresh application boots with explicit enrollment, no authority factory or fallback |
 
 The original preparation workspace lacked Rust and database executables.
 Independent local review on 2026-12-29 exercised SQLite, PostgreSQL 18.7,

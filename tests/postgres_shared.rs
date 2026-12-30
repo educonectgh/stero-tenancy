@@ -266,6 +266,8 @@ async fn exercise() -> laravel::Result<()> {
     assert!(handle_a.find::<Record>("shared_records", 1).await.is_err());
     run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
         assert!(handle_a.find::<Record>("shared_records", 1).await.is_err());
+        assert!(handle_b.find::<Record>("shared_records", 1).await.is_err());
+        let handle_b = catalog.current()?;
         assert_eq!(
             handle_b
                 .find::<Record>("shared_records", 1)
@@ -278,6 +280,7 @@ async fn exercise() -> laravel::Result<()> {
     })
     .await?;
     run_durable_tenant(grant(&issuer, &durable, &a).await?, async {
+        let handle_a = catalog.current()?;
         assert!(
             handle_a
                 .find::<Record>("missing_policy", 1)
@@ -289,10 +292,12 @@ async fn exercise() -> laravel::Result<()> {
     .await?;
 
     let (entered, pending) = oneshot::channel();
+    let task_catalog = catalog.clone();
     let task = tokio::spawn(run_durable_tenant(
         grant(&issuer, &durable, &a).await?,
         async move {
-            handle_a
+            task_catalog
+                .current()?
                 .transaction(async |connection| {
                     connection
                         .update_text("shared_records", 1, "marker", "uncommitted")
@@ -355,7 +360,7 @@ async fn exercise() -> laravel::Result<()> {
     assert_eq!(count(&inspector_b).await?, Some(0));
     // This expected error quarantines an uncertain operation; keep it last.
     let denied = run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
-        handle_b.find::<Record>("missing_rls", 1).await
+        catalog.current()?.find::<Record>("missing_rls", 1).await
     })
     .await;
     assert_eq!(

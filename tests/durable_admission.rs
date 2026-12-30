@@ -808,6 +808,13 @@ async fn streaming_holds_a_lease_and_stops_delivery_after_registry_rotation() ->
     let task = tokio::spawn(run_durable_tenant(
         fixture.first.grant(a).await,
         async move {
+            assert!(
+                holder
+                    .visit::<Record, _, _>("records", async |_| panic!("escaped cursor ran"))
+                    .await
+                    .is_err()
+            );
+            let holder = catalog.current()?;
             let mut announced = Some(announce);
             let mut paused = Some(paused);
             holder

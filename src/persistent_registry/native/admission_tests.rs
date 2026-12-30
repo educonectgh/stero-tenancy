@@ -4,10 +4,7 @@ use crate::persistent_registry::native::{NativeProtection, fixture};
 const WORKER_FILE: &str = "TENANCY_TEST_EXIT_DURING_NATIVE_WRITE";
 
 async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> laravel::Result<()> {
-    use crate::{
-        database::TenantDatabases,
-        durable::{NativeAdmission, run_durable_tenant},
-    };
+    use crate::durable::{NativeAdmission, run_durable_tenant};
     let protection = NativeProtection::load(
         std::path::Path::new(&std::env::var_os("TENANCY_TEST_JOURNAL").unwrap()),
         fixture::writer(&config)?,
@@ -21,9 +18,7 @@ async fn crash_worker(config: ConnectionConfig, path: std::path::PathBuf) -> lar
                 .await?;
         let admission = NativeAdmission::new(issuer.clone(), std::sync::Arc::new(store))?;
         let grant = admission.authorize(admission.observe(&tenant).await?)?;
-        let catalog =
-            TenantDatabases::sqlite_native_writable(&admission, [(tenant, "second".into(), path)])
-                .await?;
+        let catalog = bind(&admission, vec![(tenant, "second".into(), path)], false).await?;
         Ok::<_, laravel::Error>((catalog, grant))
     })
     .await??;
@@ -107,11 +102,6 @@ async fn exercise_admission(
         durable::{NativeAdmission, run_durable_tenant},
     };
     use std::sync::Arc;
-    #[derive(FromRow)]
-    struct Marker {
-        marker: String,
-    }
-
     let root = tempfile::tempdir()?;
     let one = TenantId::from_key("77")?;
     let two = TenantId::from_key(&77_i64)?;
@@ -119,6 +109,13 @@ async fn exercise_admission(
     for (id, name) in [(&one, "first"), (&two, "second")] {
         issuer.activate(id)?;
         let path = root.path().join(name);
+        if !matches!(
+            target(name, &path)?.source,
+            laravel::config::database::Source::Sqlite(_)
+        ) {
+            files.push((id.clone(), name.to_owned(), path));
+            continue;
+        }
         let db = laravel::db::DatabaseManager::new(&Database::default(), root.path()).connect(
             ConnectionConfig::sqlite(SqliteOptions::new().filename(&path).create_if_missing(true)),
         )?;
@@ -145,6 +142,27 @@ async fn exercise_admission(
         );
         let independent = NativeAdmission::new(issuer.clone(), peer.clone())?;
         assert!(
+            bind(
+                &admission,
+                vec![
+                    files[0].clone(),
+                    (two.clone(), files[0].1.clone(), files[0].2.clone())
+                ],
+                false
+            )
+            .await
+            .is_err()
+        );
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if !matches!(config.source, laravel::config::database::Source::Sqlite(_)) {
+            assert!(registry.require_separate_server(config).is_err());
+            assert!(
+                registry
+                    .require_separate_server(&fixture::writer(config)?.unwrap())
+                    .is_err()
+            );
+        }
+        assert!(
             independent
                 .authorize(admission.observe(&one).await?)
                 .is_err()
@@ -159,7 +177,7 @@ async fn exercise_admission(
                 .is_err()
             );
         }
-        let catalog = TenantDatabases::sqlite_native_writable(&admission, files.clone()).await?;
+        let catalog = bind(&admission, files.clone(), false).await?;
         Ok::<_, laravel::Error>((admission, catalog, peer, first.revision().clone()))
     })
     .await??;
@@ -174,6 +192,12 @@ async fn exercise_admission(
     })
     .await;
     assert!(denied.is_err());
+    let escaped = run_durable_tenant(grant(&one).await?, async { catalog.current() }).await?;
+    run_durable_tenant(grant(&one).await?, async {
+        assert!(escaped.find::<Marker>("records", 1).await.is_err());
+        Ok(())
+    })
+    .await?;
     let stale = grant(&one).await?;
     let nested = grant(&one).await?;
     let (start, started) = tokio::sync::oneshot::channel();
@@ -184,6 +208,11 @@ async fn exercise_admission(
         assert!(nested_result.is_err());
         assert!(catalog.connection("second").is_err());
         let db = catalog.current()?;
+        db.visit::<Marker, _, _>("records", |row| async move {
+            assert_eq!(row.marker, "first");
+            Ok(())
+        })
+        .await?;
         assert_eq!(
             db.find::<Marker>("records", 1).await?.unwrap().marker,
             "first"
@@ -212,9 +241,27 @@ async fn exercise_admission(
     let denied: laravel::Result<()> =
         run_durable_tenant(stale, async { panic!("stale handler polled") }).await;
     assert!(denied.is_err());
+    let paused = run_central(
+        issuer.grant_central()?,
+        peer.set_maintenance(rotated.revision(), true),
+    )
+    .await??;
+    let blocked: laravel::Result<()> = run_durable_tenant(grant(&one).await?, async {
+        panic!("maintenance handler polled")
+    })
+    .await;
+    assert_eq!(
+        blocked.unwrap_err().downcast_ref::<RegistryError>(),
+        Some(&RegistryError::Maintenance)
+    );
+    let rotated = run_central(
+        issuer.grant_central()?,
+        peer.set_maintenance(paused.revision(), false),
+    )
+    .await??;
     let fresh = run_central(
         issuer.grant_central()?,
-        TenantDatabases::sqlite_native(&admission, files),
+        bind(&admission, files.clone(), true),
     )
     .await??;
     run_durable_tenant(grant(&one).await?, async {
@@ -288,9 +335,8 @@ async fn exercise_admission(
         worker.env("TENANCY_TEST_NATIVE_CENTRAL", &options.filename);
     }
     assert_eq!(worker.status()?.code(), Some(73));
-    let inspect = laravel::db::DatabaseManager::new(&Database::default(), root.path()).connect(
-        ConnectionConfig::sqlite(SqliteOptions::new().filename(&path)),
-    )?;
+    let inspect = laravel::db::DatabaseManager::new(&Database::default(), root.path())
+        .connect(target("second", &path)?)?;
     assert_eq!(
         inspect
             .query("SELECT marker FROM records WHERE id=1")
@@ -316,7 +362,130 @@ async fn exercise_admission(
     })
     .await;
     assert!(blocked.is_err());
+    run_central(issuer.grant_central()?, async {
+        let current = peer.get(&two).await?.unwrap();
+        peer.retire(current.revision()).await?;
+        assert!(admission.observe(&two).await.is_err());
+        assert!(bind(&admission, files, false).await.is_err());
+        assert_eq!(peer.drain_status(&two).await?.stale, 2);
+        Ok::<_, laravel::Error>(())
+    })
+    .await??;
     Ok(())
+}
+
+#[derive(FromRow)]
+struct Marker {
+    marker: String,
+}
+
+type Binding = (TenantId, String, std::path::PathBuf);
+
+fn target(name: &str, path: &std::path::Path) -> laravel::Result<ConnectionConfig> {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    use laravel::config::database::SslMode;
+    let driver = std::env::var("TENANCY_TEST_TENANT_DRIVER").unwrap_or_else(|_| "sqlite".into());
+    Ok(match driver.as_str() {
+        "sqlite" => ConnectionConfig::sqlite(SqliteOptions::new().filename(path)),
+        #[cfg(feature = "postgres")]
+        "postgres" => ConnectionConfig::postgres(
+            laravel::config::database::PostgresOptions::new()
+                .host("127.0.0.1")
+                .port(std::env::var("TENANCY_NATIVE_POSTGRES_PORT")?.parse()?)
+                .ssl_mode(SslMode::Disable)
+                .database(format!("lab_{name}"))
+                .username(format!("runtime_{name}"))
+                .password(std::env::var("TENANCY_TENANT_TEST_PASSWORD")?),
+        ),
+        #[cfg(feature = "mysql")]
+        "mysql" | "mariadb" => {
+            let maria = driver == "mariadb";
+            let port = if maria {
+                "TENANCY_TENANT_MARIA_PORT"
+            } else {
+                "TENANCY_TENANT_MYSQL_PORT"
+            };
+            let options = laravel::config::database::MySqlOptions::new()
+                .host("127.0.0.1")
+                .port(std::env::var(port)?.parse()?)
+                .ssl_mode(SslMode::Disable)
+                .database(format!("lab_{name}"))
+                .username(format!("runtime_{name}"))
+                .password(std::env::var("TENANCY_TENANT_TEST_PASSWORD")?);
+            if maria {
+                ConnectionConfig::mariadb(options)
+            } else {
+                ConnectionConfig::mysql(options)
+            }
+        }
+        _ => panic!("unsupported tenant driver for {name}"),
+    })
+}
+
+async fn bind(
+    admission: &crate::durable::NativeAdmission,
+    bindings: Vec<Binding>,
+    read_only: bool,
+) -> laravel::Result<crate::database::TenantDatabases> {
+    use crate::database::TenantDatabases;
+    use laravel::config::database::Source;
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    let limits = crate::database::ServerPoolLimits::new(
+        1.try_into()?,
+        2.try_into()?,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
+    )?;
+    let targets = bindings
+        .iter()
+        .map(|(id, name, path)| {
+            Ok::<_, laravel::Error>((id.clone(), name.clone(), target(name, path)?.source))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    match &targets[0].2 {
+        Source::Sqlite(_) if read_only => TenantDatabases::sqlite_native(admission, bindings).await,
+        Source::Sqlite(_) => TenantDatabases::sqlite_native_writable(admission, bindings).await,
+        #[cfg(feature = "postgres")]
+        Source::Postgres(_) => {
+            let rows = targets.into_iter().map(|(id, name, source)| {
+                let Source::Postgres(o) = source else {
+                    unreachable!()
+                };
+                (id, name, o)
+            });
+            TenantDatabases::dedicated_postgres(
+                crate::durable::RegistryHandle::Native(admission.registry().clone()),
+                rows,
+                Some(limits),
+                None,
+            )
+            .await
+        }
+        #[cfg(feature = "mysql")]
+        family @ (Source::MySql(_) | Source::MariaDb(_)) => {
+            use crate::database::MySqlFlavor;
+            let flavor = if matches!(family, Source::MySql(_)) {
+                MySqlFlavor::MySql
+            } else {
+                MySqlFlavor::MariaDb
+            };
+            let rows = targets.into_iter().map(|(id, name, source)| {
+                let (Source::MySql(o) | Source::MariaDb(o)) = source else {
+                    unreachable!()
+                };
+                (id, name, o)
+            });
+            TenantDatabases::open_mysql(
+                crate::durable::RegistryHandle::Native(admission.registry().clone()),
+                flavor,
+                rows,
+                None,
+                limits,
+            )
+            .await
+        }
+        _ => unreachable!(),
+    }
 }
 
 #[tokio::test]

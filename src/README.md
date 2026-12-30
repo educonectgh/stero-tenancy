@@ -1,5 +1,12 @@
 # Package source
 
+Dedicated database admission uses the existing `database` catalog and
+`durable` execution scope. The catalog pins the registry handle and revision.
+Each durable connection also pins its issuing execution through a weak
+reference. Obtain a new connection inside each grant, including retries for
+the same tenant. The [V5 fixture](persistent_registry/native/admission_tests.rs)
+exercises this boundary independently of public provider activation.
+
 ## Console-only hosts
 
 Register `provider::TenancyConsoleProvider::default()` once in `with_providers`.

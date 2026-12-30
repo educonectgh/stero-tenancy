@@ -31,7 +31,12 @@ overlapping database names even when endpoints differ. Application factories
 still own physical identity verification after connection and must reject
 aliases, remapped endpoints and overlapping tenant allocations.
 
-### Explicit central registry mode
+### Temporary lab configuration
+
+The owner approved a single built-in authority for the final provider.
+These settings describe the current development build. Do not select a
+staging registry to serve application traffic. The native boot restriction
+remains until the [readiness gates](DURABLE_AUTHORITY_READINESS.md) pass.
 
 `database.central_registry` defaults to `CentralRegistryMode::HostOwned`,
 preserving the application's existing authority. `NativeStaging` permits

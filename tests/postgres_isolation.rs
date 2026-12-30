@@ -416,6 +416,8 @@ async fn exercise() -> laravel::Result<()> {
     )?;
     run_durable_tenant(grant(&issuer, &durable, &b).await?, async {
         assert!(handle_a.find::<Record>("records", 1).await.is_err());
+        assert!(handle_b.find::<Record>("records", 1).await.is_err());
+        let handle_b = catalog.current()?;
         let error = invalid_checkout
             .current()?
             .find::<Record>("records", 1)
@@ -436,7 +438,9 @@ async fn exercise() -> laravel::Result<()> {
     let task = tokio::spawn(run_durable_tenant(
         grant(&issuer, &durable, &a).await?,
         async move {
-            handle_a
+            assert!(handle_a.find::<Record>("records", 1).await.is_err());
+            catalog
+                .current()?
                 .transaction(async |connection| {
                     connection
                         .update_text("records", 1, "marker", "uncommitted")

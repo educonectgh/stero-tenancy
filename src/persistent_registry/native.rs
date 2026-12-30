@@ -135,6 +135,8 @@ struct DomainMatch {
 pub struct NativeRegistry {
     authority: AuthorityVerifier,
     connection: Connection,
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    owner_login: Option<String>,
     file: Option<std::fs::File>,
     store: String,
     protection: NativeProtection,
@@ -417,7 +419,34 @@ async fn verify_columns(tx: &mut Transaction<'_>, version: i64) -> laravel::Resu
     Ok(())
 }
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn server_login(config: &ConnectionConfig) -> Option<&str> {
+    use laravel::config::database::Source;
+    match &config.source {
+        #[cfg(feature = "postgres")]
+        Source::Postgres(options) => Some(&options.username),
+        #[cfg(feature = "mysql")]
+        Source::MySql(options) | Source::MariaDb(options) => Some(&options.username),
+        _ => None,
+    }
+}
+
 impl NativeRegistry {
+    // Catalogs can be constructed after enrollment. Check both identities
+    // without retaining the installer password or reopening a SQLite file.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(crate) fn require_separate_server(&self, tenant: &ConnectionConfig) -> laravel::Result<()> {
+        let Some(owner) = &self.owner_login else {
+            return Ok(());
+        };
+        let writer = self.connection.configuration();
+        crate::provider::central::registry_target(writer, std::slice::from_ref(tenant))?;
+        if server_login(tenant).is_none_or(|login| login.eq_ignore_ascii_case(owner)) {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn admission_verifier(&self) -> laravel::Result<&AuthorityVerifier> {
         if self.version != ADMISSION_VERSION {
             return Err(RegistryError::InvalidStore.into());
@@ -568,6 +597,8 @@ impl NativeRegistry {
         authority.require_central()?;
         Ok(Self {
             protection: protection.clone(),
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            owner_login: server_login(central).map(str::to_owned),
             epoch,
             authority: authority.clone(),
             connection,
@@ -700,6 +731,8 @@ impl NativeRegistry {
         authority.require_central()?;
         Ok(Self {
             protection: protection.clone(),
+            #[cfg(any(feature = "postgres", feature = "mysql"))]
+            owner_login: server_login(central).map(str::to_owned),
             epoch: expected.epoch,
             authority: authority.clone(),
             connection,
