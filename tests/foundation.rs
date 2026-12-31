@@ -7,15 +7,21 @@ use std::{
     future::{pending, ready},
     pin::pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
+use laravel::{Application, config::Env, event::Event};
 use stero_tenancy::{
     BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry,
-    current_tenant, lookup_tenant, require_central, require_tenant, run_central, run_tenant,
-    within_central, within_tenant,
+    current_tenant,
+    events::{
+        EndingTenancy, InitializingTenancy, RevertedToCentralContext, RevertingToCentralContext,
+        TenancyEnded, TenancyInitialized,
+    },
+    lookup_tenant, require_central, require_tenant, run_central, run_tenant, within_central,
+    within_tenant,
 };
 
 fn tenant(value: &str) -> TenantId {
@@ -379,6 +385,72 @@ async fn cancellation_masks_tenancy_during_drop_and_restores_the_parent() {
     .await
     .unwrap();
     assert_eq!(require_central(), Err(ScopeError::Missing));
+}
+
+#[tokio::test]
+async fn direct_execution_notifies_once_per_grant_without_inventing_a_central_parent()
+-> laravel::Result<()> {
+    let issuer = authority(&["a"]);
+    let id = tenant("a");
+    let owner = issuer.verifier().snapshot_tenant(&id)?;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let log = log.clone();
+            move |events, _| {
+                macro_rules! record {
+                    ($event:ty, $name:literal) => {{
+                        let log = log.clone();
+                        events.listen(move |event: Event<$event>| {
+                            let log = log.clone();
+                            async move {
+                                assert_eq!(event.tenant.as_str(), "a");
+                                log.lock().unwrap().push(($name, current_tenant()));
+                                Ok(())
+                            }
+                        });
+                    }};
+                }
+                record!(InitializingTenancy, "initializing");
+                record!(TenancyInitialized, "initialized");
+                record!(EndingTenancy, "ending");
+                record!(RevertingToCentralContext, "reverting");
+                record!(RevertedToCentralContext, "reverted");
+                record!(TenancyEnded, "ended");
+            }
+        })
+        .create();
+    app.scope(async || {
+        run_tenant(grant(&issuer, &id), async {
+            within_tenant(&owner, async {
+                run_tenant(grant(&issuer, &id), async {
+                    log.lock().unwrap().push(("handler", current_tenant()));
+                })
+                .await
+            })
+            .await??;
+            Ok::<_, ScopeError>(())
+        })
+        .await??;
+        let tenant = Ok(id.clone());
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                ("initializing", tenant.clone()),
+                ("initialized", tenant.clone()),
+                ("initializing", tenant.clone()),
+                ("initialized", tenant.clone()),
+                ("handler", tenant.clone()),
+                ("ending", tenant.clone()),
+                ("ended", tenant.clone()),
+                ("ending", tenant),
+                ("ended", Err(ScopeError::Missing)),
+            ]
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

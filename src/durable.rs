@@ -17,8 +17,9 @@ use crate::{
         AdmissionStore, Lease, RegistryError, RegistryRecord, RegistryRevision,
         native::NativeRegistry,
     },
-    run_tenant,
-    scope::{current_durable, with_durable_scope, within_tenant},
+    scope::{
+        current_durable, notify_tenant, run_tenant_execution, with_durable_scope, within_tenant,
+    },
 };
 
 #[derive(Clone)]
@@ -441,7 +442,7 @@ where
     } = candidate;
 
     // Keep the nested scope and lease futures off the caller’s stack.
-    Box::pin(run_tenant(grant, async move {
+    Box::pin(run_tenant_execution(grant, async move {
         if current_durable()?.is_some() {
             return Err(ScopeError::Conflict.into());
         }
@@ -461,11 +462,11 @@ where
             #[cfg(feature = "sqlite")]
             registry_read,
         });
-        let output = with_durable_scope(context.clone(), operation).await?;
+        let output = with_durable_scope(context.clone(), notify_tenant(operation)).await?;
         // Scope is closed before releasing the execution lease. Descendants
         // retaining an Arc cannot resurrect the closed scope.
         registry.finish(&owner, &context.lease).await?;
-        output
+        output?
     }))
     .await?
 }

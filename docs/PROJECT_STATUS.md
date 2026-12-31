@@ -22,6 +22,21 @@ denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
 
+### E14–E15 execution teardown and direct dispatch
+
+Authorized local and durable tenant executions dispatch initialization
+events at scope entry. Durable initialization waits for lease acquisition.
+Only pipelines dispatch bootstrap events. Ending and any central
+reversion notification precede resource cleanup. The central after-event
+requires a restored central parent, and `TenancyEnded` runs after the
+tenant scope exits and durable lease settlement has been attempted.
+Unscoped callers and same-tenant nesting do not report central restoration.
+
+Teardown listener errors preserve the execution result and allow cleanup
+and lease settlement to continue. Cancellation and panic retain
+synchronous pipeline cleanup without asynchronous delivery guarantees.
+Standalone execution continues without Laravel listeners.
+
 ### R09 independent server builds · 2026-12-31
 
 Isolated `postgres` and `mysql` builds resolve their selected driver and

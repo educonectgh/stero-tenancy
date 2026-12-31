@@ -15,11 +15,16 @@ use laravel::{
         Env,
         database::{ConnectionConfig, Database, SqliteOptions},
     },
+    event::Event,
 };
 use stero_tenancy::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
+    events::{
+        EndingTenancy, InitializingTenancy, RevertedToCentralContext, RevertingToCentralContext,
+        TenancyEnded, TenancyInitialized,
+    },
     http::{ResolveDurableTenant, TenantAuthorizer},
     persistent_registry::{DrainStatus, RegistryError, SqliteRegistry, TenantMetadata},
     run_central, run_tenant,
@@ -393,6 +398,101 @@ async fn cancelled_and_uncertain_operations_leave_persistent_quarantine() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn durable_execution_notifies_only_after_admission_and_settles_despite_listener_errors()
+-> laravel::Result<()> {
+    let f = Fixture::new().await;
+    let a = &f.ids[0];
+    let stale = f.first.grant(a).await;
+    f.second.rotate(a).await;
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reject_initialization = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let log = log.clone();
+            let registry = f.first.registry.clone();
+            let issuer = f.first.issuer.clone();
+            let reject_initialization = reject_initialization.clone();
+            move |events, _| {
+                macro_rules! record {
+                    ($event:ty, $name:literal) => {{
+                        let log = log.clone();
+                        let issuer = issuer.clone();
+                        let registry = registry.clone();
+                        let reject_initialization = reject_initialization.clone();
+                        events.listen(move |event: Event<$event>| {
+                            let log = log.clone();
+                            let issuer = issuer.clone();
+                            let registry = registry.clone();
+                            let reject_initialization = reject_initialization.clone();
+                            async move {
+                                if matches!($name, "reverted" | "ended") {
+                                    issuer.verifier().require_central()?;
+                                    assert!(
+                                        registry.drain_status(&event.tenant).await?.is_drained()
+                                    );
+                                } else {
+                                    assert_eq!(event.tenant, current_tenant()?);
+                                }
+                                log.lock().unwrap().push($name);
+                                if $name == "ending"
+                                    || ($name == "initializing"
+                                        && reject_initialization.load(Ordering::Relaxed))
+                                {
+                                    return Err(std::io::Error::other("listener rejected").into());
+                                }
+                                Ok(())
+                            }
+                        });
+                    }};
+                }
+                record!(InitializingTenancy, "initializing");
+                record!(TenancyInitialized, "initialized");
+                record!(EndingTenancy, "ending");
+                record!(RevertingToCentralContext, "reverting");
+                record!(RevertedToCentralContext, "reverted");
+                record!(TenancyEnded, "ended");
+            }
+        })
+        .create();
+    app.scope(async || {
+        denied(
+            run_durable_tenant::<(), _>(stale, async { panic!("stale admission ran") }).await,
+            RegistryError::StaleRevision,
+        );
+        assert!(log.lock().unwrap().is_empty());
+        for reject in [false, true] {
+            reject_initialization.store(reject, Ordering::Relaxed);
+            let grant = f.first.grant(a).await;
+            run_central(f.first.issuer.grant_central()?, async {
+                let result = run_durable_tenant(grant, async {
+                    assert!(!reject);
+                    log.lock().unwrap().push("handler");
+                    Ok(())
+                })
+                .await;
+                if reject {
+                    assert_eq!(result.unwrap_err().to_string(), "listener rejected");
+                } else {
+                    result?;
+                }
+                assert!(f.first.registry.drain_status(a).await?.is_drained());
+                Ok::<_, laravel::Error>(())
+            })
+            .await??;
+            let mut expected = vec!["initializing"];
+            if !reject {
+                expected.extend(["initialized", "handler"]);
+            }
+            expected.extend(["ending", "reverting", "reverted", "ended"]);
+            assert_eq!(std::mem::take(&mut *log.lock().unwrap()), expected);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
