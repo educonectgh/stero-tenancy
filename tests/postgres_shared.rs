@@ -4,7 +4,7 @@ use laravel::{
     config::database::{ConnectionConfig, Database, PostgresOptions, SslMode},
     db::{self, Connection, DatabaseManager},
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, ScopeError, TenantId,
     database::SharedPostgresDatabases,
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},

@@ -10,9 +10,9 @@ use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
 use laravel::db::{self, DatabaseManager, TransactionOutcome};
 use laravel::http::Request;
 use laravel::testing::MakesHttpRequests;
-use rust_tenancy_lab::database::{TenantConnection, TenantDatabases};
-use rust_tenancy_lab::http::{ResolveTenant, TenantAuthorizer};
-use rust_tenancy_lab::{
+use stero_tenancy::database::{TenantConnection, TenantDatabases};
+use stero_tenancy::http::{ResolveTenant, TenantAuthorizer};
+use stero_tenancy::{
     Authority, ScopeError, TenantId, TenantRegistry, require_central, run_central, run_tenant,
 };
 
@@ -802,7 +802,7 @@ async fn one_thousand_interleaved_sqlite_effects_stay_with_the_owner() -> larave
                         .marker,
                     expected
                 );
-                assert_eq!(rust_tenancy_lab::current_tenant()?, tenant);
+                assert_eq!(stero_tenancy::current_tenant()?, tenant);
                 Ok::<_, laravel::Error>(())
             })
             .await?
@@ -839,7 +839,7 @@ async fn one_thousand_interleaved_sqlite_effects_stay_with_the_owner() -> larave
 #[tokio::test]
 async fn offline_sqlite_maintenance_checks_targets_and_commits_schema_with_history()
 -> laravel::Result<()> {
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         database::maintenance::{Change, Migration, Mode, Operation, Seeder, Selection},
         durable::{DurableAuthority, run_durable_tenant},
         persistent_registry::{

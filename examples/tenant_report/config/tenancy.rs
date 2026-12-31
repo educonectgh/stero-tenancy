@@ -3,11 +3,11 @@ use laravel::config::{
     Config, Env,
     database::{ConnectionConfig, SqliteOptions},
 };
-use rust_tenancy_lab::provider::{DatabaseAdapter, RunPermission, Tenancy, TenancyConfig};
+use stero_tenancy::provider::{DatabaseAdapter, RunPermission, Tenancy, TenancyConfig};
 
-#[path = "../../../installer/templates/domain.rs"]
+#[path = "../../../templates/domain.rs"]
 mod domain;
-#[path = "../../../installer/templates/tenant.rs"]
+#[path = "../../../templates/tenant.rs"]
 mod tenant;
 
 const A: &str = "00000000-0000-4000-8000-000000000001";

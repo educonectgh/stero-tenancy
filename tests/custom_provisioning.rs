@@ -5,7 +5,7 @@ use laravel::{
     db::{self, DatabaseManager, Driver},
     str::Uuid,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, TenantId,
     database::{
         TenantDatabases,

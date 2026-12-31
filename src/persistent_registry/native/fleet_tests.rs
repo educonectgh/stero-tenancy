@@ -6,25 +6,25 @@ use laravel::config::database::{ConnectionConfig, SqliteOptions};
 mod tenants {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/installer/templates/create_tenants.rs"
+        "/templates/create_tenants.rs"
     ));
 }
 mod domains {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/installer/templates/create_domains.rs"
+        "/templates/create_domains.rs"
     ));
 }
 mod leases {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/installer/templates/create_native_leases.rs"
+        "/templates/create_native_leases.rs"
     ));
 }
 mod fleet {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/installer/templates/create_native_fleet.rs"
+        "/templates/create_native_fleet.rs"
     ));
 }
 

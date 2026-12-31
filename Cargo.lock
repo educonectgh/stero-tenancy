@@ -3123,28 +3123,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-tenancy-lab"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.4.4",
- "laravel-rust",
- "laravel-rust-database",
- "percent-encoding",
- "rustix",
- "same-file",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "tempfile",
- "tokio",
- "tower",
- "ulid",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3553,6 +3531,30 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stero-tenancy"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "getrandom 0.4.4",
+ "laravel-rust",
+ "laravel-rust-database",
+ "percent-encoding",
+ "proc-macro2",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "syn 2.0.119",
+ "tempfile",
+ "tokio",
+ "tower",
+ "ulid",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "stringprep"

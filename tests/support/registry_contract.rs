@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, TenantId,
     audit::{Action, Actor, Outcome},
     persistent_registry::{

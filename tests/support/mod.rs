@@ -1,6 +1,6 @@
 //! Trusted synthetic issuers; no production identity or credential data.
 
-use rust_tenancy_lab::{Authority, TenantGrant, TenantId};
+use stero_tenancy::{Authority, TenantGrant, TenantId};
 
 pub fn authority(ids: &[&str]) -> Authority {
     let authority = Authority::new();

@@ -1,7 +1,7 @@
 use super::*;
 use laravel::crypt::{Cipher, Encrypter};
-use rust_tenancy_lab::resources::*;
 use std::{collections::HashMap, sync::Mutex, time::Duration};
+use stero_tenancy::resources::*;
 
 const TTL: Duration = Duration::from_secs(300);
 type Result<T = ()> = laravel::Result<T>;
@@ -577,7 +577,7 @@ async fn res_11_local_and_shared_membership_revocation() -> Result {
 
 #[tokio::test]
 async fn feat_09_http_actor_rotation_and_logout() -> Result {
-    use rust_tenancy_lab::persistent_registry::impersonation::{ActingAs, ActorGuard, Subject};
+    use stero_tenancy::persistent_registry::impersonation::{ActingAs, ActorGuard, Subject};
     let f = Fixture::new().await;
     let session = run_central(f.first.issuer.grant_central()?, async {
         let registry = &f.first.registry;

@@ -10,14 +10,14 @@ use laravel::{
     db::{DatabaseManager, Transaction},
     str::Uuid,
 };
-use rust_tenancy_lab::{
+use sha2::{Digest, Sha256};
+use std::{path::PathBuf, pin::Pin, sync::Arc};
+use stero_tenancy::{
     TenancyManager, TenantId,
     durable::console::{CommandOutput, FleetConsole, Operator},
     persistent_registry::{TenantMetadata, fleet::*},
     provider::{ConfiguredTenantConnection, Facility, RunPermission, Selection, TenancyConfig},
 };
-use sha2::{Digest, Sha256};
-use std::{path::PathBuf, pin::Pin, sync::Arc};
 
 laravel::db::migrations!(fn tenant_files = "database/migrations/tenant");
 
@@ -43,7 +43,7 @@ fn sqlite(path: PathBuf) -> ConnectionConfig {
     ConnectionConfig::sqlite(SqliteOptions::new().filename(path).create_if_missing(false))
 }
 
-use rust_tenancy_lab::provider::DatabaseAdapter;
+use stero_tenancy::provider::DatabaseAdapter;
 #[cfg(feature = "servers")]
 #[path = "servers.rs"]
 mod servers;

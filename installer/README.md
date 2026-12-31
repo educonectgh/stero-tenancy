@@ -1,4 +1,10 @@
-# Publish the tenancy application integration
+# Stero Tenancy installer
+
+The `installer` feature of the `stero-tenancy` package enables the
+`stero-tenancy` command. Application dependencies can leave it disabled.
+
+You may use the installer under either the [MIT License](../LICENSE-MIT) or the
+[Apache License 2.0](../LICENSE-APACHE), at your option.
 
 Follow the [tenant command quickstart](../docs/TENANT_COMMANDS.md) after installation.
 If a previous `database/tenant_migrations/` directory exists, stop and
@@ -24,7 +30,7 @@ explicit authorization or register an additional provider.
 Run the standalone command from this checkout. The installer builds independently
 of the host, so it works before the host has any tenancy commands or config.
 
-Use a Laravel for Rust 0.7.0 application with a direct `rust-tenancy-lab`
+Use a Laravel for Rust 0.7.0 application with a direct `stero-tenancy`
 dependency that provides `TenancyConfig`. Keep the default features or
 enable `sqlite` (also enabled by `postgres`). For a new host, add the dependency
 once and let Cargo update the host lockfile.
@@ -32,13 +38,13 @@ once and let Cargo update the host lockfile.
 ```sh
 host=/absolute/path/to/host
 cargo add --manifest-path "$host/Cargo.toml" --path "$PWD"
-cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install "$host"
+cargo run --locked --features installer --bin stero-tenancy -- tenancy:install "$host"
 (cd "$host" && cargo run --locked -- list)
 ```
 
 If the host already has the dependency, skip `cargo add`. Alternatively,
-`cargo install --locked --path installer` provides the `rust-tenancy` binary.
-From the host directory, run `rust-tenancy tenancy:install`.
+`cargo install --locked --path . --features installer` provides the `stero-tenancy` binary.
+From the host directory, run `stero-tenancy tenancy:install`.
 
 ## What changes
 
@@ -54,7 +60,7 @@ declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
 Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
-list. The [generated config](templates/tenancy.rs) starts with UUIDv7 and
+list. The [generated config](../templates/tenancy.rs) starts with UUIDv7 and
 dedicated SQLite, empty tenant/permission lists, and no selected extensions.
 Follow the [configuration guide](../docs/TENANCY_CONFIG.md)
 to authorize specific commands. The standalone installer never boots the
@@ -232,7 +238,7 @@ identify the file for an existing tenancy callback, it reports the ambiguity.
 It rejects duplicate recognized registrations,
 unparseable source and symlinks at managed paths.
 
-Run `cargo test --locked --manifest-path installer/Cargo.toml` from the
+Run `cargo test --locked --features installer --test install` from the
 package root. The tests create a disposable Laravel 0.7.0 application, build
 it with a locked dependency graph, and run the real CLI before and after a
 config edit and reinstall.
@@ -244,7 +250,7 @@ server fixtures on freshly provisioned disposable servers only:
 cargo test --locked --test configured_install
 TENANCY_POSTGRES_PORT=<fixture-port> cargo test --locked --features postgres \
   --test configured_install configured_postgres_install -- --ignored
-TENANCY_POSTGRES_PORT=<fixture-port> cargo test --locked --manifest-path installer/Cargo.toml \
+TENANCY_POSTGRES_PORT=<fixture-port> cargo test --locked --features installer --test install \
   freshly_scaffolded_postgres_app_installs_central_schema_from_config -- --ignored
 TENANCY_MYSQL_PORT=<fixture-port> TENANCY_MYSQL_FLAVOR=mysql cargo test --locked \
   --features mysql --test configured_install configured_mysql_install -- --ignored

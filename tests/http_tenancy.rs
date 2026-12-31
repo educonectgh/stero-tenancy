@@ -9,8 +9,8 @@ use laravel::config::Env;
 use laravel::container::Inject;
 use laravel::http::{Middleware, Next, Request, Response};
 use laravel::testing::MakesHttpRequests;
-use rust_tenancy_lab::http::{ResolveTenant, TenantAuthorizer};
-use rust_tenancy_lab::{ScopeError, TenantId, TenantRegistry, current_tenant, require_central};
+use stero_tenancy::http::{ResolveTenant, TenantAuthorizer};
+use stero_tenancy::{ScopeError, TenantId, TenantRegistry, current_tenant, require_central};
 
 type Trace = Arc<Mutex<Vec<&'static str>>>;
 
@@ -216,7 +216,7 @@ async fn registry_outage_fails_closed_with_service_unavailable() {
 
 #[tokio::test]
 async fn authorization_for_retired_incarnation_cannot_admit_recreated_tenant() {
-    struct RotatingPolicy(rust_tenancy_lab::Authority);
+    struct RotatingPolicy(stero_tenancy::Authority);
 
     impl TenantAuthorizer for RotatingPolicy {
         async fn allows(&self, _: &Request, id: &TenantId) -> laravel::Result<bool> {

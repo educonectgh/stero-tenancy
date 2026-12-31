@@ -1,5 +1,5 @@
 use laravel::str::Uuid;
-use rust_tenancy_lab::TenantModel;
+use stero_tenancy::TenantModel;
 
 /// Application-owned logical tenant record. The configured central registry
 /// remains the authority for allocation, revisions and admission.

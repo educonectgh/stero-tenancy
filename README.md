@@ -1,80 +1,146 @@
-# Rust Tenancy
+# Stero Tenancy
 
-Private Rust-native tenancy for Laravel Rust 0.7.0.
+Stero Tenancy helps Laravel Rust applications keep tenant data separate.
+It gives you a central registry for tenants and domains, explicit execution
+scopes, and a provider that checks access before opening tenant resources.
 
-Run `npm ci` after cloning to install Husky. Quick checks staged content before commits. Standard checks affected functionality before pushes. Full is manual for releases, milestones and readiness reviews. See [local verification](tests/README.md).
+**0.1.0-alpha.1 is unpublished.** Evaluate it with a fresh Laravel Rust 0.7.0
+application on one trusted Linux host. Use synthetic data. This preview does
+not cover production migrations, existing registries or multi-host deployments.
+APIs and storage formats may change.
 
-## Install in a Laravel for Rust application
+## How access works
 
-Run from this checkout with a fresh application.
+A domain or tenant ID identifies a candidate tenant. Your application decides
+whether the caller may act for that tenant. Only then should it authorize a
+tenant operation. Central work, such as managing the registry, requires
+separate authorization.
+
+The generated configuration uses UUIDv7 tenant keys and dedicated SQLite
+databases. It starts with no authorized operators, tenant routes or command
+grants. Installing the provider alone gives nobody access to tenant data.
+
+## Quick start with SQLite
+
+Use Rust 1.99 or newer and a fresh Laravel Rust 0.7.0 application with the
+standard migration registration. Keep the application outside this checkout.
+Start from a clean working tree so you can inspect the generated files.
+
+### 1. Add the library and generate the integration
+
+From the **Stero Tenancy checkout**, set the absolute path to your application.
 
 ```sh
 host=/absolute/path/to/app
 cargo add --manifest-path "$host/Cargo.toml" --path "$PWD"
-cargo run --locked --manifest-path installer/Cargo.toml -- tenancy:install "$host"
+cargo run --locked --features installer --bin stero-tenancy -- tenancy:install "$host"
 cd "$host"
-cargo run -- list
+cargo run --locked -- list
 ```
 
-The [installer](installer/README.md) registers one provider. The generated
-`src/config/tenancy.rs` function contains just these two statements.
+Look for `tenancy:install` and `tenancy:migrate` in the application command
+list. Review the provider, `src/config/tenancy.rs`, models, route module and
+six central migrations. Tenant migrations belong in `database/migrations/tenant/`.
+The standalone installer writes source files. It does not run migrations.
+
+### 2. Prepare a private central database
+
+Run the following from the **application root** as the approved operator.
+Use a new directory outside any web root. If `mkdir` fails, stop and inspect
+the path before continuing. Never reuse an existing store for this walkthrough.
+
+```sh
+mkdir -m 700 private && (umask 077 && touch private/central.sqlite)
+id -u
+```
+
+In `src/config/tenancy.rs`, keep the generated imports and replace the body of
+`configure` with the following. This example reserves the connection name
+`central`. Replace `1000` with the approved operator's numeric UID before running
+the application. Keep this setting under administrative control.
 
 ```rust
-let tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+use laravel::config::database::{ConnectionConfig, SqliteOptions};
+
+let private = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("private");
+let central = ConnectionConfig::sqlite(
+    SqliteOptions::new()
+        .filename(private.join("central.sqlite"))
+        .create_if_missing(false),
+);
+config.database.add_connection("central", central);
+
+let mut tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+tenancy.database.central_connection = Some("central".into());
+tenancy.protection_directory = private.join("protection");
+tenancy.installation.install_uids = vec![1000];
 config.set(tenancy);
 ```
 
-This selects UUIDv7 keys and dedicated SQLite tenant databases. Laravel's
-configured default remains central. For a named connection, make `tenancy`
-mutable and set `tenancy.database.central_connection = Some("central".into());`.
+Keep `private/` out of version control. Leave `private/protection` absent
+for the first installation. The central database and each tenant database
+must be distinct files.
 
-1. Check the [driver and strategy](docs/TENANCY_CONFIG.md). With all six central
-   migrations registered and a reviewed connection named `central`, run
-   `cargo run --locked -- migrate --database central`.
-2. Have an authorized operator [initialize the empty store](installer/README.md#secure-initialization)
-   once. Publishing, migrating and booting grant no access.
-3. [Create and manage tenants](docs/TENANCY_CONFIG.md#create-and-manage-tenants)
-   inside authorized central operations. Configure [identification and workers](docs/TENANCY_CONFIG.md#http-and-queues)
-   and [tenant commands](docs/TENANT_COMMANDS.md) for approved workloads.
+### 3. Migrate and initialize the registry
 
-Fresh installations on one trusted Linux host use native durable authority.
-Run `cargo run --locked -- tenancy:install` after migration. Boot never enrolls a store.
-Registry writes do not enroll tenants for HTTP, queue or database access.
-The existing application integration remains available. See the
-[release gates](docs/DURABLE_AUTHORITY_READINESS.md) and [project status](docs/PROJECT_STATUS.md).
+Confirm the central connection points to the new file and stop other schema
+writers. Run these **application commands** only in the disposable local app.
+If Laravel reports a production environment, stop and check the application
+configuration and database path before continuing.
 
-## Goals
+```sh
+APP_ENV=local cargo run --locked -- migrate --database central
+APP_ENV=local cargo run --locked -- tenancy:install
+```
 
-- Make tenant-aware applications natural to build with Laravel Rust.
-- Provide secure, explicit tenant identity, initialization, termination, resolution and resource isolation.
-- Progressively support the identified tenancy features and database strategies without imposing a PHP-style architecture.
-- Keep the package maintainable and ready for eventual open-source contribution.
+The first command runs the application's registered central migrations,
+including six from Stero Tenancy. Check that it succeeds before proceeding.
+The second initializes protection for
+the empty registry. Run the second command again to verify the existing
+state. If initialization is interrupted or verification fails, stop workers
+and preserve both the database and protection directory for recovery.
+Never delete protection files to force a retry.
 
-The package targets the exact Laravel Rust 0.7.0 release. The signed-off Phase 1 and 2 evidence was obtained on 0.6.0; see the [upgrade verification](docs/UPGRADE_070.md) before claiming equivalent evidence. The original research baseline used 0.4.0. The project owner retains control of major architectural decisions, package naming, licensing and publication.
+You now have an empty registry. Before serving tenant traffic, define your
+application's authorization policy, provision separate tenant databases and
+explicitly enable the routes or commands that should use them.
 
-## Repository layout
+## Installing from crates.io after release
 
-| Directory | Purpose |
-|---|---|
-| [src/](src/README.md) | Tenant identity, central registry contract and async execution scopes. |
-| [tests/](tests/README.md) | Tests of our package's public behavior, integration and security boundaries. |
-| [examples/](examples/README.md) | Small, runnable examples of package usage, added once APIs exist. |
-| [docs/](docs/README.md) | Technical documentation, project status, roadmap and design decisions. |
-| [docs/research/](docs/research/README.md) | Preserved primary-source research and parity inventory. |
-| [docs/adr/](docs/adr/README.md) | Records of meaningful architectural decisions. |
-| [experiments/](experiments/README.md) | Optional, narrowly scoped investigations and historical results. |
+These commands will apply once `0.1.0-alpha.1` is published. Run them in a
+fresh application **instead of step 1**, then continue with step 2.
 
-Run the synthetic foundation, HTTP and SQLite integration tests and compile-fail examples with `cargo test --locked`. Package CI checks the committed lockfile and formatting/lints. See [source usage](src/README.md) for the grant- and verifier-bound API (a bare tenant ID is not a grant).
+```sh
+cargo add 'stero-tenancy@=0.1.0-alpha.1'
+cargo install stero-tenancy --version '=0.1.0-alpha.1' --locked --features installer
+stero-tenancy tenancy:install
+cargo run --locked -- list
+```
 
-## Development approach
+## Cargo features
 
-Build a small, useful foundation first, then evolve it feature by feature. Research and tests accompany the actual feature rather than requiring a separate experiment for every framework capability. Add a spike only when a material unknown or security risk requires it. Prefer public Laravel Rust APIs, explicit boundaries and reviewable changes.
+| Feature | Purpose |
+| --- | --- |
+| `sqlite` (default) | Configured provider, SQLite and durable tenant execution |
+| `installer` | Standalone CLI for generating application files |
+| `postgres` | PostgreSQL connections |
+| `mysql` | MySQL and MariaDB connections |
+| `redis` | Laravel Rust Redis integration |
+| `inertia` | Laravel Rust Inertia integration |
 
-The repository remains private. Never commit real tenant records, credentials, secrets or production application data.
+Server databases require separate runtime credentials and reviewed privileges.
+The SQLite walkthrough does not configure those permissions. In a source
+checkout, see `installer/README.md` for server setup, `docs/TENANCY_CONFIG.md`
+for tenant lifecycle and `docs/TENANT_COMMANDS.md` for command authorization.
+Build the API reference locally with `cargo doc --locked --all-features --no-deps`.
 
-## Start here
+## Release notes, security and license
 
-- [Current project status and roadmap](docs/PROJECT_STATUS.md)
-- [Source layout and foundational responsibilities](src/README.md)
-- [Technical research report](docs/research/Rust_Tenancy_Technical_Research_Report.md)
-- [Engineering collaboration rules](AGENTS.md)
+See the [changelog](CHANGELOG.md) for preview features and limitations.
+Contributors can find the development workflow in `CONTRIBUTING.md` in the checkout.
+
+Report security issues privately to [educonectgh@gmail.com](mailto:educonectgh@gmail.com).
+Follow the [security policy](SECURITY.md) and omit credentials and tenant data.
+
+Choose either the [MIT License](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE).

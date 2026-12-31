@@ -1,5 +1,83 @@
 # Project status
 
+## Stero Tenancy 0.1.0-alpha.1 preparation · 2026-12-31
+
+One private `stero-tenancy` package provides the library (`stero_tenancy`)
+and the CLI (enable `--features installer`). Both use the same lockfile,
+templates and `MIT OR Apache-2.0` license. Cargo publication remains disabled.
+Existing queue identifiers, schema locks and migration fingerprints are unchanged.
+
+The [SQLite quick start](../README.md#quick-start-with-sqlite) was exercised
+locally with a disposable Laravel Rust 0.7.0 host. The CLI generated the
+integration, the app listed the commands, six central migrations ran, and
+`tenancy:install` succeeded twice. This check ends at an empty registry.
+Local all-feature rustdoc passed with warnings denied. Hosted docs.rs
+and crates.io installation remain unverified.
+
+The trimmed local archive contains the library, installer, templates, two
+application examples and the native registry unit-test helper. Rust 1.99.0
+passed `cargo check --locked --all-features --all-targets` on the extracted
+archive. The packaged API docs built locally with all features and warnings
+denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
+listed `tenancy:install` and `tenancy:migrate` after generation.
+Repository and homepage metadata await confirmed public URLs.
+
+Before release, identify and review the latest PR, recheck the crate name,
+confirm repository visibility, review security gates and run Full verification.
+The preview scope remains fresh installations on one trusted Linux host.
+
+### Focused security and dependency review · 2026-12-31
+
+Reviewed the uncommitted alpha candidate based on `5411ca3`. The packaged
+and checkout lockfiles matched (SHA-256
+`0e3d955ac03c4946c2f415a44358c70a1cb11a74c5dc1e2cb7a5b4d1aeba3723`).
+
+- Compared the 432 locked registry dependencies and 365 in the disposable
+  SQLite consumer against [RustSec snapshot 3231c62](https://github.com/RustSec/advisory-db/tree/3231c6234257742c4c9db43aa07cf9eaad7f9279).
+  A local SemVer comparison of active advisories against patched and
+  unaffected ranges found no matches. The consumer resolved 13 versions
+  absent from the package lock. Recheck both graphs before release.
+- All package checksums matched the cached crates.io index. No cached entry
+  was marked yanked. Laravel Rust HTTP 0.7.0 brings in `multer 4.0.0-rc.1`
+  by default. Track this prerelease with framework updates.
+- All locked dependencies declared licenses with permissive options.
+  Binary distributors should review combined notice requirements, including
+  `aws-lc-sys` and `ring`, and the CDLA terms for bundled root certificates.
+- Reviewed scope entry, central enrollment, configured command permissions,
+  database overlap checks and installer file handling. 146 focused checks
+  passed across authority, bootstrap, configured installation and execution,
+  database isolation, durable admission, foundation, HTTP tenancy, recovery,
+  safety and installer rejection cases. Five transport tests needed a rerun
+  with loopback listeners permitted.
+
+No release blocker was identified within this scope. The host must restrict
+management access and authorize each tenant operation. This review did not
+repeat the external database and Redis matrix, perform an independent audit
+or clear the [release hold](DURABLE_AUTHORITY_READINESS.md#release-hold).
+
+### Alpha security gates · 2026-12-31
+
+The [worker guard review](DURABLE_AUTHORITY_READINESS.md#alpha-scope-and-recovery-review--2026-12-31)
+found a repeat registration could accept a replacement file while retaining
+the old lock. The regression failed before the fix and passed afterward.
+The working tree based on `5411ca3` passed the following local checks.
+
+- Formatting, strict all-feature Clippy across all targets, doctests, SQLite
+  admission, provider, installation and separate-process recovery tests.
+- The [native matrix](../tests/support/native_admission.sh) exercised all
+  16 dedicated central and tenant pairs across SQLite, PostgreSQL, MySQL and
+  MariaDB, including the shared PostgreSQL cases. The server registry,
+  legacy, lease, fleet, receipt, import and published migration fixtures
+  were repeated after the guard change.
+- Standard installer and SQLite scaffold checks, Redis worker checks,
+  PostgreSQL isolation, replication and TLS, and MySQL and MariaDB isolation
+  and replication checks passed on disposable local fixtures.
+
+These are targeted checks of the uncommitted candidate. The final pinned
+Full run and last PR review remain pending. The single-host checks do not
+establish distributed quiescence or a safe existing-state migration.
+Neither is authorized for this alpha.
+
 ## Native implementation Phase 7 · 2026-12-30
 
 **GO for fresh installations on one trusted Linux application host.** The

@@ -201,7 +201,7 @@ impl NativeAdmission {
 ///
 /// ```compile_fail
 /// use std::sync::Arc;
-/// use rust_tenancy_lab::{Authority, durable::DurableAuthority,
+/// use stero_tenancy::{Authority, durable::DurableAuthority,
 ///     persistent_registry::native::NativeRegistry};
 /// fn invalid(issuer: Authority, registry: Arc<NativeRegistry>) {
 ///     let _ = DurableAuthority::new(issuer, registry);
@@ -368,7 +368,7 @@ impl DurableCandidate {
 /// There is no public constructor or clone, and consuming it can still deny.
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::{TenantId, durable::run_durable_tenant};
+/// use stero_tenancy::{TenantId, durable::run_durable_tenant};
 /// let id: TenantId = "tenant-a".parse().unwrap();
 /// let _ = run_durable_tenant(id, async { Ok(()) });
 /// ```

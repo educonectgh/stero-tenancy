@@ -21,7 +21,6 @@ for image in postgres:18.7 mysql:9.7.4.1 mariadb:12.3.4 redis:7.4.2; do
     podman pull "docker.io/library/$image"
 done
 cargo fetch --locked
-cargo fetch --locked --manifest-path installer/Cargo.toml
 ```
 
 Full covers the package and installer, dedicated and shared databases, replication, TLS, Redis, recovery, migrations, fresh applications and examples. Fixtures use disposable loopback services. [Required filters](../scripts/required-tests.txt) retain historical phase coverage.

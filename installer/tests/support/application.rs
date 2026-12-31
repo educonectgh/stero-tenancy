@@ -5,14 +5,14 @@ use laravel::{
     crypt::{Cipher, Encrypter},
     testing::{MakesConsoleRequests, MakesHttpRequests},
 };
-use rust_tenancy_lab::{
+use std::{os::unix::fs::OpenOptionsExt, time::Duration};
+use stero_tenancy::{
     ConfiguredTenancyProvider, current_tenant,
     identification::{Config as Identification, Host, Mode, Policy, Route},
     lifecycle::Pipeline,
     queue::{IdQueue, JobScope, QueueKeys},
     require_central,
 };
-use std::{os::unix::fs::OpenOptionsExt, time::Duration};
 
 struct Membership;
 impl Policy for Membership {

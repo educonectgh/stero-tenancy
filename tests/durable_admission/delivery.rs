@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn feat_05_feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()> {
-    use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    use stero_tenancy::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
     let f = Fixture::new().await;
     for (_, _, path) in &f.mappings {
         let conn = fixture_connection(path)?;
@@ -55,9 +55,7 @@ async fn feat_05_feat_06_feat_07_reconcile_custom_pivot() -> laravel::Result<()>
     })
     .await??;
     let apply =
-        async |id: &TenantId,
-               kind,
-               event: &rust_tenancy_lab::persistent_registry::sync::Delivery| {
+        async |id: &TenantId, kind, event: &stero_tenancy::persistent_registry::sync::Delivery| {
             run_durable_tenant(f.first.grant(id).await, async {
                 catalog
                     .current()?
@@ -188,12 +186,12 @@ async fn res_19_physical_index_isolation() -> laravel::Result<()> {
     .await
 }
 use laravel::config::{broadcasting::Reverb, mail::Resend};
-use rust_tenancy_lab::resources::Delivery;
 use std::{
     io::{Read, Write},
     net::TcpListener,
     time::Duration,
 };
+use stero_tenancy::resources::Delivery;
 
 async fn routes(f: &Fixture) -> laravel::Result<Delivery> {
     let n = &f.first;

@@ -40,7 +40,7 @@ impl Field {
 /// Plaintext is deliberately neither serializable nor printable.
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::secrets::Plaintext;
+/// use stero_tenancy::secrets::Plaintext;
 /// fn job_payload(field: &Plaintext) {
 ///     let _ = serde_json::to_string(field);
 /// }

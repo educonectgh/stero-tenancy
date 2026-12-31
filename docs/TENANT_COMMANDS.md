@@ -107,7 +107,7 @@ Run from the package root with disposable fixtures only.
 cargo test --locked --test provider
 cargo test --locked --test phase5a native_tenant_files
 cargo test --locked --test phase5a fleet_lifecycle_commands
-cargo test --locked --manifest-path installer/Cargo.toml --test install
+cargo test --locked --features installer --test install
 ```
 
 For each server use a new isolated loopback instance with the existing
@@ -138,7 +138,7 @@ curl -fsSL https://github.com/laravel/rust/archive/refs/tags/v0.7.0.tar.gz |
   tar -xz --strip-components=1 -C "$TENANCY_SCAFFOLD"
 verify_scaffold() {
   TENANCY_DRIVER="$1" TENANCY_PORT="$2" cargo test --locked \
-    --manifest-path installer/Cargo.toml --test install consumer::laravel_scaffold -- --ignored --exact
+    --features installer --test install consumer::laravel_scaffold -- --ignored --exact
 }
 verify_scaffold sqlite ""
 verify_scaffold postgres "$TENANCY_POSTGRES_PORT"

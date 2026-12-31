@@ -4,7 +4,7 @@ use laravel::{
     config::database::{ConnectionConfig, Database, PostgresOptions, SslMode},
     db::{self, Connection, DatabaseManager},
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, ScopeError, TenantId,
     database::TenantDatabases,
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
@@ -31,7 +31,7 @@ async fn postgres_native_tenant_files() -> laravel::Result<()> {
 }
 
 async fn postgres_lifecycle(native_files: bool) -> laravel::Result<()> {
-    use rust_tenancy_lab::durable::console::FleetConsole;
+    use stero_tenancy::durable::console::FleetConsole;
 
     let options = PostgresOptions::new()
         .host("127.0.0.1")
@@ -521,17 +521,17 @@ async fn exercise() -> laravel::Result<()> {
 }
 
 async fn check_cancelled_server_migration(
-    registry: &rust_tenancy_lab::persistent_registry::SqliteRegistry,
-    provisioner: &rust_tenancy_lab::database::PostgresProvisioner,
-    target: &rust_tenancy_lab::persistent_registry::RegistryRevision,
+    registry: &stero_tenancy::persistent_registry::SqliteRegistry,
+    provisioner: &stero_tenancy::database::PostgresProvisioner,
+    target: &stero_tenancy::persistent_registry::RegistryRevision,
     options: &PostgresOptions,
 ) -> laravel::Result<()> {
-    use rust_tenancy_lab::{
+    use std::time::Duration;
+    use stero_tenancy::{
         database::maintenance::{Migration, Mode, Operation, parallel::ServerRun},
         durable::execution::FailurePolicy,
         persistent_registry::{DatabaseOutcome, ReviewedOutcome},
     };
-    use std::time::Duration;
     use tokio::sync::Notify;
     static COMMITTED: Notify = Notify::const_new();
     static RELEASE: Notify = Notify::const_new();
@@ -619,8 +619,8 @@ async fn check_cancelled_server_migration(
 async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_retired_owner()
 -> laravel::Result<()> {
     use laravel::str::Uuid;
-    use rust_tenancy_lab::database::{PostgresProvisioner, ProvisioningError, ServerAllocation};
-    use rust_tenancy_lab::persistent_registry::{DatabaseOperation, DatabaseOutcome, Recorded};
+    use stero_tenancy::database::{PostgresProvisioner, ProvisioningError, ServerAllocation};
+    use stero_tenancy::persistent_registry::{DatabaseOperation, DatabaseOutcome, Recorded};
 
     let port = std::env::var("TENANCY_POSTGRES_PORT")?.parse()?;
     let options = PostgresOptions::new()
@@ -759,7 +759,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
                 Some(&ProvisioningError::CreateUnconfirmed)
             );
             provisioner.create(&b_revision).await?;
-            use rust_tenancy_lab::database::maintenance::{
+            use stero_tenancy::database::maintenance::{
                 Change, Migration, Mode, Operation, Seeder, ServerSelection,
             };
             let migrations = [Migration {
@@ -815,7 +815,7 @@ async fn postgres_provisioning_creates_restricted_databases_and_deletes_only_ret
             let unknown = [a_revision.clone(), a_revision.clone()];
 
             {
-                use rust_tenancy_lab::{
+                use stero_tenancy::{
                     database::maintenance::parallel::ServerRun,
                     durable::execution::{FailurePolicy, Outcome},
                 };

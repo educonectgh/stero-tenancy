@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
 
 fn fixture() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     fs::write(
         dir.path().join("Cargo.toml"),
         format!(
@@ -30,7 +30,7 @@ edition = "2024"
 
 [dependencies]
 laravel-rust = {{ version = "=0.7.0", default-features = false }}
-rust-tenancy-lab = {{ path = {package:?} }}
+stero-tenancy = {{ path = {package:?} }}
 
 [dev-dependencies]
 tokio = {{ version = "=1.54.1", features = ["macros", "rt-multi-thread"] }}
@@ -44,7 +44,7 @@ tokio = {{ version = "=1.54.1", features = ["macros", "rt-multi-thread"] }}
 }
 
 fn install(root: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rust-tenancy"))
+    Command::new(env!("CARGO_BIN_EXE_stero-tenancy"))
         .arg("tenancy:install")
         .arg(root)
         .output()
@@ -62,7 +62,7 @@ fn success(output: Output) -> String {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> String {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     success(
         Command::new(env!("CARGO"))
             .args(args)
@@ -124,8 +124,8 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     );
     let manifest = root.join("Cargo.toml");
     let source = fs::read_to_string(&manifest).unwrap().replace(
-        "rust-tenancy-lab = { path =",
-        "rust-tenancy-lab = { features = [\"postgres\"], path =",
+        "stero-tenancy = { path =",
+        "stero-tenancy = { features = [\"postgres\"], path =",
     );
     fs::write(&manifest, source).unwrap();
     fs::write(
@@ -193,7 +193,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
             .current_dir(root)
             .env(
                 "CARGO_TARGET_DIR",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
             )
             .env("INSTALL_FIXTURE_MODE", mode)
             .env("DB_CONNECTION", "postgres")
@@ -265,7 +265,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
 #[tokio::test]
 async fn opens_published_registry() -> laravel::Result<()> {{
     use laravel::config::database::{{ConnectionConfig, PostgresOptions, SslMode}};
-    use rust_tenancy_lab::{{Authority, TenantId, run_central, persistent_registry::{{TenantMetadata, native::StoreFormat}}}};
+    use stero_tenancy::{{Authority, TenantId, run_central, persistent_registry::{{TenantMetadata, native::StoreFormat}}}};
     let central = ConnectionConfig::postgres(PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("postgres")
         .password("fixture-admin").database("scaffold56_central").ssl_mode(SslMode::Disable));
@@ -275,7 +275,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let writer = ConnectionConfig::postgres(PostgresOptions::new()
         .host("127.0.0.1").port({port}).username("scaffold56_writer")
         .password("fixture-writer").database("scaffold56_central").ssl_mode(SslMode::Disable));
-    let protection = rust_tenancy_lab::persistent_registry::native::NativeProtection::load(&std::env::current_dir()?.join("protection"),Some(writer))?;
+    let protection = stero_tenancy::persistent_registry::native::NativeProtection::load(&std::env::current_dir()?.join("protection"),Some(writer))?;
     let issuer = Authority::new();
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
@@ -507,7 +507,7 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
     let custom = "pub fn configure(_: &mut laravel::config::Config, _: &laravel::config::Env) {}";
     fs::write(&config, custom).unwrap();
     let source = MAIN.replace("Application::configure().create()", "Application::configure()
-        .with_providers(|providers| { providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); })
+        .with_providers(|providers| { providers.add(stero_tenancy::provider::TenancyConsoleProvider::default()); })
         .with_config(tenancy_config::configure)
         .create()");
     let source = format!("{source}\n#[path = \"config/tenancy.rs\"]\nmod tenancy_config;\n");
@@ -531,13 +531,13 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
         .current_dir(root)
         .env(
             "CARGO_TARGET_DIR",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
         )
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("missing TenancyConfig"));
-    fs::write(&config, include_str!("../templates/tenancy.rs")).unwrap();
+    fs::write(&config, include_str!("../../templates/tenancy.rs")).unwrap();
     let list = cargo(root, &["run", "--", "list"]);
     assert_eq!(list, list_before);
     assert_eq!(
@@ -554,10 +554,10 @@ fn refuses_modified_or_ambiguous_legacy_registration_before_writing() {
     let root = dir.path();
     let main = root.join("src/main.rs");
     for callback in [
-        "|p| { p.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default()); }",
-        "|providers| { providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default().with_schema(issuer, store)); }",
-        "|p| { let existing = rust_tenancy_lab::provider::TenancyConsoleProvider::default(); p.add(existing); }",
-        "|p| { type Existing = rust_tenancy_lab::provider::TenancyConsoleProvider; p.add(Existing::default()); }",
+        "|p| { p.add(stero_tenancy::provider::TenancyConsoleProvider::default()); }",
+        "|providers| { providers.add(stero_tenancy::provider::TenancyConsoleProvider::default().with_schema(issuer, store)); }",
+        "|p| { let existing = stero_tenancy::provider::TenancyConsoleProvider::default(); p.add(existing); }",
+        "|p| { type Existing = stero_tenancy::provider::TenancyConsoleProvider; p.add(Existing::default()); }",
     ] {
         let source = MAIN.replace(
             "Application::configure().create()",
@@ -725,7 +725,7 @@ fn published(engine: &str) {
         _ => unreachable!(),
     };
     let mut source = fs::read_to_string(&manifest).unwrap();
-    source.push_str(&format!("\n[features]\n{features}\npostgres = [\"rust-tenancy-lab/postgres\"]\nmysql = [\"rust-tenancy-lab/mysql\"]\n"));
+    source.push_str(&format!("\n[features]\n{features}\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
     fs::write(manifest, source).unwrap();
     for _ in 0..2 {
         success(install(root));

@@ -4,7 +4,7 @@ use support::{authority, grant};
 
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::DatabaseManager;
-use rust_tenancy_lab::{ScopeError, TenantId, require_tenant, run_tenant};
+use stero_tenancy::{ScopeError, TenantId, require_tenant, run_tenant};
 
 #[tokio::test]
 async fn native_transaction_commit_bypasses_both_ownership_hooks() -> laravel::Result<()> {

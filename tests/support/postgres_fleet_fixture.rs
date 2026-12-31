@@ -6,14 +6,14 @@ use laravel::{
         database::{PostgresOptions, SslMode},
     },
 };
-use rust_tenancy_lab::{
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use stero_tenancy::{
     Authority,
     durable::{DurableAuthority, console::FleetConsole},
     persistent_registry::SqliteRegistry,
     provider::TenancyConsoleProvider,
     run_central,
 };
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 #[allow(dead_code)]
 mod fleet_lifecycle;

@@ -282,7 +282,7 @@ fn legacy_argument(method: &syn::ExprMethodCall) -> Option<proc_macro2::Span> {
     };
     if call.args.is_empty()
         && matches!(call.func.as_ref(), Expr::Path(path)
-        if path_is(&path.path, &["rust_tenancy_lab", "provider", "TenancyConsoleProvider", "default"]))
+        if path_is(&path.path, &["stero_tenancy", "provider", "TenancyConsoleProvider", "default"]))
     {
         Some(call.span())
     } else {

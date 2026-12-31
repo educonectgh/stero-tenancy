@@ -4,7 +4,7 @@ use laravel::{
     config::database::{MySqlOptions, SslMode},
     db,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, TenantId,
     database::{MySqlFlavor, ReadEndpoint, ServerPoolLimits, TenantDatabases},
     durable::{DurableAuthority, run_durable_tenant},

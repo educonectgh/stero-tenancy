@@ -1,7 +1,8 @@
 #[path = "support/isolated.rs"]
 mod isolated;
 use isolated::Isolated;
-use rust_tenancy_lab::{
+use std::num::NonZeroU64;
+use stero_tenancy::{
     Authority, ScopeError,
     audit::{Action, Actor, Outcome},
     current_tenant,
@@ -9,7 +10,6 @@ use rust_tenancy_lab::{
     durable::run_durable_tenant,
     run_central,
 };
-use std::num::NonZeroU64;
 
 #[tokio::test]
 async fn parallel_resets_and_unwind_remove_only_their_own_resources() -> laravel::Result<()> {
@@ -39,7 +39,7 @@ async fn rejected_admin_and_boot_paths_retain_only_opaque_evidence() -> laravel:
     let revision = f.record.revision();
     for reserved in ["primary_domain", "DOMAINS"] {
         assert!(
-            rust_tenancy_lab::persistent_registry::TenantMetadata::new(
+            stero_tenancy::persistent_registry::TenantMetadata::new(
                 serde_json::json!({(reserved):"ignored.test"})
             )
             .is_err()

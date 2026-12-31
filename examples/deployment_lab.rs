@@ -7,7 +7,8 @@ use laravel::{
     db::FromRow,
     redis::RedisManager,
 };
-use rust_tenancy_lab::{
+use std::{num::NonZeroU16, process::ExitCode, sync::Arc, time::Duration};
+use stero_tenancy::{
     Authority, TenantId,
     database::TenantDatabases,
     durable::{DurableAuthority, run_durable_tenant},
@@ -15,7 +16,6 @@ use rust_tenancy_lab::{
     resources::Store,
     run_central,
 };
-use std::{num::NonZeroU16, process::ExitCode, sync::Arc, time::Duration};
 
 fn port(name: &str) -> Option<NonZeroU16> {
     std::env::var(name).ok()?.parse().ok()

@@ -1,15 +1,15 @@
 use laravel::{Application, Result, config::Env, db::Connection, testing::MakesConsoleRequests};
-use rust_tenancy_lab::{
+use std::{
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use stero_tenancy::{
     Authority, TenantId,
     database::maintenance::{Migration, Seeder},
     durable::console::{CommandOutput, FleetConsole, Operator},
     persistent_registry::{DatabaseOperation, DatabaseOutcome, SqliteRegistry},
     provider::TenancyConsoleProvider,
     run_central,
-};
-use std::{
-    pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 static FAIL_SEED: AtomicBool = AtomicBool::new(false);
@@ -18,9 +18,9 @@ static FAIL_SEED: AtomicBool = AtomicBool::new(false);
 pub fn postgres_provisioner(
     registry: std::sync::Arc<SqliteRegistry>,
     options: laravel::config::database::PostgresOptions,
-) -> Result<rust_tenancy_lab::database::PostgresProvisioner> {
+) -> Result<stero_tenancy::database::PostgresProvisioner> {
     use laravel::str::Uuid;
-    use rust_tenancy_lab::database::{PostgresProvisioner, ServerAllocation};
+    use stero_tenancy::database::{PostgresProvisioner, ServerAllocation};
 
     let allocations = [("a", 551), ("b", 552)].map(|(id, token)| ServerAllocation {
         tenant: id.parse().unwrap(),

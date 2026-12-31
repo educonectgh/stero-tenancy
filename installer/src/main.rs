@@ -10,60 +10,60 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const CONFIG: &str = include_str!("../templates/tenancy.rs");
-const PROVIDER: &str = include_str!("../templates/tenant_service_provider.rs");
+const CONFIG: &str = include_str!("../../templates/tenancy.rs");
+const PROVIDER: &str = include_str!("../../templates/tenant_service_provider.rs");
 const PUBLISH: &[(&str, &str, &str, bool)] = &[
     (
         "src/models/tenant.rs",
-        include_str!("../templates/tenant.rs"),
+        include_str!("../../templates/tenant.rs"),
         "Tenant",
         true,
     ),
     (
         "src/models/domain.rs",
-        include_str!("../templates/domain.rs"),
+        include_str!("../../templates/domain.rs"),
         "Domain",
         true,
     ),
     (
         "src/routes/tenant.rs",
-        include_str!("../templates/tenant_routes.rs"),
+        include_str!("../../templates/tenant_routes.rs"),
         "routes",
         false,
     ),
     (
         "database/migrations/0001_create_tenants.rs",
-        include_str!("../templates/create_tenants.rs"),
+        include_str!("../../templates/create_tenants.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0002_create_domains.rs",
-        include_str!("../templates/create_domains.rs"),
+        include_str!("../../templates/create_domains.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0003_create_native_leases.rs",
-        include_str!("../templates/create_native_leases.rs"),
+        include_str!("../../templates/create_native_leases.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0004_create_native_fleet.rs",
-        include_str!("../templates/create_native_fleet.rs"),
+        include_str!("../../templates/create_native_fleet.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0005_create_native_receipts.rs",
-        include_str!("../templates/create_native_receipts.rs"),
+        include_str!("../../templates/create_native_receipts.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0006_create_native_runtime.rs",
-        include_str!("../templates/create_native_runtime.rs"),
+        include_str!("../../templates/create_native_runtime.rs"),
         "migrate",
         false,
     ),
@@ -74,7 +74,7 @@ fn main() -> ExitCode {
     let command = args.next();
     let root = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
     if command.as_deref() != Some("tenancy:install".as_ref()) || args.next().is_some() {
-        eprintln!("usage: rust-tenancy tenancy:install [HOST_DIRECTORY]");
+        eprintln!("usage: stero-tenancy tenancy:install [HOST_DIRECTORY]");
         return ExitCode::from(2);
     }
     match install(&root) {
@@ -115,7 +115,7 @@ fn check_manifest(root: &Path) -> io::Result<()> {
         .ok_or_else(|| {
             io::Error::other("unsupported layout: select the application package directory")
         })?;
-    for name in ["laravel-rust", "rust-tenancy-lab"] {
+    for name in ["laravel-rust", "stero-tenancy"] {
         let declared = package["dependencies"].as_array().and_then(|deps| {
             deps.iter().find(|d| {
                 d["name"] == name
@@ -131,7 +131,7 @@ fn check_manifest(root: &Path) -> io::Result<()> {
                 "Cargo.toml needs a direct dependency on {name}"
             )));
         };
-        if name == "rust-tenancy-lab"
+        if name == "stero-tenancy"
             && dep["uses_default_features"] == false
             && !dep["features"].as_array().is_some_and(|features| {
                 features.iter().any(|feature| {
@@ -143,7 +143,7 @@ fn check_manifest(root: &Path) -> io::Result<()> {
             })
         {
             return Err(io::Error::other(
-                "enable the rust-tenancy-lab sqlite feature for the Tenancy config section",
+                "enable the stero-tenancy sqlite feature for the Tenancy config section",
             ));
         }
     }

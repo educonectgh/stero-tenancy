@@ -1,6 +1,6 @@
 //! Shared disposable server and SQLite exercises. The caller owns provisioning.
 use laravel::{Application, Result, config::Env, db::Connection, testing::MakesConsoleRequests};
-use rust_tenancy_lab::{durable::console::FleetConsole, provider::TenancyConsoleProvider};
+use stero_tenancy::{durable::console::FleetConsole, provider::TenancyConsoleProvider};
 
 laravel::db::migrations!(pub fn files = "tests/fixtures/tenant");
 
@@ -83,12 +83,12 @@ pub async fn exercise(
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub async fn exercise_server(
-    issuer: &rust_tenancy_lab::Authority,
-    registry: &rust_tenancy_lab::persistent_registry::SqliteRegistry,
+    issuer: &stero_tenancy::Authority,
+    registry: &stero_tenancy::persistent_registry::SqliteRegistry,
     service: impl Fn(laravel::db::Migrations) -> Result<FleetConsole>,
     connect: impl Fn(&str) -> Result<Connection>,
 ) -> Result<()> {
-    use rust_tenancy_lab::{TenantId, persistent_registry::DatabaseOutcome, run_central};
+    use stero_tenancy::{TenantId, persistent_registry::DatabaseOutcome, run_central};
 
     exercise(service(files())?, |id| {
         connect(match id {

@@ -20,8 +20,8 @@ use laravel::http::Request;
 use laravel::model::model;
 use laravel::str::{Ulid, Uuid};
 use laravel::testing::MakesHttpRequests;
-use rust_tenancy_lab::http::{ResolveTenant, TenantAuthorizer};
-use rust_tenancy_lab::{
+use stero_tenancy::http::{ResolveTenant, TenantAuthorizer};
+use stero_tenancy::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ModelRegistry, ModelRegistryError,
     ScopeError, TenantDomain, TenantId, TenantKey, TenantKeyKind, TenantModel, TenantModelSource,
     TenantNamespace, current_tenant, lookup_tenant, require_central, require_tenant, run_central,
@@ -460,7 +460,7 @@ async fn typed_route_resolves_native_model_without_admitting_text_aliases() {
 #[tokio::test]
 async fn custom_domain_record_requires_exact_owner_namespace_and_current_revision()
 -> laravel::Result<()> {
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         durable::{DurableAuthority, run_durable_tenant},
         persistent_registry::{SqliteRegistry, TenantMetadata},
     };

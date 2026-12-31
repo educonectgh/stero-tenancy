@@ -6,15 +6,15 @@ use laravel::{
     http::{HeaderValue, Middleware, Next, Request, Response, StatusCode},
     testing::MakesHttpRequests,
 };
-use rust_tenancy_lab::{
-    TenantId, current_tenant, identification::*, lifecycle::Pipeline, require_central,
-};
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
+};
+use stero_tenancy::{
+    TenantId, current_tenant, identification::*, lifecycle::Pipeline, require_central,
 };
 
 struct Catalog(Arc<AtomicBool>);

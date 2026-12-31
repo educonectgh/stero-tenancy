@@ -8,7 +8,7 @@ use laravel::{
     db::DatabaseManager,
     testing::MakesConsoleRequests,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, DatabaseAdapter, TenancyConfig,
     persistent_registry::native::{NativeProtection, StoreFormat},
     run_central,
@@ -85,9 +85,9 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     if let Ok(name) = std::env::var(WORKER) {
         let protection = NativeProtection::load(&journal, grants::writer(&owner)?)?;
         return run_central(authority.grant_central()?, async {
-            let opened =
-                StoreFormat::Receipts.open(&protection, &authority.verifier(), &owner, &[])
-                    .await;
+            let opened = StoreFormat::Receipts
+                .open(&protection, &authority.verifier(), &owner, &[])
+                .await;
             if name == "blocked" {
                 assert!(opened.is_err());
                 assert!(protection.incident(&authority.verifier()).await?.is_some());
@@ -123,9 +123,14 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         Some(6)
     );
     for table in [
-        "tenancy_queue_dispatches", "tenancy_queue_unique", "tenancy_queue_steps",
-        "tenancy_sync_master", "tenancy_sync_links", "tenancy_sync_events",
-        "tenancy_sync_claims", "tenancy_sync_failures",
+        "tenancy_queue_dispatches",
+        "tenancy_queue_unique",
+        "tenancy_queue_steps",
+        "tenancy_sync_master",
+        "tenancy_sync_links",
+        "tenancy_sync_events",
+        "tenancy_sync_claims",
+        "tenancy_sync_failures",
     ] {
         assert!(db.schema().has_table(table).await?, "{table}");
     }
@@ -145,10 +150,14 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     settings.database.central_adapter = Some(adapter);
     run_central(authority.grant_central()?, async {
         let verifier = authority.verifier();
-        StoreFormat::Receipts.initialize(&protection, &verifier, &owner, &[]).await?;
+        StoreFormat::Receipts
+            .initialize(&protection, &verifier, &owner, &[])
+            .await?;
         let reloaded = NativeProtection::load(&journal, grants::writer(&owner)?)?;
         settings.validate_database_connections(&database)?;
-        let active = StoreFormat::Receipts.open(&reloaded, &verifier, &database.connections["central"], &[]).await?;
+        let active = StoreFormat::Receipts
+            .open(&reloaded, &verifier, &database.connections["central"], &[])
+            .await?;
         assert_eq!(
             db.query("SELECT COUNT(*) FROM tenancy_meta WHERE schema_version=4 AND serial=0")
                 .scalar::<i64>()

@@ -9,6 +9,59 @@ host. The generated provider uses native authority after explicit installation.
 Do not configure concurrent authorities, rewrite a store marker, promote an
 inspection copy or migrate production data.
 
+## Alpha scope and recovery review · 2026-12-31
+
+The [Phase 7 decision](PROJECT_STATUS.md#native-implementation-phase-7--2026-12-30)
+covers explicit enrollment of fresh stores on a single trusted Linux host.
+The older staging and activation notes below record earlier decisions.
+The broader [release hold](#release-hold) still applies. In particular, a
+passing single-host test cannot authorize migration or distributed workers.
+
+### Worker and resource quiescence (gate 4)
+
+The process keeps a shared lock until exit. On repeat registration it now
+checks the opened file against the retained device and inode. Opening a
+symlink or multiply linked guard fails. A process with a registered worker
+cannot claim offline recovery for that path even if the file was replaced.
+The [regression test](../src/persistent_registry/recovery.rs) reproduced
+acceptance of a replacement before the fix.
+
+An independent process cannot infer a former inode from a copied file.
+Keep the private directory and mount stable for the lifetime of the store.
+If the file was moved, replaced or restored, stop admission and preserve
+the directory for investigation. A local lock cannot establish the outcome
+of a remote commit or external delivery.
+
+For any future distributed design, require each resource to reject obsolete
+writer generations, including after reconnect. Stop dispatch and account for
+all old workers, retries and outstanding operations. Require durable evidence
+from the resource for each uncertain outcome before the protected review
+can settle its original receipt. A timeout or missing worker response leaves
+quarantine in place. Test delayed commits, partitions, duplicate delivery and
+restarts before authorizing this design. No distributed protocol is approved.
+
+### Existing-state transition (gate 5)
+
+The identity-only shadow importer cannot transfer runtime authority. The
+following acceptance criteria are for a separate, owner-reviewed rehearsal
+with synthetic data. Existing installations remain unsupported.
+
+1. Freeze ingress, schedulers, queue consumers, provisioning and every
+   writer. Prove that old clients cannot reconnect and write. Abort on any
+   unresolved lease, pending allocation or uncertain external effect.
+2. Preserve a consistent backup of the central and tenant databases,
+   protected journal, key references, queue state and resource bindings.
+   Prove restore in isolation before considering an authority change.
+3. Compare identities, domains, revisions, tombstones, ownership, grants,
+   pending work, receipts, replay claims, sync positions and review history.
+   Require exact agreement and reject omitted or duplicated records.
+4. Rehearse stopping before cutover and restoring only the original authority.
+   At cutover require a single writable authority and verify stale-client
+   refusal. After a destination write, freeze both sides on failure until
+   reconciliation proves a lossless recovery path. Never resume a stale backup.
+
+No full-state transfer implementation or rehearsal is claimed.
+
 ## Review order
 
 The following gates still apply to broader release. The private pre-release policy

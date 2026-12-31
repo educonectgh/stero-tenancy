@@ -486,7 +486,7 @@ struct Extension {
 /// Register service constructors in extension callbacks. Run migrations separately.
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::ConfiguredTenancyProvider;
+/// use stero_tenancy::ConfiguredTenancyProvider;
 /// let activate = ConfiguredTenancyProvider::native;
 /// ```
 #[derive(Default)]
@@ -560,7 +560,7 @@ impl ConfiguredTenancyProvider {
     /// candidate. The policy must authorize the caller separately.
     ///
     /// ```
-    /// use rust_tenancy_lab::{ConfiguredTenancyProvider, TenancyConfig,
+    /// use stero_tenancy::{ConfiguredTenancyProvider, TenancyConfig,
     ///     identification::{Config, Host, Mode, Route}};
     ///
     /// fn routes(settings: &mut TenancyConfig) {

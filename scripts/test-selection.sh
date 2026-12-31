@@ -23,6 +23,7 @@ check 'durable_admission bootstrap recovery' 'postgres redis' src/queue/sqlite.r
 check 'redis' 'mysql' src/resources/store.rs
 check 'durable_admission bootstrap' 'postgres mysql' src/resources/cache.rs src/resources/session.rs src/resources/disk.rs
 check 'installer' 'postgres mysql' installer/src/main.rs
+check 'installer' 'postgres mysql' templates/tenancy.rs
 check 'authority typed_identity lifecycle foundation database_isolation recovery' 'installer' src/scope.rs
 check 'postgres mysql mariadb database_isolation' 'installer' src/database.rs
 check 'postgres redis http_tenancy' 'mysql' src/http.rs src/resources/store.rs tests/postgres_tls.rs

@@ -10,7 +10,7 @@ unset TENANCY_SCAFFOLD TENANCY_POSTGRES_FLEET_CLI
 stage=setup
 trap 'echo "Failed during $stage: $BASH_COMMAND ($SECONDS seconds)" >&2' ERR
 step() { stage=$*; echo "[$SECONDS s] $stage"; }
-installer=(--manifest-path installer/Cargo.toml)
+installer=(--features installer)
 lint() { cargo clippy --locked --all-targets "$@" -- -D warnings; }
 
 scaffold() {
@@ -100,8 +100,8 @@ redis_tests() {
 install_tests() {
     step Installer and SQLite application
     scaffold
-    lint "${installer[@]}"
-    cargo test --locked "${installer[@]}"
+    cargo clippy --locked "${installer[@]}" --bin stero-tenancy --test install -- -D warnings
+    cargo test --locked "${installer[@]}" --bin stero-tenancy --test install
     app sqlite 0
 }
 standard() {
@@ -161,7 +161,6 @@ fi
 rm -f "$cache/passed"
 step Formatting and toolchains
 cargo fmt --all --check
-cargo fmt "${installer[@]}" --check
 for toolchain in 1.99.0 1.100.1; do
     step "Rust $toolchain SQLite and Inertia"
     cargo +"$toolchain" test --locked --no-default-features --features sqlite,native-schema

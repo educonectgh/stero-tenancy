@@ -151,7 +151,7 @@ pub async fn run_central<F: Future>(
 /// A tenant identifier is not a grant:
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::{TenantId, run_tenant};
+/// use stero_tenancy::{TenantId, run_tenant};
 /// let id: TenantId = "school-a".parse().unwrap();
 /// let _ = run_tenant(id, async {});
 /// ```

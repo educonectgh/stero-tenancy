@@ -19,7 +19,7 @@ impl RegistryHandle {
 }
 
 #[allow(dead_code)]
-#[path = "../../installer/templates/create_native_runtime.rs"]
+#[path = "../../templates/create_native_runtime.rs"]
 pub(crate) mod runtime;
 use runtime::replay_schema;
 

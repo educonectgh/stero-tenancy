@@ -1,6 +1,6 @@
 use super::*;
 use laravel::config::database::{MySqlOptions, PostgresOptions, SslMode};
-use rust_tenancy_lab::database::{
+use stero_tenancy::database::{
     MySqlFlavor, MySqlProvisioner, NativeServer, PostgresProvisioner, ServerAllocation,
 };
 

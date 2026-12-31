@@ -17,7 +17,7 @@ affected() {
             *.md|LICENSE*|.gitignore|.github/*|.husky/*|package*.json|scripts/*|tests/support/*.sh|examples/deployment_lab.sh)
                 # Diff, shell and JSON checks are handled by verify.sh.
                 ;;
-            installer/*) service installer ;;
+            installer/*|templates/*) service installer ;;
             src/resources/store.rs|tests/durable_admission/phase4.rs) service redis ;;
             *postgres*|*shared_schema*) service postgres; select_tests configured_install configured_run ;;
             *mariadb*) service mariadb; select_tests configured_install configured_run ;;

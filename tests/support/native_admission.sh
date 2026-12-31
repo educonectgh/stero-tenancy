@@ -85,7 +85,7 @@ for central in postgres mysql mariadb; do
     if [[ $central == mariadb ]]; then export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MARIA_PORT; fi
     cargo test --locked --all-features --test native_registry "native_${central}_" -- --ignored
     cargo test --locked --all-features --lib "native_${central}_" -- --ignored --skip admission
-    cargo test --locked --manifest-path installer/Cargo.toml --test install "published_${central}_v4" -- --ignored
+    cargo test --locked --features installer --test install "published_${central}_v4" -- --ignored
 done
 for tenant in sqlite postgres mysql mariadb; do
   export TENANCY_TEST_TENANT_DRIVER=$tenant

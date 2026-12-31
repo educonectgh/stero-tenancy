@@ -135,5 +135,5 @@ cargo test --locked --features mysql --test configured_install configured_mysql_
 cargo test --locked --features mysql --test configured_run configured_mysql_reports -- --ignored
 if [ -n "${TENANCY_SCAFFOLD:-}" ]; then
     TENANCY_DRIVER=$flavor TENANCY_PORT=$TENANCY_MYSQL_PORT cargo test --locked \
-        --manifest-path installer/Cargo.toml --test install laravel_scaffold -- --ignored
+        --features installer --test install laravel_scaffold -- --ignored
 fi

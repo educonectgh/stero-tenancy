@@ -1,11 +1,11 @@
 mod support;
-use rust_tenancy_lab::{
-    Authority, ScopeError, TenantId, current_tenant,
-    lifecycle::{Activation, Bootstrapper, Event, Pipeline, Start},
-};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
+};
+use stero_tenancy::{
+    Authority, ScopeError, TenantId, current_tenant,
+    lifecycle::{Activation, Bootstrapper, Event, Pipeline, Start},
 };
 use support::{authority, grant};
 

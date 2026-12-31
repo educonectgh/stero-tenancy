@@ -7,11 +7,11 @@ use laravel::{
     testing::MakesHttpRequests,
     validation::{Rules, Valid, ValidatesRequest},
 };
-use rust_tenancy_lab::{
+use std::sync::{Arc, Mutex};
+use stero_tenancy::{
     CentralGrant, ScopeError, TenantId, current_tenant, identification::*, lifecycle::*,
     provider::*, require_central,
 };
-use std::sync::{Arc, Mutex};
 use tokio::sync::{Barrier, OwnedRwLockReadGuard, RwLock};
 
 #[derive(Clone, Default)]

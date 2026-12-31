@@ -11,7 +11,12 @@ use laravel::{
     db::DatabaseManager,
     testing::MakesConsoleRequests,
 };
-use rust_tenancy_lab::{
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use stero_tenancy::{
     Authority, ScopeError, TenantDomain, TenantKeyKind, TenantModel, current_tenant,
     database::TenantConnection,
     provider::{
@@ -20,11 +25,6 @@ use rust_tenancy_lab::{
         TenancyConsoleProvider, TenancyProfile,
     },
     run_central,
-};
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[derive(laravel::db::FromRow)]
@@ -59,17 +59,17 @@ impl Report {
     }
 }
 
-#[path = "../installer/templates/create_domains.rs"]
+#[path = "../templates/create_domains.rs"]
 mod domains;
-#[path = "../installer/templates/create_native_fleet.rs"]
+#[path = "../templates/create_native_fleet.rs"]
 mod native_fleet;
-#[path = "../installer/templates/create_native_leases.rs"]
+#[path = "../templates/create_native_leases.rs"]
 mod native_leases;
-#[path = "../installer/templates/create_native_receipts.rs"]
+#[path = "../templates/create_native_receipts.rs"]
 mod native_receipts;
-#[path = "../installer/templates/create_native_runtime.rs"]
+#[path = "../templates/create_native_runtime.rs"]
 mod native_runtime;
-#[path = "../installer/templates/create_tenants.rs"]
+#[path = "../templates/create_tenants.rs"]
 mod tenants;
 
 fn registry_config(root: &Path, settings: &mut TenancyConfig) -> Database {
@@ -540,7 +540,7 @@ async fn configured_installer_without_authority_explains_missing_adapter() {
 
 #[tokio::test]
 async fn identification_requires_middleware_even_without_other_extensions() {
-    use rust_tenancy_lab::identification::{Config, Host, Mode, Route};
+    use stero_tenancy::identification::{Config, Host, Mode, Route};
     let app = Application::configure()
         .replace_env(Env::default())
         .with_providers(|providers| {

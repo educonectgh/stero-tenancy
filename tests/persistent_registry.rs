@@ -9,14 +9,14 @@ use std::{
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
 use laravel::db::{Connection, DatabaseManager};
 use laravel::str::{Ulid, Uuid};
-use rust_tenancy_lab::persistent_registry::{
+use serde_json::json;
+use stero_tenancy::persistent_registry::{
     BuiltinIdGenerator, RegistryError, SqliteRegistry, TenantIdGenerator, TenantMetadata,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, BoundRegistry, ScopeError, TenantId, TenantKeyKind, TenantNamespace, lookup_tenant,
     run_central, run_tenant,
 };
-use serde_json::json;
 
 #[path = "support/registry_contract.rs"]
 mod registry_contract;

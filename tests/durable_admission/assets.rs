@@ -1,7 +1,7 @@
 use super::*;
 use laravel::crypt::{Cipher, Encrypter};
-use rust_tenancy_lab::resources::{AssetPolicy, Disk};
 use std::time::Duration;
+use stero_tenancy::resources::{AssetPolicy, Disk};
 async fn assets(f: &Fixture, root: &Path) -> laravel::Result<(Disk, AssetPolicy)> {
     let node = &f.first;
     run_central(node.issuer.grant_central()?, async {

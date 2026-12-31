@@ -1,6 +1,6 @@
 use super::*;
-use rust_tenancy_lab::require_central;
 use std::time::Duration;
+use stero_tenancy::require_central;
 
 #[tokio::test]
 async fn ops_08_optional_workflow_retry_and_stale_resume() -> laravel::Result<()> {
@@ -59,7 +59,7 @@ async fn ops_08_optional_workflow_retry_and_stale_resume() -> laravel::Result<()
 
 #[tokio::test]
 async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
-    use rust_tenancy_lab::database::maintenance::{Migration, Operation::*};
+    use stero_tenancy::database::maintenance::{Migration, Operation::*};
     let fixture = Fixture::new().await;
     let node = &fixture.first;
     for (_, _, path) in &fixture.mappings {
@@ -173,7 +173,7 @@ async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
-    use rust_tenancy_lab::database::maintenance::{Migration, Operation::*};
+    use stero_tenancy::database::maintenance::{Migration, Operation::*};
     let fixture = Fixture::new().await;
     let node = &fixture.first;
     let catalog = node.catalog(&fixture.mappings).await;
@@ -258,7 +258,7 @@ async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn db_28_cancelled_commit_keeps_receipt_and_blocks_admission() -> laravel::Result<()> {
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         database::maintenance::{Migration, Operation::Migrate},
         persistent_registry::{DatabaseEventError, DatabaseOutcome},
     };
@@ -318,7 +318,7 @@ async fn db_28_cancelled_commit_keeps_receipt_and_blocks_admission() -> laravel:
     }).await?
 }
 use laravel::{console::clap, testing::MakesConsoleRequests};
-use rust_tenancy_lab::durable::console::{CommandOutput, FleetConsole, Operator};
+use stero_tenancy::durable::console::{CommandOutput, FleetConsole, Operator};
 
 #[derive(clap::Parser)]
 #[command(name = "probe")]
@@ -397,7 +397,7 @@ fn fleet_app(node: &Node, operator: Arc<dyn Operator>) -> Application {
             services.instance(service);
         })
         .with_providers(|providers| {
-            providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default());
+            providers.add(stero_tenancy::provider::TenancyConsoleProvider::default());
         })
         .create()
 }
@@ -617,8 +617,8 @@ async fn ops_14_explicit_selection() {
             .assert_output_missing("school-a");
     }
 }
-use rust_tenancy_lab::durable::execution::{FailurePolicy::*, Outcome::*, Selection::*};
 use std::sync::atomic::AtomicBool;
+use stero_tenancy::durable::execution::{FailurePolicy::*, Outcome::*, Selection::*};
 
 #[tokio::test]
 async fn ctx_05_snapshot_policy_and_restoration() {

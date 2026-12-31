@@ -9,7 +9,7 @@ use laravel::{
     db::{Connection, DatabaseManager, Driver},
     testing::MakesConsoleRequests,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, TenantId,
     provider::{CentralTenancy, Tenancy, TenancyConsoleProvider},
     run_tenant,

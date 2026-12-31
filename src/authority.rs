@@ -26,7 +26,7 @@ pub struct Authority {
 /// It cannot issue grants or alter lifecycle state.
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::Authority;
+/// use stero_tenancy::Authority;
 /// let verifier = Authority::new().verifier();
 /// let _ = verifier.grant_central();
 /// ```

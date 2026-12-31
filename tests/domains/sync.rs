@@ -1,5 +1,5 @@
 use super::*;
-use rust_tenancy_lab::persistent_registry::{
+use stero_tenancy::persistent_registry::{
     RegistryRevision,
     sync::{Change::*, Fields, GlobalId, Mutation, Schema},
 };
@@ -14,7 +14,7 @@ fn command<'a>(
     key: GlobalId,
     expected: i64,
     source: Option<&'a RegistryRevision>,
-    change: rust_tenancy_lab::persistent_registry::sync::Change<'a>,
+    change: stero_tenancy::persistent_registry::sync::Change<'a>,
 ) -> Mutation<'a> {
     Mutation {
         key,

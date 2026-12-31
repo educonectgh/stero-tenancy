@@ -5,11 +5,36 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io::{Read, Write},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
 static WORKERS: LazyLock<Mutex<HashMap<PathBuf, File>>> = LazyLock::new(Default::default);
+
+#[test]
+fn worker_guard_rejects_replaced_or_aliased_files() -> laravel::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("worker.guard");
+    let original = dir.path().join("original");
+    std::fs::write(&path, "store")?;
+    register_worker(&path, "store")?;
+    register_worker(&path, "store")?;
+    assert!(lock_stopped_workers(&path, "store").is_err());
+
+    std::fs::rename(&path, &original)?;
+    std::fs::write(&path, "store")?;
+    assert!(register_worker(&path, "store").is_err());
+    assert!(lock_stopped_workers(&path, "store").is_err());
+
+    std::fs::remove_file(&path)?;
+    std::os::unix::fs::symlink(&original, &path)?;
+    assert!(checked_file(&path, "store").is_err());
+    std::fs::remove_file(&path)?;
+    std::fs::hard_link(&original, &path)?;
+    assert!(checked_file(&path, "store").is_err());
+    Ok(())
+}
 
 pub(super) fn guard(path: &Path, id: &str, create: bool) -> laravel::Result<PathBuf> {
     let guard = path
@@ -28,8 +53,11 @@ pub(super) fn guard(path: &Path, id: &str, create: bool) -> laravel::Result<Path
 }
 
 fn checked_file(path: &Path, id: &str) -> laravel::Result<File> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() != id.len() as u64 {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut file = File::from(open(path, flags, Mode::empty()).map_err(std::io::Error::from)?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() != id.len() as u64 {
         return Err(RegistryError::InvalidStore.into());
     }
     let mut contents = vec![0; id.len()];
@@ -86,6 +114,14 @@ impl SqliteRegistry {
 
 pub(super) fn lock_stopped_workers(path: &Path, id: &str) -> laravel::Result<File> {
     let exclusive = checked_file(path, id)?;
+    // A replaced path cannot prove that this process released its original lock.
+    if WORKERS
+        .lock()
+        .map_err(|_| RegistryError::InvalidStore)?
+        .contains_key(path)
+    {
+        return Err(RegistryError::DrainPending.into());
+    }
     exclusive
         .try_lock()
         .map_err(|_| RegistryError::DrainPending)?;
@@ -93,13 +129,19 @@ pub(super) fn lock_stopped_workers(path: &Path, id: &str) -> laravel::Result<Fil
 }
 
 pub(super) fn register_worker(path: &Path, id: &str) -> laravel::Result<()> {
+    let file = checked_file(path, id)?;
     let mut guards = WORKERS.lock().map_err(|_| RegistryError::InvalidStore)?;
-    if !guards.contains_key(path) {
+    if let Some(held) = guards.get(path) {
+        let current = file.metadata()?;
+        let original = held.metadata()?;
+        if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+            return Err(RegistryError::InvalidStore.into());
+        }
+    } else {
         // Never evict a live worker lock. Cap per-process file use.
         if guards.len() >= 256 {
             return Err(RegistryError::InvalidStore.into());
         }
-        let file = checked_file(path, id)?;
         file.try_lock_shared()
             .map_err(|_| RegistryError::DrainPending)?;
         guards.insert(path.to_owned(), file);

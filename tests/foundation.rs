@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-use rust_tenancy_lab::{
+use stero_tenancy::{
     BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantId, TenantRegistry,
     current_tenant, lookup_tenant, require_central, require_tenant, run_central, run_tenant,
     within_central, within_tenant,

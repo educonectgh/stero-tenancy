@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use rust_tenancy_lab::{ScopeError, TenantId, current_tenant, run_central, run_tenant};
+use stero_tenancy::{ScopeError, TenantId, current_tenant, run_central, run_tenant};
 use support::{authority, grant};
 
 fn tenant(value: &str) -> TenantId {
@@ -118,7 +118,7 @@ async fn rotation_during_a_suspended_scope_denies_further_work() {
 
 struct DropCheck<'a> {
     result: &'a Cell<Option<Result<(), ScopeError>>>,
-    owner: &'a rust_tenancy_lab::TenantSnapshot,
+    owner: &'a stero_tenancy::TenantSnapshot,
 }
 
 impl Drop for DropCheck<'_> {

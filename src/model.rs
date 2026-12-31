@@ -11,7 +11,7 @@ use crate::{InvalidTenantId, TenantId, TenantKey, TenantNamespace, TenantRegistr
 /// A record without an explicit mapping is not accepted.
 ///
 /// ```compile_fail
-/// use rust_tenancy_lab::tenant_model_id;
+/// use stero_tenancy::tenant_model_id;
 /// struct Unmapped { key: String }
 /// let _ = tenant_model_id(&Unmapped { key: "42".into() }, None);
 /// ```

@@ -1,12 +1,40 @@
 [package]
-name = "rust-tenancy-lab"
-version = "0.0.0"
+name = "stero-tenancy"
+version = "0.1.0-alpha.1"
+description = "Multi-tenancy for Laravel Rust with a central tenant registry, scoped execution and dedicated tenant databases"
+readme = "README.md"
+documentation = "https://docs.rs/stero-tenancy"
+keywords = ["laravel", "tenancy", "multitenancy", "multi-tenant", "tenant-isolation"]
+categories = ["web-programming", "database"]
+license = "MIT OR Apache-2.0"
+include = [
+    "/src/**/*.rs", "/installer/src/**/*.rs", "/templates/*.rs",
+    "/examples/console_host.rs", "/examples/tenant_report/**/*.rs",
+    # The native registry's unit tests include this fixture directly.
+    "/tests/support/native_writer.rs",
+    "/README.md", "/CHANGELOG.md", "/SECURITY.md",
+    "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
+]
 edition = "2024"
 rust-version = "1.99"
 publish = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[[bin]]
+name = "stero-tenancy"
+path = "installer/src/main.rs"
+required-features = ["installer"]
+
+[[test]]
+name = "install"
+path = "installer/tests/install.rs"
+required-features = ["installer"]
+
 [features]
 default = ["sqlite"]
+installer = ["dep:proc-macro2", "dep:syn", "dep:tempfile"]
 native-schema = ["laravel/database"]
 sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file", "dep:serde", "dep:rustix", "dep:sha2", "dep:subtle", "dep:url", "dep:percent-encoding", "dep:laravel_migrations"]
 inertia = ["sqlite", "laravel/inertia"]
@@ -15,6 +43,9 @@ postgres = ["sqlite", "laravel/database-postgres"]
 mysql = ["sqlite", "laravel/database-mysql"]
 
 [dependencies]
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
+syn = { version = "=2.0.119", features = ["full", "visit"], optional = true }
+tempfile = { version = "=3.27.0", optional = true }
 sha2 = { version = "=0.11.3", optional = true }
 subtle = { version = "=2.6.1", optional = true }
 rustix = { version = "=1.1.6", features = ["fs", "process"], optional = true }

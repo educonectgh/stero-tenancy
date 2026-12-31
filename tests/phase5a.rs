@@ -10,7 +10,15 @@ use laravel::{
     http::Request,
     testing::{MakesConsoleRequests, MakesHttpRequests},
 };
-use rust_tenancy_lab::{
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use stero_tenancy::{
     Authority, TenantId,
     durable::{DurableAuthority, run_durable_tenant},
     http::{ResolveDurableTenant, TenantAuthorizer},
@@ -19,14 +27,6 @@ use rust_tenancy_lab::{
     },
     resources::Disk,
     run_central,
-};
-use std::{
-    fs,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
 };
 
 #[derive(Clone, Default)]
@@ -169,7 +169,7 @@ macro_rules! central_test {
 }
 
 central_test!(ops_13_combined_expiry, f, {
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         durable::console::{FleetCommand, FleetConsole, Operator},
         persistent_registry::impersonation::Subject,
     };
@@ -183,10 +183,7 @@ central_test!(ops_13_combined_expiry, f, {
             _: String,
             _: Vec<String>,
         ) -> std::pin::Pin<
-            Box<
-                dyn Future<Output = Result<rust_tenancy_lab::durable::console::CommandOutput>>
-                    + Send,
-            >,
+            Box<dyn Future<Output = Result<stero_tenancy::durable::console::CommandOutput>> + Send>,
         > {
             panic!("unexpected dispatch")
         }
@@ -248,12 +245,12 @@ central_test!(
     native_tenant_files_use_one_ledger_and_fence_interruption,
     f,
     {
-        use rust_tenancy_lab::{
+        use sha2::{Digest, Sha256};
+        use stero_tenancy::{
             durable::console::{CommandOutput, FleetConsole, Operator},
             persistent_registry::DatabaseOutcome,
             provider::TenancyConsoleProvider,
         };
-        use sha2::{Digest, Sha256};
         struct Admin(Option<Authority>);
         impl Operator for Admin {
             fn permit(&self, name: &str, _: &[String], tenant: Option<&TenantId>) -> bool {
@@ -302,7 +299,7 @@ central_test!(
         };
         native_lifecycle::exercise(service(native_lifecycle::files()), &connect).await?;
         for revoke in [true, false] {
-            let seed = rust_tenancy_lab::database::maintenance::Seeder {
+            let seed = stero_tenancy::database::maintenance::Seeder {
                 name: "sample",
                 run: |tx| {
                     Box::pin(async move {
@@ -391,7 +388,7 @@ central_test!(
 );
 
 central_test!(ops_14_migrate_routes_pending_opt_in, f, {
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         database::maintenance::Migration,
         durable::console::{FleetCommand, FleetConsole, Operator},
     };
@@ -405,10 +402,7 @@ central_test!(ops_14_migrate_routes_pending_opt_in, f, {
             _: String,
             _: Vec<String>,
         ) -> std::pin::Pin<
-            Box<
-                dyn Future<Output = Result<rust_tenancy_lab::durable::console::CommandOutput>>
-                    + Send,
-            >,
+            Box<dyn Future<Output = Result<stero_tenancy::durable::console::CommandOutput>> + Send>,
         > {
             panic!("unexpected dispatch")
         }
@@ -496,8 +490,8 @@ central_test!(
     ops_14_interrupted_pool_migration_keeps_allocation_fenced,
     f,
     {
-        use rust_tenancy_lab::database::maintenance::Migration;
-        use rust_tenancy_lab::persistent_registry::DatabaseOutcome;
+        use stero_tenancy::database::maintenance::Migration;
+        use stero_tenancy::persistent_registry::DatabaseOutcome;
         let migration = Migration {
             name: "interrupted",
             up: |_| Box::pin(std::future::pending()),
@@ -534,12 +528,12 @@ central_test!(
 );
 
 central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
-    use rust_tenancy_lab::{
+    use sha2::{Digest, Sha256};
+    use stero_tenancy::{
         database::maintenance::{Migration, Seeder},
         durable::console::{CommandOutput, FleetConsole, Operator},
         persistent_registry::{DatabaseOperation, DatabaseOutcome},
     };
-    use sha2::{Digest, Sha256};
     struct Admin(Arc<AtomicBool>);
     impl Operator for Admin {
         fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
@@ -610,7 +604,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
             config::database::{PostgresOptions, SslMode},
             str::Uuid,
         };
-        use rust_tenancy_lab::database::{PostgresProvisioner, ServerAllocation};
+        use stero_tenancy::database::{PostgresProvisioner, ServerAllocation};
 
         let postgres = Arc::new(PostgresProvisioner::new(
             f.registry.clone(),
@@ -645,7 +639,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
                 services.instance(conflict);
             })
             .with_commands(|commands, _| {
-                commands.add::<rust_tenancy_lab::durable::console::FleetCommand>();
+                commands.add::<stero_tenancy::durable::console::FleetCommand>();
             })
             .create();
         app.command("tenancy:fleet migrate --tenant a -- --preview")
@@ -700,7 +694,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
             s.instance(service);
         })
         .with_providers(|providers| {
-            providers.add(rust_tenancy_lab::provider::TenancyConsoleProvider::default());
+            providers.add(stero_tenancy::provider::TenancyConsoleProvider::default());
         })
         .create();
     app.command("tenancy:migrate --all")
@@ -792,7 +786,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
 });
 
 central_test!(ops_13_native_maintenance_links_refill, f, {
-    use rust_tenancy_lab::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
+    use stero_tenancy::durable::console::{CommandOutput, FleetCommand, FleetConsole, Operator};
     struct Admin;
     impl Operator for Admin {
         fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
@@ -847,7 +841,7 @@ central_test!(ops_13_native_maintenance_links_refill, f, {
 });
 
 central_test!(db_30_preserve_and_confirm, f, {
-    use rust_tenancy_lab::database::maintenance::Migration;
+    use stero_tenancy::database::maintenance::Migration;
     let a = f.register("a").await?;
     let b = f.register("b").await?;
     let dir = f.dir.path().join("db");
@@ -1232,10 +1226,7 @@ async fn feat_11_concealed_routes_deny_disabled_and_expired_bypass() -> Result<(
                         .group(|router| {
                             router.get("/records", |request: Request| async move {
                                 assert!(request.header("x-tenancy-bypass").is_none());
-                                rust_tenancy_lab::current_tenant()
-                                    .unwrap()
-                                    .as_str()
-                                    .to_owned()
+                                stero_tenancy::current_tenant().unwrap().as_str().to_owned()
                             });
                         });
                 });

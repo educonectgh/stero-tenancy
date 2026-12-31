@@ -17,7 +17,7 @@ use laravel::{
 };
 
 use super::*;
-use rust_tenancy_lab::require_central;
+use stero_tenancy::require_central;
 
 #[path = "worker_boundary.rs"]
 mod worker_boundary;

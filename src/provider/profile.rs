@@ -224,7 +224,7 @@ impl TenancyProfile {
     /// grants no membership and provisions no database.
     ///
     /// ```
-    /// use rust_tenancy_lab::{TenancyConfig, persistent_registry::{
+    /// use stero_tenancy::{TenancyConfig, persistent_registry::{
     ///     CentralRegistry, RegistryRecord, TenantMetadata,
     /// }};
     ///

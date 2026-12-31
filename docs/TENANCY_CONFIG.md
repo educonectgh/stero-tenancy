@@ -147,7 +147,7 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 - Local gates: `cargo test --locked --test configured_run`, the same with
   `--features postgres`, `--features mysql` and `--all-features`,
   `cargo test --locked --no-default-features --test provider`,
-  `cargo test --locked --manifest-path installer/Cargo.toml`, and formatting.
+  `cargo test --locked --features installer --test install`, and formatting.
   Run the ignored database fixtures separately on disposable servers.
 
 ## Published schema/model boundary

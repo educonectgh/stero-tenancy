@@ -7,20 +7,20 @@ use laravel::{
     db::{self, DatabaseManager},
     testing::MakesConsoleRequests,
 };
-use rust_tenancy_lab::{
-    Authority,
-    database::TenantDatabases,
-    durable::{DurableAuthority, run_durable_tenant},
-    persistent_registry::{Reconciliation, RegistryError, SqliteRegistry, TenantMetadata},
-    queue::{IdQueue, JobScope, QueueKeys},
-    run_central,
-};
 use std::{
     io::Write,
     path::Path,
     process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
+};
+use stero_tenancy::{
+    Authority,
+    database::TenantDatabases,
+    durable::{DurableAuthority, run_durable_tenant},
+    persistent_registry::{Reconciliation, RegistryError, SqliteRegistry, TenantMetadata},
+    queue::{IdQueue, JobScope, QueueKeys},
+    run_central,
 };
 
 // A child can briefly inherit another test's locked descriptor between fork

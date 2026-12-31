@@ -16,7 +16,7 @@ use laravel::{
         database::{ConnectionConfig, Database, SqliteOptions},
     },
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, ScopeError, TenantId, current_tenant,
     database::{TenantConnection, TenantDatabases},
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},

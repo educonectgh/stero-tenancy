@@ -4,7 +4,7 @@ use laravel::{
     config::database::{ConnectionConfig, Database, MySqlOptions, SslMode},
     db::{self, Connection, DatabaseManager},
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, TenantId,
     database::{MySqlFlavor, ServerPoolLimits, TenantDatabases},
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
@@ -36,7 +36,7 @@ async fn mysql_native_tenant_files() -> laravel::Result<()> {
 
 async fn mysql_lifecycle(native_files: bool) -> laravel::Result<()> {
     use laravel::str::Uuid;
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         database::{MySqlProvisioner, ServerAllocation},
         durable::console::FleetConsole,
     };
@@ -447,7 +447,7 @@ async fn live_b_connections(admin: &Connection) -> laravel::Result<i64> {
 #[tokio::test]
 async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> laravel::Result<()> {
     use laravel::str::Uuid;
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         database::{
             MySqlProvisioner, MySqlProvisioningError, ServerAllocation,
             maintenance::{Change, Migration, Mode, Operation, Seeder, ServerSelection},
@@ -549,7 +549,7 @@ async fn offline_provisioning_requires_ownership_and_no_live_sessions() -> larav
         assert_eq!(all.iter().map(|report| &report.tenant).collect::<Vec<_>>(), [&a, &b]);
 
         {
-            use rust_tenancy_lab::{database::maintenance::parallel::ServerRun,durable::execution::{FailurePolicy,Outcome}};
+            use stero_tenancy::{database::maintenance::parallel::ServerRun,durable::execution::{FailurePolicy,Outcome}};
             let targets=[b_record.revision().clone(),a_record.revision().clone()];
             assert!(provisioner.dump_schema(a_record.revision(),&migrations).await.is_err());
             provisioner.maintain(a_record.revision(),&migrations,&[],Operation::Migrate,Mode::Apply).await?;

@@ -1,11 +1,11 @@
 //! Fresh synthetic registry, issuer and tenant per test. TempDir owns cleanup.
-use rust_tenancy_lab::{
+use std::sync::Arc;
+use stero_tenancy::{
     Authority,
     durable::{DurableAuthority, DurableTenantGrant},
     persistent_registry::{RegistryRecord, SqliteRegistry, TenantMetadata},
     run_central,
 };
-use std::sync::Arc;
 
 pub struct Isolated {
     pub issuer: Authority,

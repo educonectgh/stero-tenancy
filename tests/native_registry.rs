@@ -6,18 +6,18 @@ use laravel::{
     config::database::{ConnectionConfig, Database, SqliteOptions},
     db::{Connection, DatabaseManager, Driver},
 };
-use rust_tenancy_lab::persistent_registry::native::NativeProtection;
-use rust_tenancy_lab::{
+use stero_tenancy::persistent_registry::native::NativeProtection;
+use stero_tenancy::{
     Authority, TenantId, TenantRegistry,
     persistent_registry::{RegistryError, TenantIdGenerator, TenantMetadata, native::StoreFormat},
     run_central, run_tenant,
 };
 
-#[path = "../installer/templates/create_domains.rs"]
+#[path = "../templates/create_domains.rs"]
 mod domains;
 #[path = "support/registry_contract.rs"]
 mod registry_contract;
-#[path = "../installer/templates/create_tenants.rs"]
+#[path = "../templates/create_tenants.rs"]
 mod tenants;
 
 fn private_sqlite(path: std::path::PathBuf) -> laravel::Result<ConnectionConfig> {
@@ -856,8 +856,8 @@ async fn reconciliation_cannot_resume_under_a_new_grant() -> laravel::Result<()>
         .await?
         .unwrap_err();
     assert_eq!(
-        error.downcast_ref::<rust_tenancy_lab::ScopeError>(),
-        Some(&rust_tenancy_lab::ScopeError::Conflict)
+        error.downcast_ref::<stero_tenancy::ScopeError>(),
+        Some(&stero_tenancy::ScopeError::Conflict)
     );
     assert_eq!(
         run_central(issuer.grant_central()?, protection.incident(&verifier)).await??,

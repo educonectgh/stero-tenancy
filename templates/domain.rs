@@ -1,5 +1,5 @@
 use laravel::str::Uuid;
-use rust_tenancy_lab::TenantDomain;
+use stero_tenancy::TenantDomain;
 
 /// Domain ownership is checked by the authoritative directory, never by
 /// the mere existence of this application record.

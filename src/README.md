@@ -95,7 +95,7 @@ Unknown tenants, extra arguments, missing permissions and unavailable
 databases fail before the handler runs. The handler's exit code is preserved.
 
 Only allow trusted, short-lived Laravel `Command` types that use
-`Inject<ConfiguredTenantConnection>` from `rust_tenancy_lab::provider` for
+`Inject<ConfiguredTenantConnection>` from `stero_tenancy::provider` for
 tenant data. The provider resolves that
 connection inside the admitted scope and checks the selected SQLite database
 before dispatch. It never switches Laravel's default connection or redirects
@@ -304,9 +304,9 @@ The foundation exposes a validated, typed local `TenantId`, an explicit central 
 Trusted application bootstrap creates a single `Authority` for the application/registry, activates only eligible tenant identities, and distributes its read-only `AuthorityVerifier` to resources. The issuer is a privileged capability; do not inject it into ordinary business handlers or derive it from request data.
 
 ```rust
-use rust_tenancy_lab::{Authority, TenantId, run_central, run_tenant};
+use stero_tenancy::{Authority, TenantId, run_central, run_tenant};
 
-async fn example() -> Result<(), rust_tenancy_lab::ScopeError> {
+async fn example() -> Result<(), stero_tenancy::ScopeError> {
     let issuer = Authority::new();
     let school: TenantId = "school-a".parse().unwrap();
     issuer.activate(&school)?;

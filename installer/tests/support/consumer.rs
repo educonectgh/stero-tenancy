@@ -140,7 +140,7 @@ fn laravel_scaffold() {
             .output()
             .unwrap(),
     );
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = root.join("Cargo.toml");
     let server = std::env::var("TENANCY_DRIVER").unwrap() != "sqlite";
     let default = if server { r#""servers""# } else { "" };
@@ -151,7 +151,7 @@ fn laravel_scaffold() {
 default = [{default}]
 servers = []
 [dependencies]
-rust-tenancy-lab = {{ path = {package:?}, features = ["postgres", "mysql"] }}
+stero-tenancy = {{ path = {package:?}, features = ["postgres", "mysql"] }}
 sha2 = "=0.11.3"
 rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         ),
@@ -180,7 +180,7 @@ fn exercise(root: &Path, server: bool) {
             "tenancy-install-fixture"
         };
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/debug")
+            .join("target/debug")
             .join(bin);
         fs::copy(path, root.join("artisan")).unwrap();
     };

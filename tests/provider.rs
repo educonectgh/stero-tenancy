@@ -5,13 +5,13 @@ use laravel::{
     http::Request,
     testing::{MakesConsoleRequests, MakesHttpRequests},
 };
-use rust_tenancy_lab::{
-    Authority, CentralGrant, ScopeError, TenantId, current_tenant, identification::*,
-    lifecycle::Pipeline, provider::*, run_tenant,
-};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
+};
+use stero_tenancy::{
+    Authority, CentralGrant, ScopeError, TenantId, current_tenant, identification::*,
+    lifecycle::Pipeline, provider::*, run_tenant,
 };
 
 struct Catalog;
@@ -174,10 +174,10 @@ fn gateway(issuer: Authority) -> Gateway<Catalog, Catalog> {
 #[tokio::test]
 async fn explicit_console_cannot_shadow_configured_schema() {
     mod tenant {
-        include!("../installer/templates/tenant.rs");
+        include!("../templates/tenant.rs");
     }
     mod domain {
-        include!("../installer/templates/domain.rs");
+        include!("../templates/domain.rs");
     }
     for console_first in [true, false] {
         for conflicting in [true, false] {
@@ -368,7 +368,7 @@ mod native {
         config::database::{ConnectionConfig, Database},
         db::{Connection, DatabaseManager},
     };
-    use rust_tenancy_lab::{
+    use stero_tenancy::{
         run_central,
         secrets::{Field, Vault},
     };

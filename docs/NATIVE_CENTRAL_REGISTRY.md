@@ -180,7 +180,7 @@ The host remains responsible for granting application table privileges.
 ## Native V2 lease experiment (roadmap step 3)
 
 For fresh disposable stores only, review and apply
-`installer/templates/create_native_leases.rs` alongside the existing
+`templates/create_native_leases.rs` alongside the existing
 native central migrations. Use `StoreFormat::Leases.initialize`
 and `StoreFormat::Leases.open` explicitly. A V1 marker cannot open as V2, even
 if the extra table has been added. V2 cannot open via V1 entry points.
@@ -479,7 +479,7 @@ Keep the V1 registry fixture separate.
 ```sh
 cargo test --locked --all-features --lib native_sqlite_
 cargo test --locked --all-features --test native_registry
-cargo test --locked --manifest-path installer/Cargo.toml --test install published_sqlite_v4
+cargo test --locked --features installer --test install published_sqlite_v4
 ```
 
 For each isolated loopback server, prepare **new empty** databases with
@@ -492,7 +492,7 @@ Switch the MySQL port variable to the MariaDB instance before that run.
 ```sh
 check_native_driver() {
     cargo test --locked --all-features --test native_registry --lib "native_${1}_" -- --ignored --test-threads=1 &&
-    cargo test --locked --manifest-path installer/Cargo.toml --test install "published_${1}_v4" -- --ignored --exact
+    cargo test --locked --features installer --test install "published_${1}_v4" -- --ignored --exact
 }
 check_native_driver postgres
 check_native_driver mysql

@@ -1,6 +1,6 @@
 use super::*;
-use rust_tenancy_lab::lifecycle::{Event as Lifecycle, Pipeline};
-use rust_tenancy_lab::resources::{Channel, Context, Outcome as LogOutcome};
+use stero_tenancy::lifecycle::{Event as Lifecycle, Pipeline};
+use stero_tenancy::resources::{Channel, Context, Outcome as LogOutcome};
 
 #[derive(Default)]
 struct Calls {
@@ -40,7 +40,7 @@ async fn worker(
     );
     queue.bootstrap(plan)?;
     let applied = calls.clone();
-    rust_tenancy_lab::persistent_registry::sync::listen(
+    stero_tenancy::persistent_registry::sync::listen(
         &mut queue,
         Arc::new(node.authority()),
         "profile",
@@ -184,7 +184,7 @@ impl TenantAuthorizer for MonitorPolicy {
 
 #[tokio::test]
 async fn feat_13_monitor_scopes_http_traces_and_job_attempts() -> laravel::Result<()> {
-    use rust_tenancy_lab::resources::{
+    use stero_tenancy::resources::{
         Outcome,
         monitoring::{AttemptState, EventKind, Monitor},
     };
@@ -396,7 +396,7 @@ async fn feat_13_monitor_scopes_http_traces_and_job_attempts() -> laravel::Resul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ops_07_mixed_batch_scope_and_uniqueness() -> laravel::Result<()> {
-    use rust_tenancy_lab::queue::BatchMember;
+    use stero_tenancy::queue::BatchMember;
     let f = Fixture::new().await;
     let db = f.directory.path().join("failed.sqlite");
     let broker = f.directory.path().join("broker.sqlite");
@@ -662,7 +662,7 @@ async fn ops_07_unsettled_operation_blocks_exhausted_callback() -> laravel::Resu
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn res_13_res_15_mail_worker_timeout_requires_reconciliation() -> laravel::Result<()> {
     use laravel::config::mail::Resend;
-    use rust_tenancy_lab::resources::Delivery;
+    use stero_tenancy::resources::Delivery;
     let f = Fixture::new().await;
     let n = &f.first;
     let id = &f.ids[0];
@@ -762,7 +762,7 @@ async fn res_13_res_15_mail_worker_timeout_requires_reconciliation() -> laravel:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn feat_06_queued_projection_recovers() -> laravel::Result<()> {
-    use rust_tenancy_lab::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    use stero_tenancy::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
     let f = Fixture::new().await;
     let calls = Arc::new(Calls::default());
     let db = f.directory.path().join("failed.sqlite");
@@ -826,8 +826,8 @@ async fn feat_06_queued_projection_recovers() -> laravel::Result<()> {
     Ok(())
 }
 
-const SYNC_SCHEMA: rust_tenancy_lab::persistent_registry::sync::Schema =
-    rust_tenancy_lab::persistent_registry::sync::Schema {
+const SYNC_SCHEMA: stero_tenancy::persistent_registry::sync::Schema =
+    stero_tenancy::persistent_registry::sync::Schema {
         create: &["name"],
         update: &["name"],
     };
@@ -838,20 +838,20 @@ async fn projection_worker<F, Fut>(
 ) -> laravel::Result<(
     Application,
     Arc<IdQueue>,
-    rust_tenancy_lab::persistent_registry::RegistryRecord,
-    rust_tenancy_lab::persistent_registry::sync::GlobalId,
+    stero_tenancy::persistent_registry::RegistryRecord,
+    stero_tenancy::persistent_registry::sync::GlobalId,
 )>
 where
     F: Fn(
-            rust_tenancy_lab::persistent_registry::sync::GlobalId,
-            rust_tenancy_lab::persistent_registry::sync::Delivery,
+            stero_tenancy::persistent_registry::sync::GlobalId,
+            stero_tenancy::persistent_registry::sync::Delivery,
         ) -> Fut
         + Send
         + Sync
         + 'static,
     Fut: Future<Output = laravel::Result<()>> + Send + 'static,
 {
-    use rust_tenancy_lab::persistent_registry::sync::{self, Change, GlobalId, Mutation};
+    use stero_tenancy::persistent_registry::sync::{self, Change, GlobalId, Mutation};
     let node = &fixture.first;
     let mut queue = service(node, QueueKeys::new("active".into(), queue_key(3))?)?;
     sync::listen(
@@ -985,7 +985,7 @@ async fn feat_06_feat_07_uncertain_write_and_failed_ack_remain_claimed() -> lara
 
 #[tokio::test]
 async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::Result<()> {
-    use rust_tenancy_lab::persistent_registry::sync::{Change, Mutation};
+    use stero_tenancy::persistent_registry::sync::{Change, Mutation};
     use tokio::sync::Notify;
     let fixture = Fixture::new().await;
     let node = &fixture.first;

@@ -1,9 +1,9 @@
-use rust_tenancy_lab::{
+use std::sync::{Arc, Mutex};
+use stero_tenancy::{
     Authority,
     persistent_registry::{Mutation, SqliteRegistry, Stage, TenantMetadata, TenantMutation},
     run_central,
 };
-use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 async fn registry_events_pair_only_on_committed_transactions() -> laravel::Result<()> {

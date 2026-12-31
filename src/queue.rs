@@ -276,12 +276,12 @@ impl IdQueue {
     /// the queue. Supply only identifiers and reload data inside the job.
     ///
     /// ```
-    /// use rust_tenancy_lab::{TenantId, queue::{IdQueue, JobScope}};
+    /// use stero_tenancy::{TenantId, queue::{IdQueue, JobScope}};
     /// use std::time::Duration;
     ///
     /// fn register(queue: &mut IdQueue) -> laravel::Result<()> {
     ///     queue.register("orders.refresh", JobScope::Tenant, |input| async move {
-    ///         let tenant = rust_tenancy_lab::current_tenant()?;
+    ///         let tenant = stero_tenancy::current_tenant()?;
     ///         // Load input.ids through the authorized tenant repository here.
     ///         Ok(())
     ///     })

@@ -236,7 +236,7 @@ async fn worker_can_reject_native_models_before_restoration() -> laravel::Result
     Ok(())
 }
 
-use rust_tenancy_lab::queue::{IdQueue, JobInput, JobScope, QueueKeys};
+use stero_tenancy::queue::{IdQueue, JobInput, JobScope, QueueKeys};
 
 fn queue_key(byte: u8) -> Encrypter {
     Encrypter::new([byte; 32], Cipher::Aes256Gcm).unwrap()

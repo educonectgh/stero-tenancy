@@ -1,4 +1,4 @@
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, run_central,
     secrets::Attribute,
     secrets::{Field, Vault},

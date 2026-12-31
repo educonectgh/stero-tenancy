@@ -1,11 +1,11 @@
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority,
     persistent_registry::{RegistryRecord, SqliteRegistry, TenantMetadata},
     run_central,
 };
 
-use rust_tenancy_lab::persistent_registry::impersonation::Subject;
 use std::time::Duration;
+use stero_tenancy::persistent_registry::impersonation::Subject;
 
 #[tokio::test]
 async fn res_14_tamper_and_scope() -> laravel::Result<()> {
@@ -371,7 +371,7 @@ async fn primary_and_alias_claims_have_one_winner() {
 
 #[tokio::test]
 async fn transfer_invalidates_an_authorized_but_unconsumed_grant() {
-    use rust_tenancy_lab::durable::{DurableAuthority, run_durable_tenant};
+    use stero_tenancy::durable::{DurableAuthority, run_durable_tenant};
     let dir = tempfile::tempdir().unwrap();
     let issuer = Authority::new();
     let (registry, a, b) = setup(&dir.path().join("central.sqlite"), &issuer).await;

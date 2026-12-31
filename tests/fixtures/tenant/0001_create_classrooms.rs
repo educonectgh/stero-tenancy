@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    if rust_tenancy_lab::current_tenant()?.as_str() != "a"
+    if stero_tenancy::current_tenant()?.as_str() != "a"
         || laravel::db::connection("central").is_ok()
         || laravel::db::default_connection()?.name() != "tenant"
     {

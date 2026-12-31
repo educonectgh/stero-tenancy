@@ -1,5 +1,5 @@
 use laravel::foundation::{Providers, ServiceProvider};
-use rust_tenancy_lab::ConfiguredTenancyProvider;
+use stero_tenancy::ConfiguredTenancyProvider;
 
 /// Application-owned tenancy extensions belong here.
 pub struct TenantServiceProvider;

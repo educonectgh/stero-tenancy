@@ -1,5 +1,5 @@
 use laravel::{Application, config::Env};
-use rust_tenancy_lab::provider::TenancyConsoleProvider;
+use stero_tenancy::provider::TenancyConsoleProvider;
 
 fn main() -> std::process::ExitCode {
     Application::configure()

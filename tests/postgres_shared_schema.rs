@@ -4,7 +4,7 @@ use laravel::{
     config::database::{ConnectionConfig, Database, PostgresOptions, SslMode},
     db::{self, Connection, DatabaseManager},
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     Authority, ScopeError, TenantId,
     database::{SharedPostgresDatabases, SharedSchema, SharedTable},
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
@@ -131,7 +131,7 @@ async fn exercise() -> laravel::Result<()> {
     assert_eq!(statements.len(), 16);
     assert!(!statements.iter().any(|sql| sql.contains("shared_global")));
     use laravel::testing::MakesConsoleRequests;
-    use rust_tenancy_lab::durable::console::{FleetCommand, FleetConsole, Operator};
+    use stero_tenancy::durable::console::{FleetCommand, FleetConsole, Operator};
     struct Admin;
     impl Operator for Admin {
         fn permit(&self, name: &str, _: &[String], id: Option<&TenantId>) -> bool {
@@ -143,9 +143,8 @@ async fn exercise() -> laravel::Result<()> {
             _: Vec<String>,
         ) -> std::pin::Pin<
             Box<
-                dyn Future<
-                        Output = laravel::Result<rust_tenancy_lab::durable::console::CommandOutput>,
-                    > + Send,
+                dyn Future<Output = laravel::Result<stero_tenancy::durable::console::CommandOutput>>
+                    + Send,
             >,
         > {
             panic!("unexpected dispatch")

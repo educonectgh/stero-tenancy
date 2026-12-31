@@ -3,7 +3,7 @@ use laravel::{
     console::{Console, clap},
     container::Inject,
 };
-use rust_tenancy_lab::{
+use stero_tenancy::{
     current_tenant,
     provider::{ConfiguredTenancyProvider, ConfiguredTenantConnection},
 };
