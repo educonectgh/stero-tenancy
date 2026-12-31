@@ -6,6 +6,13 @@ use crate::TenantId;
 
 const MAX_METADATA_BYTES: usize = 65_536;
 
+/// The owning tenant and whether the domain is primary for that tenant.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DomainOwner {
+    pub tenant: TenantId,
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
     InvalidDomain,

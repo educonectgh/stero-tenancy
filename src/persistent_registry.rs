@@ -5,7 +5,7 @@
 //! admitted tenant work. Registry records and revisions alone confer no authorization.
 
 mod types;
-pub use types::{RegistryError, RegistryRecord, RegistryRevision, TenantMetadata};
+pub use types::{DomainOwner, RegistryError, RegistryRecord, RegistryRevision, TenantMetadata};
 
 mod contract;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
@@ -48,7 +48,7 @@ pub use leases::DrainStatus;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) use leases::Lease;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-pub use lifecycle::{DomainOwner, Mutation, Stage, TenantMutation};
+pub use lifecycle::{Mutation, Stage, TenantMutation};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use recovery::Reconciliation;
 #[cfg(feature = "sqlite")]

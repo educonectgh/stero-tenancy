@@ -936,6 +936,32 @@ impl NativeRegistry {
         .await?
     }
 
+    async fn transact_mutations<T>(
+        &self,
+        operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<(T, Vec<Mutation>)>,
+    ) -> laravel::Result<T> {
+        let (committed, mut delivery) = tokio::sync::oneshot::channel();
+        let (result, events) = self
+            .transact(true, async |tx| {
+                let (result, events) = operation(tx).await?;
+                if !events.is_empty() && laravel::context::Context::current().is_some() {
+                    tx.after_commit(move || async move {
+                        // Retain Laravel's post-commit context without the active transaction.
+                        let _ = committed.send(laravel::context::Context::current());
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Ok((result, events))
+            })
+            .await?;
+        // The protected transaction has confirmed its journal and released its lock.
+        if let Ok(Some(context)) = delivery.try_recv() {
+            context.scope(lifecycle::dispatch_after(events)).await;
+        }
+        Ok(result)
+    }
+
     async fn guarded_transaction<T>(
         &self,
         write: bool,
@@ -1070,16 +1096,36 @@ impl NativeRegistry {
         id: &TenantId,
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
-        self.transact(true, async |tx| {
-            if self.read(tx, id).await?.is_some() {
-                return Err(RegistryError::DuplicateIdentity.into());
-            }
-            if self.version >= FLEET_VERSION && self.pending_by_id(tx, id).await?.is_some() {
-                return Err(RegistryError::DuplicateIdentity.into());
-            }
-            self.insert_tenant(tx, id, metadata).await
-        })
-        .await
+        let (committed, mut delivery) = tokio::sync::oneshot::channel();
+        let record = self
+            .transact(true, async |tx| {
+                if self.read(tx, id).await?.is_some() {
+                    return Err(RegistryError::DuplicateIdentity.into());
+                }
+                if self.version >= FLEET_VERSION && self.pending_by_id(tx, id).await?.is_some() {
+                    return Err(RegistryError::DuplicateIdentity.into());
+                }
+                lifecycle::creating(id).await?;
+                let record = self.insert_tenant(tx, id, metadata).await?;
+                if laravel::context::Context::current().is_some() {
+                    tx.after_commit(move || async move {
+                        // Capture Laravel's post-commit context, which has no active transaction.
+                        let _ = committed.send(laravel::context::Context::current());
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Ok(record)
+            })
+            .await?;
+        // Deliver after the protected transaction has confirmed its journal and
+        // released the registry lock, so listeners can read the committed record.
+        if let Ok(Some(context)) = delivery.try_recv() {
+            context
+                .scope(lifecycle::created(record.tenant_id().clone()))
+                .await;
+        }
+        Ok(record)
     }
 
     async fn insert_tenant(
@@ -1244,7 +1290,7 @@ impl NativeRegistry {
         metadata: Option<&TenantMetadata>,
     ) -> laravel::Result<RegistryRecord> {
         self.check_revision(expected)?;
-        self.transact(true, async |tx| {
+        self.transact_mutations(async |tx| {
             self.current(tx, expected).await?;
             let revision = expected
                 .number()
@@ -1252,23 +1298,18 @@ impl NativeRegistry {
                 .ok_or(RegistryError::RevisionExhausted)?;
             let retire = kind == TenantMutation::Retired;
             let tenant = expected.tenant_id();
-            let previous = if retire {
-                Some(self.names(tx, tenant).await?)
-            } else {
-                None
-            };
-            if self.observer.is_some() {
-                let mut events = vec![Mutation::Tenant {
-                    tenant: tenant.clone(),
-                    revision,
-                    kind,
-                }];
-                if let Some(previous) = previous {
-                    events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
-                }
-                lifecycle::notify(self.observer.as_ref(), tx, events).await?;
+            let mut events = vec![Mutation::Tenant {
+                tenant: tenant.clone(),
+                revision,
+                kind,
+            }];
+            if retire {
+                let previous = self.names(tx, tenant).await?;
+                events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
             }
-            self.change(tx, expected, metadata, retire).await
+            lifecycle::prepare(self.observer.as_ref(), tx, &events).await?;
+            let record = self.change(tx, expected, metadata, retire).await?;
+            Ok((record, events))
         })
         .await
     }
@@ -1411,24 +1452,19 @@ impl NativeRegistry {
         if names.len() > 1 {
             names[1..].sort();
         }
-        self.transact(true, async |tx| {
+        self.transact_mutations(async |tx| {
             self.current(tx, expected).await?;
             if expected.number() == i64::MAX {
                 return Err(RegistryError::RevisionExhausted.into());
             }
             let tenant = expected.tenant_id();
             let old = self.names(tx, tenant).await?;
-            if self.observer.is_some() {
-                lifecycle::notify(
-                    self.observer.as_ref(),
-                    tx,
-                    lifecycle::diff(&[(tenant, &old, &names)]),
-                )
-                .await?;
-            }
+            let events = lifecycle::diff(&[(tenant, &old, &names)]);
+            lifecycle::prepare(self.observer.as_ref(), tx, &events).await?;
             self.clear_domains(tx, expected.tenant_id()).await?;
             self.write_names(tx, expected.tenant_id(), &names).await?;
-            self.change(tx, expected, None, false).await
+            let record = self.change(tx, expected, None, false).await?;
+            Ok((record, events))
         })
         .await
     }
@@ -1483,7 +1519,7 @@ impl NativeRegistry {
         if source.tenant_id() == target.tenant_id() {
             return Err(RegistryError::DomainConflict.into());
         }
-        self.transact(true, async |tx| {
+        self.transact_mutations(async |tx| {
             self.current(tx, source).await?;
             self.current(tx, target).await?;
             if source.number() == i64::MAX || target.number() == i64::MAX {
@@ -1491,7 +1527,6 @@ impl NativeRegistry {
             }
             let mut from = self.names(tx, source.tenant_id()).await?;
             let mut to = self.names(tx, target.tenant_id()).await?;
-            let previous = self.observer.is_some().then(|| (from.clone(), to.clone()));
             let position = from
                 .iter()
                 .position(|value| *value == name)
@@ -1499,29 +1534,24 @@ impl NativeRegistry {
             if to.contains(&name) {
                 return Err(RegistryError::DomainConflict.into());
             }
+            let (previous_from, previous_to) = (from.clone(), to.clone());
             from.remove(position);
             to.push(name);
             if to.len() > 1 {
                 to[1..].sort();
             }
-            if let Some((previous_from, previous_to)) = previous {
-                lifecycle::notify(
-                    self.observer.as_ref(),
-                    tx,
-                    lifecycle::diff(&[
-                        (source.tenant_id(), &previous_from, &from),
-                        (target.tenant_id(), &previous_to, &to),
-                    ]),
-                )
-                .await?;
-            }
+            let events = lifecycle::diff(&[
+                (source.tenant_id(), &previous_from, &from),
+                (target.tenant_id(), &previous_to, &to),
+            ]);
+            lifecycle::prepare(self.observer.as_ref(), tx, &events).await?;
             self.clear_domains(tx, source.tenant_id()).await?;
             self.clear_domains(tx, target.tenant_id()).await?;
             self.write_names(tx, source.tenant_id(), &from).await?;
             self.write_names(tx, target.tenant_id(), &to).await?;
             let left = self.change(tx, source, None, false).await?;
             let right = self.change(tx, target, None, false).await?;
-            Ok((left, right))
+            Ok(((left, right), events))
         })
         .await
     }
