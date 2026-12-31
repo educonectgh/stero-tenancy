@@ -153,17 +153,22 @@ impl rust_tenancy_lab::persistent_registry::TenantIdGenerator for {name} {{
         }
         src = src.replace("let tenancy =", "let mut tenancy =").replace(
             "config.set(tenancy);",
-            &format!("{policy}config.set(tenancy);"),
+            &format!(
+                "{policy}setup::configure_services(config, &mut tenancy);\n    config.set(tenancy);"
+            ),
         );
         src.push_str("\n#[path = \"tenancy_setup.rs\"]\npub mod setup;\n");
         src
     }
     pub fn provider(&self) -> String {
-        if self.isolation == "schema" {
-            PROVIDER.replace("ConfiguredTenancyProvider::default()","super::tenancy_config::setup::schema_provider(ConfiguredTenancyProvider::default())")
+        let provider =
+            "super::tenancy_config::setup::provider(ConfiguredTenancyProvider::default())";
+        let expression = if self.isolation == "schema" {
+            format!("super::tenancy_config::setup::schema_provider({provider})")
         } else {
-            PROVIDER.into()
-        }
+            provider.to_owned()
+        };
+        PROVIDER.replace("ConfiguredTenancyProvider::default()", &expression)
     }
     pub fn setup(&self) -> String {
         let mut choices = String::new();

@@ -51,7 +51,9 @@ run writes nothing. The wizard never requests a database password.
    `DATABASE_URL`. A known driver skips the database question. Resolve
    conflicting sources first. For dynamic or named connections, confirm
    the real engine. Laravel checks it at boot.
-2. All tenants use the same engine. SQLite gets a separate file per tenant.
+2. The wizard uses one engine per application. Advanced applications can still
+   set the central and tenant adapters independently in Rust configuration.
+   SQLite gets a separate file per tenant.
    MySQL and MariaDB use dedicated databases. PostgreSQL defaults to a
    dedicated database and offers separate schemas. There is no shared-table
    choice. Schema mode registers a `TenantSchemas` factory. After enrollment,
@@ -101,14 +103,29 @@ lockfile. Configure workspace dependencies at the workspace level.
 
 ## Bind the selected services
 
-Review `src/config/tenancy_setup.rs` together with `src/config/tenancy.rs`.
-After enrollment, open the protected registry. Use `setup::services` in
-the host's async composition step to create the single provider. Supply the
-private disk root, session encryption key and lifetime, protected queue
-transport, keys and approved handlers for enabled services. Resolve Store,
-Disk, Sessions and IdQueue only inside admitted scopes. Cache and session
-state in these adapters are process-local. Raw Laravel helpers stay central.
-Additional service selections require matching application extensions.
+On a fresh Linux application, the generated provider registers the selected
+cache, filesystem, sessions and queue factories. Listing commands and booting
+the application do not open the registry. The first protected runtime use
+loads the selected resources after enrollment. Cache works without extra
+inputs. Supply the other trusted inputs in `service_inputs()` in
+`src/config/tenancy_setup.rs`. Missing inputs leave those services unavailable.
+
+| Selection | Application supplies |
+| --- | --- |
+| Filesystem | A private disk root in `ServiceInputs.disk` |
+| Sessions | A dedicated encrypter and lifetime in `session`, plus live membership middleware |
+| Queue | `QueueInputs` with a separate private SQLite transport file, keys and an approved handler registration function |
+
+The queue connection is named `tenant`. An incompatible existing connection
+blocks boot. Laravel's default queue remains unchanged. Keep central jobs
+separate and use the tenant connection explicitly for tenant workers.
+Resolve `Store`, `Arc<Disk>`, `Arc<Sessions>` and `Arc<IdQueue>` only in
+authorized scopes. Cache and session state are process-local. Raw Laravel
+helpers stay central. Additional selections need application extensions.
+
+For HTTP hosts that already open the protected registry explicitly, use
+`setup::services` in the async composition step as the single provider.
+Pass the same trusted inputs there. Do not also register the default provider.
 Use `setup::http` with approved paths, a live membership policy and strict
 routing. Wire `setup::provision` and `setup::retire` to authorized handlers.
 The [fresh app test](tests/support/application.rs) demonstrates the bindings
@@ -121,7 +138,11 @@ The wizard records non-secret choices and file digests in
 Claude skills in `.claude/skills`, and the application reference in
 `docs/tenancy/application.md`. Existing instruction files stay untouched.
 Literal provider extensions and custom generators get dedicated skills.
-Supply other implementation files explicitly.
+For `crate::ids::generator` the installer checks `src/ids.rs` and
+`src/ids/mod.rs` for the factory and tracks the implementation digest.
+For re-exports or ambiguous layouts, pass `--extension id-factory=src/ids.rs`
+with the actual implementation path. A missing mapping blocks generation
+before files are written. Supply other implementation files explicitly.
 
 ```sh
 rust-tenancy tenancy:skills --list
@@ -155,8 +176,11 @@ config, registration, and boot hooks to the local provider. The installer
 declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
-Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
-list. The [base config](templates/tenancy.rs) is specialized for the selected
+Use `tenancy:install` for enrollment. Use `tenancy:list`, `tenancy:migrate`,
+`tenancy:seed`, `tenancy:fresh` and `tenancy:run` for authorized tenant work.
+See [command compatibility and recovery](../docs/TENANT_COMMANDS.md#compatibility-and-recovery)
+for older scripts and the restrictions on fresh operations.
+The [base config](templates/tenancy.rs) is specialized for the selected
 engine and ID policy. Operator permissions start empty.
 Follow the [configuration guide](../docs/TENANCY_CONFIG.md)
 to authorize specific commands. The standalone installer never boots the
@@ -360,6 +384,13 @@ and a fresh server for each dialect. The PostgreSQL scaffold test requires
 `psql`. Never point these tests at real databases.
 
 ## Fresh Laravel Rust applications
+
+The first build uses the default package dependency and only the driver
+features added by the wizard. It checks command discovery and denied enrollment
+before adding the synthetic operator and migration fixtures. Dedicated runs
+then exercise two tenants, HTTP membership, session separation, cache, disk,
+queued reports and maintenance denial. Schema mode tests restricted roles
+and overlapping record IDs separately.
 
 Run from the package root with a clean Laravel Rust v0.7.0 skeleton and a
 new isolated loopback server per test. The [server fixture](tests/support/servers.rs)

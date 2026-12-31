@@ -35,6 +35,40 @@ async fn open() -> Result<(TenancyConfig, TenancyManager)> {
 }
 
 #[tokio::test]
+async fn installed_service_inputs() -> Result<()> {
+    use rust_tenancy_lab::resources::{Disk, Sessions, Store};
+    let path = root().join("installed.sqlite");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    let app = crate::configure().create();
+    app.boot().await?;
+    assert_eq!(path.metadata()?.len(), 0);
+    assert!(!root().join("disk/.tenancy").exists());
+    let cache = app.resolve::<Store>().await.cache();
+    let disk = app.resolve::<Arc<Disk>>().await;
+    let sessions = app.resolve::<Arc<Sessions>>().await;
+    let queue = app.resolve::<Arc<IdQueue>>().await;
+    assert!(cache.get("outside").await.is_err());
+    assert!(disk.list().await.is_err());
+    assert!(
+        sessions
+            .issue(rust_tenancy_lab::resources::Identity::Local { user: 1 })
+            .await
+            .is_err()
+    );
+    assert!(
+        queue
+            .dispatch_tenant("installed", &[], Duration::from_secs(60))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn school_http_and_jobs() -> Result<()> {
     use crate::app::tenancy_config::setup;
     let (mut settings, manager) = open().await?;
@@ -69,11 +103,20 @@ async fn school_http_and_jobs() -> Result<()> {
             Ok(())
         })
         .await?;
-    let db = DatabaseManager::new(&Database::default(), ".").connect(sqlite(file(B)))?;
+    #[cfg(feature = "servers")]
+    let [central, _, second] = servers::databases();
+    #[cfg(not(feature = "servers"))]
+    let (central, second) = (sqlite(root().join("central.sqlite")), sqlite(file(B)));
+    let db = DatabaseManager::new(&Database::default(), ".").connect(second)?;
     db.query("UPDATE records SET marker='B' WHERE id=1")
         .statement()
         .await?;
     db.close().await;
+    #[cfg(feature = "servers")]
+    settings
+        .reports
+        .servers
+        .push((B.into(), servers::second_report().await?));
     let transport = root().join("queue.sqlite");
     std::fs::OpenOptions::new()
         .write(true)
@@ -111,7 +154,9 @@ async fn school_http_and_jobs() -> Result<()> {
     )
     .await?
     .fleet("schools", operations);
-    let provider = setup::http(&mut settings, provider, &["/school"], || Membership)?;
+    let provider = setup::http(&mut settings, provider, &["/school", "/stale"], || {
+        Membership
+    })?;
     settings
         .identification
         .as_mut()
@@ -124,10 +169,11 @@ async fn school_http_and_jobs() -> Result<()> {
             p.add(provider);
         })
         .with_config(move |c, _| {
+            #[cfg(feature = "servers")]
+            servers::writer(&mut c.database, &mut settings);
             c.set(settings);
             c.database.default = "central".into();
-            c.database
-                .add_connection("central", sqlite(root().join("central.sqlite")));
+            c.database.add_connection("central", central);
             c.queue.default = "tenant".into();
             c.queue
                 .add_connection("tenant", QueueConnection::custom("tenant").queue("tenant"));
@@ -150,10 +196,34 @@ async fn school_http_and_jobs() -> Result<()> {
                         .put("same", "private", None, Duration::from_secs(60))
                         .await
                         .unwrap();
-                    laravel::resolve::<Arc<Sessions>>().await.unwrap();
+                    let sessions = laravel::resolve::<Arc<Sessions>>().await.unwrap();
+                    let path = root().join("cookie-a");
+                    if current_tenant().unwrap() == id(A) {
+                        let cookie = sessions
+                            .issue(rust_tenancy_lab::resources::Identity::Local { user: 1 })
+                            .await
+                            .unwrap();
+                        std::fs::write(path, cookie).unwrap();
+                    } else {
+                        assert!(
+                            sessions
+                                .end(&std::fs::read_to_string(path).unwrap())
+                                .await
+                                .is_err()
+                        );
+                    }
                     let disk = laravel::resolve::<Arc<Disk>>().await.unwrap();
                     assert!(disk.list().await.unwrap().is_empty());
                     disk.put("same", b"private".as_slice()).await.unwrap();
+                    laravel::resolve::<Arc<IdQueue>>()
+                        .await
+                        .unwrap()
+                        .dispatch_tenant("report", &[], Duration::from_secs(120))
+                        .await
+                        .unwrap();
+                    "queued"
+                });
+                router.get("/stale", || async {
                     laravel::resolve::<Arc<IdQueue>>()
                         .await
                         .unwrap()
@@ -186,6 +256,12 @@ async fn school_http_and_jobs() -> Result<()> {
         .assert_successful();
     assert_eq!(std::fs::read_to_string(root().join(A))?, "school-a-only");
     assert_eq!(std::fs::read_to_string(root().join(B))?, "B");
+    std::fs::remove_file(root().join(A))?;
+    app.get("/stale")
+        .header("host", "first.test")
+        .header("x-synthetic-member", A)
+        .await
+        .assert_ok();
     manager
         .central(async {
             let store = manager.registry();
@@ -194,6 +270,10 @@ async fn school_http_and_jobs() -> Result<()> {
             Ok(())
         })
         .await?;
+    app.command("queue:work --stop-when-empty --sleep=0")
+        .await
+        .assert_successful();
+    assert!(!root().join(A).exists());
     app.get("/school")
         .header("host", "first.test")
         .header("x-synthetic-member", A)

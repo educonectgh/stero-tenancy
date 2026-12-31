@@ -156,6 +156,43 @@ pub fn http<P: Policy>(
         |v| Pipeline::new(v.clone(), vec![]),
     ))
 }
+/// Fill these inputs from trusted application storage after enrollment. Missing
+/// inputs disable the corresponding service. Never copy the central credentials.
+#[cfg(unix)]
+pub fn service_inputs() -> Result<rust_tenancy_lab::provider::ServiceInputs> {
+    Ok(Default::default())
+}
+
+pub fn provider(provider: ConfiguredTenancyProvider) -> ConfiguredTenancyProvider {
+    #[cfg(unix)]
+    let provider = provider.installed_services(service_inputs);
+    provider
+}
+
+pub fn configure_services(config: &mut laravel::config::Config, tenancy: &mut TenancyConfig) {
+    for (name, facility) in [
+        ("cache", Facility::Cache),
+        ("filesystem", Facility::Filesystem),
+        ("sessions", Facility::Sessions),
+        ("queue", Facility::Queue),
+    ] {
+        if SERVICES.contains(&name) {
+            tenancy.extensions.push(Selection::new(facility, "tenant"));
+        }
+    }
+    if SERVICES.contains(&"queue") {
+        config
+            .queue
+            .connections
+            .entry("tenant".into())
+            .or_insert_with(|| {
+                laravel::config::queue::ConnectionConfig::custom("tenant")
+                    .queue("tenant")
+                    .into()
+            });
+    }
+}
+
 pub struct Queue<'a> {
     pub keys: QueueKeys,
     pub transport: &'a Path,
@@ -216,9 +253,10 @@ pub async fn services(
                 "cache" | "filesystem" | "sessions" | "queue" => "tenant",
                 _ => name,
             };
-            tenancy
-                .extensions
-                .push(Selection::new(facility, implementation));
+            let selection = Selection::new(facility, implementation);
+            if !tenancy.extensions.contains(&selection) {
+                tenancy.extensions.push(selection);
+            }
         }
     }
     Ok(provider)

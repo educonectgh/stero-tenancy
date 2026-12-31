@@ -71,6 +71,48 @@ fn refuses_unsafe_choices_without_modifying_the_host() {
     ] {
         assert!(!apply(root, args).status.success(), "{args:?}")
     }
+    for header in [
+        "x-tenant_id",
+        "x-original-host",
+        "x-original-url",
+        "X-Rewrite-URL",
+        "x-forwarded-for",
+        "x-account",
+    ] {
+        assert!(
+            !apply(
+                root,
+                &[
+                    "--driver",
+                    "sqlite",
+                    "--yes",
+                    "--identification",
+                    "header",
+                    "--central",
+                    "central.test",
+                    "--header",
+                    header
+                ]
+            )
+            .status
+            .success(),
+            "{header}"
+        );
+    }
+    success(apply(
+        root,
+        &[
+            "--driver",
+            "sqlite",
+            "--dry-run",
+            "--identification",
+            "header",
+            "--central",
+            "central.test",
+            "--header",
+            "X-School-Id",
+        ],
+    ));
     fs::write(
         root.join(".env"),
         "DB_CONNECTION=pgsql\nDATABASE_URL=mysql://user:secret@example.test/sample\n",
@@ -245,13 +287,66 @@ fn reuses_factories_and_allows_service_opt_out() {
             .unwrap()
             .contains("IdGeneration::Custom(crate::school::generator())")
     );
-    success(skills(root, &["--agents", "claude"]));
+    let missing = skills(root, &["--agents", "claude"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--extension id-factory="));
+    fs::write(root.join("src/ids.rs"), "pub fn generator() {}").unwrap();
+    success(skills(
+        root,
+        &["--agents", "claude", "--extension", "id-factory=src/ids.rs"],
+    ));
     assert!(!root.join(".agents").exists());
     assert!(!root.join(".claude/skills/tenancy-queues").exists());
     assert!(
         root.join(".claude/skills/tenancy-custom-id-factory/SKILL.md")
             .is_file()
     );
+    success(skills(root, &["--check"]));
+    fs::write(root.join("src/ids.rs"), "pub fn generator() { todo!() }").unwrap();
+    assert!(!skills(root, &["--check"]).status.success());
+}
+
+#[test]
+fn tracks_custom_factory_implementation_and_preserves_edited_guidance() {
+    let dir = fixture();
+    let root = dir.path();
+    let implementation = root.join("src/ids/mod.rs");
+    fs::create_dir(root.join("src/ids")).unwrap();
+    fs::write(&implementation, "pub fn generator() {}").unwrap();
+    success(apply(
+        root,
+        &[
+            "--yes",
+            "--driver",
+            "sqlite",
+            "--agents",
+            "codex",
+            "--id",
+            "custom",
+            "--factory",
+            "crate::ids::generator",
+        ],
+    ));
+    let skill = root.join(".agents/skills/tenancy-custom-id-factory/SKILL.md");
+    let body = fs::read_to_string(&skill).unwrap();
+    assert!(body.contains("src/ids/mod.rs") && body.contains("tenancy-feedback"));
+    success(skills(root, &["--check"]));
+    fs::write(
+        &implementation,
+        "pub fn generator() { let _ = \"private-value\"; }",
+    )
+    .unwrap();
+    assert!(!skills(root, &["--check"]).status.success());
+    success(skills(root, &["--update"]));
+    assert!(
+        !fs::read_to_string(&skill)
+            .unwrap()
+            .contains("private-value")
+    );
+    success(skills(root, &["--check"]));
+    fs::write(&skill, "local annotations").unwrap();
+    assert!(!skills(root, &["--update"]).status.success());
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "local annotations");
 }
 #[test]
 fn binds_existing_model_types_and_refuses_conflicting_choices() {

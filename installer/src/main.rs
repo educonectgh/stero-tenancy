@@ -474,8 +474,17 @@ fn install(args: Install) -> io::Result<()> {
                     .map_or_else(|| PROVIDER.into(), Plan::provider),
             )
         }
+        // Digest the final entry point if the host defines a custom factory there.
+        files.put(entry, Some(original.clone()), updated);
         if config.is_none() {
             if let Some(p) = &choice {
+                if provider.as_ref().is_some_and(|body| body != &p.provider())
+                    && (p.services != "none" || p.isolation == "schema")
+                {
+                    return Err(fail(
+                        "Existing provider preserved. Review the selected service and schema bindings before installing.",
+                    ));
+                }
                 for (path, body) in [
                     (SETUP_PATH, Some(p.setup())),
                     (GEN_PATH, p.example().then(|| p.generator())),
@@ -507,7 +516,9 @@ fn install(args: Install) -> io::Result<()> {
                 syn::parse_file(s).map_err(|e| at(Path::new(name), e))?;
             }
         }
-        files.put(entry, Some(original.clone()), updated);
+        // Keep source registration last so an interrupted publication cannot
+        // register a provider without its generated config and support files.
+        files.0.sort_by_key(|(path, _, _)| path == entry);
         files.show();
         if !tenant_dir.1 {
             println!("  Create     database/migrations/tenant/")
@@ -555,8 +566,21 @@ fn install(args: Install) -> io::Result<()> {
             }
             if p.services != "none" {
                 println!(
-                    "Supply trusted inputs to setup::services after enrollment. Raw Laravel helpers stay central."
-                )
+                    "Review setup::service_inputs before serving tenants. Raw Laravel helpers stay central."
+                );
+                for selected in p.services.split(',') {
+                    println!(
+                        "  {selected} — {}",
+                        match selected {
+                            "cache" => "process-local tenant cache",
+                            "filesystem" => "requires a private disk root",
+                            "sessions" =>
+                                "requires encryption key, lifetime and membership middleware",
+                            "queue" => "requires protected transport, keys and approved handlers",
+                            _ => "requires an application extension",
+                        }
+                    );
+                }
             }
             if p.column != "id" || p.identification == "advanced" {
                 println!(

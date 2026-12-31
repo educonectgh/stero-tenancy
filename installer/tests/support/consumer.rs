@@ -103,6 +103,16 @@ fn configure_schools(root: &Path) {
             "config.set(tenancy);",
             "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
         );
+    if root.join("src/lib.rs").exists() {
+        // Supply trusted inputs only. The generated provider owns registration.
+        let setup = root.join("src/config/tenancy_setup.rs");
+        let source = fs::read_to_string(&setup).unwrap();
+        fs::write(
+            setup,
+            source.replace("Ok(Default::default())", "crate::schools::service_inputs()"),
+        )
+        .unwrap();
+    }
     fs::write(&provider, &custom).unwrap();
     fs::write(&config, &settings).unwrap();
     fs::write(
@@ -164,18 +174,11 @@ fn laravel_scaffold() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let manifest = root.join("Cargo.toml");
     let server = std::env::var("TENANCY_DRIVER").unwrap() != "sqlite";
-    let default = if server { r#""servers""# } else { "" };
+    // Start with exactly the default dependency a developer adds. Do not
+    // introduce the school fixture or either package server feature yet.
     let host = fs::read_to_string(&manifest).unwrap().replace(
         "[dependencies]",
-        &format!(
-            r#"[features]
-default = [{default}]
-servers = []
-[dependencies]
-rust-tenancy-lab = {{ path = {package:?}, features = ["postgres", "mysql"] }}
-sha2 = "=0.11.3"
-rustix = {{ version = "=1.1.6", features = ["process"] }}"#
-        ),
+        &format!("[dependencies]\nrust-tenancy-lab = {{ path = {package:?} }}"),
     );
     fs::write(
         manifest,
@@ -186,15 +189,6 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
 }
 
 fn exercise(root: &Path, server: bool) {
-    fs::create_dir_all(root.join("database/migrations")).unwrap();
-    fs::write(
-        root.join("database/migrations/0000_central.rs"),
-        r#"pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
-            tx.query("CREATE TABLE central_only (id INTEGER PRIMARY KEY)").statement().await?;
-            Ok(())
-        }"#,
-    )
-    .unwrap();
     cargo(root, &["generate-lockfile"]);
     if root.join("src/lib.rs").exists() {
         let driver = std::env::var("TENANCY_DRIVER").unwrap();
@@ -237,6 +231,38 @@ fn exercise(root: &Path, server: bool) {
             root.join(".agents/skills/tenancy-feedback/SKILL.md")
                 .is_file()
         );
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let package = manifest
+            .lines()
+            .find(|line| line.starts_with("rust-tenancy-lab ="))
+            .unwrap();
+        assert_eq!(package.contains("\"postgres\""), driver == "postgres");
+        assert_eq!(
+            package.contains("\"mysql\""),
+            matches!(driver.as_str(), "mysql" | "mariadb")
+        );
+        let config = fs::read_to_string(root.join("src/config/tenancy.rs")).unwrap();
+        let adapter = match driver.as_str() {
+            "postgres" => "Postgres",
+            "mysql" => "MySql",
+            "mariadb" => "MariaDb",
+            "sqlite" => "Sqlite",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            config
+                .matches(&format!("DatabaseAdapter::{adapter}"))
+                .count(),
+            2
+        );
+        assert!(config.contains("setup::configure_services"));
+        assert_eq!(
+            fs::read_dir(root.join("database/migrations/tenant"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(!root.join("src/schools.rs").exists());
     } else {
         success(install(root));
     }
@@ -270,6 +296,35 @@ fn exercise(root: &Path, server: bool) {
         assert!(!help.contains("--central"));
     }
     assert!(!root.join("private").exists());
+    assert!(!root.join("storage/tenancy").exists());
+    if root.join("src/lib.rs").exists() {
+        assert!(!run(&["tenancy:install"]).status.success());
+        assert!(!root.join("storage/tenancy").exists());
+        // Only the synthetic operator module imports both server APIs.
+        let manifest = root.join("Cargo.toml");
+        let default = if server { r#""servers""# } else { "" };
+        let host = fs::read_to_string(&manifest).unwrap().replace(
+            "[dependencies]",
+            &format!(
+                r#"[features]
+default = [{default}]
+servers = ["rust-tenancy-lab/postgres", "rust-tenancy-lab/mysql"]
+[dependencies]
+sha2 = "=0.11.3"
+rustix = {{ version = "=1.1.6", features = ["process"] }}"#
+            ),
+        );
+        fs::write(manifest, host).unwrap();
+        cargo(root, &["generate-lockfile"]);
+    }
+    fs::write(
+        root.join("database/migrations/0000_central.rs"),
+        r#"pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+            tx.query("CREATE TABLE central_only (id INTEGER PRIMARY KEY)").statement().await?;
+            Ok(())
+        }"#,
+    )
+    .unwrap();
     configure_schools(root);
     build();
     // Execute every stage in a fresh process using one matching test build.
@@ -369,7 +424,8 @@ fn exercise(root: &Path, server: bool) {
             .success()
     );
     test("verify_schools");
-    if !server && root.join("src/lib.rs").exists() {
+    if root.join("src/lib.rs").exists() {
+        test("installed_service_inputs");
         test("school_http_and_jobs");
         assert!(
             !report("00000000-0000-4000-8000-000000000001")

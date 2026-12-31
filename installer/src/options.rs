@@ -718,7 +718,11 @@ impl Plan {
             || !token(&self.header)
             || !self.header.starts_with("x-")
             || self.header.starts_with("x-forwarded-")
-            || self.header == "x-account"
+            || self.header.contains('_')
+            || matches!(
+                self.header.as_str(),
+                "x-account" | "x-original-host" | "x-original-url" | "x-rewrite-url"
+            )
             || self.header.len() < 3
             || [&self.query, &self.column]
                 .iter()

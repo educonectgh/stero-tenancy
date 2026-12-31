@@ -171,14 +171,51 @@ fn gateway(issuer: Authority) -> Gateway<Catalog, Catalog> {
 }
 
 #[cfg(feature = "sqlite")]
+mod tenant {
+    include!("../installer/templates/tenant.rs");
+}
+#[cfg(feature = "sqlite")]
+mod domain {
+    include!("../installer/templates/domain.rs");
+}
+
+#[cfg(all(feature = "sqlite", unix))]
+#[tokio::test]
+async fn installed_queue_requires_its_own_connection_and_defers_trusted_inputs() {
+    use laravel::config::queue::ConnectionConfig;
+    let tenant = ConnectionConfig::custom("tenant").queue("tenant").into();
+    for (selected, connection, allowed) in [
+        (true, tenant, true),
+        (true, ConnectionConfig::Sync, false),
+        (false, ConnectionConfig::Sync, true),
+    ] {
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(move |config, _| {
+                let mut tenancy =
+                    TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(DatabaseAdapter::Sqlite);
+                if selected {
+                    tenancy
+                        .extensions
+                        .push(Selection::new(Facility::Queue, "tenant"));
+                }
+                config.queue.add_connection("tenant", connection);
+                config.set(tenancy);
+            })
+            .with_providers(|providers| {
+                providers.add(
+                    ConfiguredTenancyProvider::default()
+                        .installed_services(|| panic!("boot must not read protected inputs")),
+                );
+            })
+            .create();
+        assert_eq!(app.boot().await.is_ok(), allowed);
+    }
+}
+
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn explicit_console_cannot_shadow_configured_schema() {
-    mod tenant {
-        include!("../installer/templates/tenant.rs");
-    }
-    mod domain {
-        include!("../installer/templates/domain.rs");
-    }
     for console_first in [true, false] {
         for conflicting in [true, false] {
             let issuer = Authority::new();

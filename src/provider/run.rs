@@ -82,6 +82,8 @@ pub(super) struct NativeBinding(pub Option<NativeAdmission>);
 pub(super) struct OpenRegistry(pub NativeAdmission);
 
 pub(super) struct Runtime {
+    #[cfg(unix)]
+    pub(super) services: super::installed::Services,
     native: NativeAdmission,
     profile: TenancyProfile,
     databases: TenantDatabases,
@@ -140,6 +142,8 @@ impl Runtime {
             }
         }
         Ok(Self {
+            #[cfg(unix)]
+            services: Default::default(),
             databases: TenantDatabases::sqlite_native(&native, files).await?,
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             servers: TenantDatabases::configured_servers(&verifier, &native, servers).await?,
@@ -169,6 +173,8 @@ fn reports(host: &laravel::config::Config) -> Result<&TenancyConfig> {
 }
 
 pub(super) fn bind(app: &mut Registrar) {
+    #[cfg(unix)]
+    app.builder::<super::installed::Installed>();
     app.builder::<NativeBinding>();
     app.singleton(|app| async move {
         if let Some(admission) = app.resolve::<NativeBinding>().await?.0.clone() {
@@ -192,7 +198,15 @@ pub(super) fn bind(app: &mut Registrar) {
         }
         config.validate_host_database(database, central_section, &host.app.base_path)?;
         let admission = app.resolve::<OpenRegistry>().await?;
-        admission.0.central(Runtime::build(admission.0.clone(), &config.reports, &config.identity)).await.map_err(|_| std::io::Error::other("invalid tenancy report configuration, unavailable driver (enable postgres or mysql), or unavailable database").into())
+        admission.0.central(async {
+            let runtime = Runtime::build(admission.0.clone(), &config.reports, &config.identity).await?;
+            #[cfg(unix)]
+            let runtime = Runtime {
+                services: app.resolve::<super::installed::Installed>().await?.prepare(&admission.0).await?,
+                ..runtime
+            };
+            Ok(runtime)
+        }).await.map_err(|_| std::io::Error::other("invalid tenancy report configuration, unavailable driver (enable postgres or mysql), unavailable database or incomplete service inputs").into())
     });
     // Resolve afresh for each injection. A singleton connection could retain
     // the first command's owner across subsequent calls in the same host.

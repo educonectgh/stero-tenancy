@@ -115,6 +115,40 @@ impl<'ast> Visit<'ast> for Extensions {
 }
 
 type Index = BTreeMap<String, String>;
+
+// Only infer conventional module files containing the requested function.
+// Re-exports, path attributes and ambiguous layouts require a host-owned mapping.
+fn factory_source(root: &Path, factory: &str) -> io::Result<String> {
+    let (module, function) = factory
+        .rsplit_once("::")
+        .ok_or_else(|| fail("Invalid factory"))?;
+    let candidates = if module == "crate" {
+        ["src/lib.rs".into(), "src/main.rs".into()]
+    } else {
+        let path = module.replace("::", "/").replacen("crate/", "src/", 1);
+        [format!("{path}.rs"), format!("{path}/mod.rs")]
+    };
+    let mut found = None;
+    for path in candidates {
+        if let Some(body) = read(root, &path)?
+            && let Ok(file) = syn::parse_file(&body)
+            && file
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == function))
+        {
+            if found.is_some() {
+                return Err(fail(
+                    "Ambiguous factory. Supply --extension id-factory=src/file.rs",
+                ));
+            }
+            found = Some(path);
+        }
+    }
+    found.ok_or_else(|| {
+        fail("Supply the factory implementation with --extension id-factory=src/file.rs")
+    })
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -193,8 +227,8 @@ impl Record {
         if p.example() {
             extensions.insert("id-generator".into(), GEN_PATH.into());
         }
-        if !p.factory.is_empty() {
-            extensions.insert("id-factory".into(), CONFIG_PATH.into());
+        if !p.factory.is_empty() && p.agents != "none" && !extensions.contains_key("id-factory") {
+            extensions.insert("id-factory".into(), factory_source(root, &p.factory)?);
         }
         let mut inputs = Index::new();
         let mut source = |path: &str| -> io::Result<syn::File> {

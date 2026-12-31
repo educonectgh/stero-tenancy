@@ -9,11 +9,15 @@ mod profile;
 pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, TenancyProfile};
 #[cfg(feature = "sqlite")]
 mod configured;
+#[cfg(all(feature = "sqlite", unix))]
+mod installed;
 #[cfg(feature = "sqlite")]
 pub use configured::{
     ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection,
     TenancyConfig,
 };
+#[cfg(all(feature = "sqlite", unix))]
+pub use installed::{QueueInputs, ServiceInputs};
 #[cfg(feature = "sqlite")]
 pub(crate) mod central;
 #[cfg(feature = "sqlite")]

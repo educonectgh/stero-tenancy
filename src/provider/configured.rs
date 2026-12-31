@@ -491,7 +491,7 @@ struct Extension {
 /// ```
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
-    native: Option<crate::durable::NativeAdmission>,
+    pub(super) native: Option<crate::durable::NativeAdmission>,
     extensions: Vec<Extension>,
     ingress: Vec<Box<Factory>>,
     installer: Option<super::Installer>,
@@ -671,39 +671,26 @@ impl ConfiguredTenancyProvider {
         disk_root: Option<&std::path::Path>,
         session: Option<(laravel::crypt::Encrypter, std::time::Duration)>,
     ) -> laravel::Result<Self> {
-        use crate::resources::{Disk, Sessions, Store};
         let manager = self.native.as_ref().ok_or(ScopeError::Missing)?;
-        let (store, disk, sessions) = manager
+        let services = manager
             .central(async {
-                let handle = manager.runtime().registry().clone();
-                let store = Store::bound_memory(handle.clone(), name)?;
-                let disk = disk_root
-                    .map(|root| Disk::bound_new(handle, root, name, "files"))
-                    .transpose()?
-                    .map(Arc::new);
-                let sessions = session
-                    .map(|(key, ttl)| {
-                        Sessions::new(store.clone(), key, "__Host-tenancy", "tenant", None, ttl)
-                    })
-                    .transpose()?
-                    .map(Arc::new);
-                Ok((store, disk, sessions))
+                super::installed::Services::resources(manager, name, cache, disk_root, session)
             })
             .await?;
         let mut provider = self;
-        if cache {
+        if let Some(store) = services.store {
             provider = provider.extension(Facility::Cache, name, move |app, _| {
                 app.instance(store.clone());
                 Ok(())
             });
         }
-        if let Some(disk) = disk {
+        if let Some(disk) = services.disk {
             provider = provider.extension(Facility::Filesystem, name, move |app, _| {
                 app.instance(disk.clone());
                 Ok(())
             });
         }
-        if let Some(sessions) = sessions {
+        if let Some(sessions) = services.sessions {
             provider = provider.extension(Facility::Sessions, name, move |app, _| {
                 app.instance(sessions.clone());
                 Ok(())

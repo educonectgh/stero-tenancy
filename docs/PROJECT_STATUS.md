@@ -14,6 +14,14 @@ and protected enrollment remain mandatory. No automatic grants or public
 activation were added. Generated agent guidance covers custom extensions
 and asks the developer to approve a sanitized GitHub issue before posting.
 
+The single-engine wizard leaves independent adapter selection available in
+[Rust configuration](TENANCY_CONFIG.md). The generated provider registers
+selected tenant services. Filesystem, sessions and queue need trusted host
+inputs. The [fresh app tests](../installer/tests/support/consumer.rs) build
+the stock scaffold before adding an operator. Dedicated runs exercise two
+tenants through HTTP and queued jobs on each engine. PostgreSQL schema mode
+has separate restricted-role tests.
+
 ## Native implementation Phase 7 · 2026-12-30
 
 **GO for fresh installations on one trusted Linux application host.** The
