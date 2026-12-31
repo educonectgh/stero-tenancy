@@ -661,6 +661,57 @@ impl ConfiguredTenancyProvider {
         })
     }
 
+    /// Bind only the requested adapters to this provider's protected store.
+    /// Sessions use the same fenced store, even if cache access is disabled.
+    #[cfg(unix)]
+    pub async fn tenant_resources(
+        self,
+        name: &str,
+        cache: bool,
+        disk_root: Option<&std::path::Path>,
+        session: Option<(laravel::crypt::Encrypter, std::time::Duration)>,
+    ) -> laravel::Result<Self> {
+        use crate::resources::{Disk, Sessions, Store};
+        let manager = self.native.as_ref().ok_or(ScopeError::Missing)?;
+        let (store, disk, sessions) = manager
+            .central(async {
+                let handle = manager.runtime().registry().clone();
+                let store = Store::bound_memory(handle.clone(), name)?;
+                let disk = disk_root
+                    .map(|root| Disk::bound_new(handle, root, name, "files"))
+                    .transpose()?
+                    .map(Arc::new);
+                let sessions = session
+                    .map(|(key, ttl)| {
+                        Sessions::new(store.clone(), key, "__Host-tenancy", "tenant", None, ttl)
+                    })
+                    .transpose()?
+                    .map(Arc::new);
+                Ok((store, disk, sessions))
+            })
+            .await?;
+        let mut provider = self;
+        if cache {
+            provider = provider.extension(Facility::Cache, name, move |app, _| {
+                app.instance(store.clone());
+                Ok(())
+            });
+        }
+        if let Some(disk) = disk {
+            provider = provider.extension(Facility::Filesystem, name, move |app, _| {
+                app.instance(disk.clone());
+                Ok(())
+            });
+        }
+        if let Some(sessions) = sessions {
+            provider = provider.extension(Facility::Sessions, name, move |app, _| {
+                app.instance(sessions.clone());
+                Ok(())
+            });
+        }
+        Ok(provider)
+    }
+
     pub async fn resources(self, name: &str, root: &std::path::Path) -> laravel::Result<Self> {
         let admission = self.native.as_ref().ok_or(ScopeError::Missing)?;
         let (store, disk) = crate::run_central(admission.issuer().grant_central()?, async {

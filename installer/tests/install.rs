@@ -8,6 +8,8 @@ use tempfile::TempDir;
 #[cfg(unix)]
 #[path = "support/consumer.rs"]
 mod consumer;
+#[path = "support/interactive.rs"]
+mod interactive;
 
 const MAIN: &str = r#"use laravel::Application;
 

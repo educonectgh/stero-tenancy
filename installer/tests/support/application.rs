@@ -6,9 +6,8 @@ use laravel::{
     testing::{MakesConsoleRequests, MakesHttpRequests},
 };
 use rust_tenancy_lab::{
-    ConfiguredTenancyProvider, current_tenant,
-    identification::{Config as Identification, Host, Mode, Policy, Route},
-    lifecycle::Pipeline,
+    current_tenant,
+    identification::{Host, Mode, Policy, Route},
     queue::{IdQueue, JobScope, QueueKeys},
     require_central,
 };
@@ -37,9 +36,28 @@ async fn open() -> Result<(TenancyConfig, TenancyManager)> {
 
 #[tokio::test]
 async fn school_http_and_jobs() -> Result<()> {
+    use crate::app::tenancy_config::setup;
     let (mut settings, manager) = open().await?;
     manager
         .central(async {
+            let a = manager.registry().get(&id(A)).await?.unwrap();
+            assert!(
+                setup::bind_verified_domains(&manager, a.revision(), "www.central.test", &[])
+                    .await
+                    .is_err()
+            );
+            let updated = setup::bind_verified_domains(
+                &manager,
+                a.revision(),
+                "first.test",
+                &["a.central.test", "alpha.test"],
+            )
+            .await?;
+            assert_eq!(
+                setup::primary_host(&manager, updated.revision()).await?,
+                "first.test"
+            );
+            assert!(setup::primary_host(&manager, a.revision()).await.is_err());
             let pool = NativePool::open(&manager, backend(&manager, &id(B))?)?;
             let row = manager.registry().get(&id(B)).await?.unwrap();
             pool.migrate(
@@ -62,40 +80,44 @@ async fn school_http_and_jobs() -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&transport)?;
-    settings.identification = Some(Identification {
-        central: vec!["central.test".into()],
-        routes: vec![
-            Route::new("/school", Mode::Tenant, Host::Domain),
-            Route::new("/office", Mode::Central, Host::Entry),
-        ],
-        ..Default::default()
-    });
+    let queue = setup::Queue {
+        keys: QueueKeys::new(
+            "fixture".into(),
+            Encrypter::new([8; 32], Cipher::Aes256Gcm)?,
+        )?,
+        transport: &transport,
+        register: |queue| {
+            queue.register("report", JobScope::Tenant, |_| async {
+                let tenant = current_tenant()?;
+                let db = laravel::resolve::<ConfiguredTenantConnection>().await?;
+                let marker = db.find::<Record>("records", 1).await?.unwrap().marker;
+                std::fs::write(root().join(tenant.as_str()), marker)?;
+                Ok(())
+            })
+        },
+    };
+    let disk = root().join("tenant-disk");
+    std::fs::create_dir(&disk)?;
+    let sessions = (
+        Encrypter::new([7; 32], Cipher::Aes256Gcm)?,
+        Duration::from_secs(300),
+    );
+    let provider = setup::services(
+        &mut settings,
+        manager.clone(),
+        Some(&disk),
+        Some(sessions),
+        Some(queue),
+    )
+    .await?
+    .fleet("schools", operations);
+    let provider = setup::http(&mut settings, provider, &["/school"], || Membership)?;
     settings
-        .extensions
-        .push(Selection::new(Facility::Queue, "schools"));
-    let provider = ConfiguredTenancyProvider::from_registry(manager.clone())
-        .fleet("schools", operations)
-        .ingress(|| Membership, |v| Pipeline::new(v.clone(), vec![]))
-        .queue(
-            "schools",
-            "schools",
-            QueueKeys::new(
-                "fixture".into(),
-                Encrypter::new([8; 32], Cipher::Aes256Gcm)?,
-            )?,
-            &transport,
-            |v| Pipeline::new(v.clone(), vec![]),
-            |queue| {
-                queue.register("report", JobScope::Tenant, |_| async {
-                    let tenant = current_tenant()?;
-                    let db = laravel::resolve::<ConfiguredTenantConnection>().await?;
-                    let marker = db.find::<Record>("records", 1).await?.unwrap().marker;
-                    std::fs::write(root().join(tenant.as_str()), marker)?;
-                    Ok(())
-                })
-            },
-        )
-        .await?;
+        .identification
+        .as_mut()
+        .unwrap()
+        .routes
+        .push(Route::new("/office", Mode::Central, Host::Entry));
     let app = Application::configure()
         .replace_env(Env::default())
         .with_providers(move |p| {
@@ -106,18 +128,32 @@ async fn school_http_and_jobs() -> Result<()> {
             c.database.default = "central".into();
             c.database
                 .add_connection("central", sqlite(root().join("central.sqlite")));
-            c.queue.default = "schools".into();
-            c.queue.add_connection(
-                "schools",
-                QueueConnection::custom("schools").queue("schools"),
-            );
+            c.queue.default = "tenant".into();
+            c.queue
+                .add_connection("tenant", QueueConnection::custom("tenant").queue("tenant"));
         })
         .with_middleware(|m, _| {
-            m.trust_hosts(["first.test", "second.test", "central.test"]);
+            m.trust_hosts([
+                "a.central.test",
+                "first.test",
+                "second.test",
+                "central.test",
+            ]);
         })
         .with_routing(|r, _| {
             r.routes(|router| {
                 router.get("/school", || async {
+                    use rust_tenancy_lab::resources::{Disk, Sessions, Store};
+                    let cache = laravel::resolve::<Store>().await.unwrap().cache();
+                    assert!(cache.get("same").await.unwrap().is_none());
+                    cache
+                        .put("same", "private", None, Duration::from_secs(60))
+                        .await
+                        .unwrap();
+                    laravel::resolve::<Arc<Sessions>>().await.unwrap();
+                    let disk = laravel::resolve::<Arc<Disk>>().await.unwrap();
+                    assert!(disk.list().await.unwrap().is_empty());
+                    disk.put("same", b"private".as_slice()).await.unwrap();
                     laravel::resolve::<Arc<IdQueue>>()
                         .await
                         .unwrap()
@@ -138,7 +174,7 @@ async fn school_http_and_jobs() -> Result<()> {
         .header("x-synthetic-member", B)
         .await
         .assert_not_found();
-    for (host, value) in [("first.test", A), ("second.test", B)] {
+    for (host, value) in [("a.central.test", A), ("second.test", B)] {
         app.get("/school")
             .header("host", host)
             .header("x-synthetic-member", value)

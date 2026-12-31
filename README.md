@@ -16,17 +16,13 @@ cd "$host"
 cargo run -- list
 ```
 
-The [installer](installer/README.md) registers one provider. The generated
-`src/config/tenancy.rs` function contains just these two statements.
+The [interactive installer](installer/README.md) detects the central engine
+and defaults to a dedicated database per tenant and UUID v7 IDs.
+PostgreSQL also supports a separate schema per tenant. Review the proposed
+configuration, models, provider, migrations and optional offline AI skills
+before confirming. Use `--quick --dry-run` for a read-only preview.
 
-```rust
-let tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
-config.set(tenancy);
-```
-
-This selects UUIDv7 keys and dedicated SQLite tenant databases. Laravel's
-configured default remains central. For a named connection, make `tenancy`
-mutable and set `tenancy.database.central_connection = Some("central".into());`.
+Laravel's configured default remains central. For a named connection set `tenancy.database.central_connection = Some("central".into());`.
 
 1. Check the [driver and strategy](docs/TENANCY_CONFIG.md). With all six central
    migrations registered and a reviewed connection named `central`, run

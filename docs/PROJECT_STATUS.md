@@ -1,5 +1,19 @@
 # Project status
 
+## Interactive installer and offline guidance · 2026-12-31
+
+The [installer](../installer/README.md) detects the Laravel Rust central
+engine and uses it for tenant storage. Dedicated storage works across the
+four drivers. PostgreSQL also offers a separate schema per tenant. The wizard
+excludes shared tables. UUID v7 and domain or subdomain identification are
+the defaults. Existing models and ID factories can be supplied explicitly.
+
+The generated hooks take trusted host inputs for services, routing and
+lifecycle operations. The six Phase 7 migrations, package-owned metadata
+and protected enrollment remain mandatory. No automatic grants or public
+activation were added. Generated agent guidance covers custom extensions
+and asks the developer to approve a sanitized GitHub issue before posting.
+
 ## Native implementation Phase 7 · 2026-12-30
 
 **GO for fresh installations on one trusted Linux application host.** The

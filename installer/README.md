@@ -40,6 +40,108 @@ If the host already has the dependency, skip `cargo add`. Alternatively,
 `cargo install --locked --path installer` provides the `rust-tenancy` binary.
 From the host directory, run `rust-tenancy tenancy:install`.
 
+## Choose the application policy
+
+In a terminal, choose Guided installation or Quick installation. Review
+the settings and affected files, revisit the questions or cancel. A dry
+run writes nothing. The wizard never requests a database password.
+
+1. Configure Laravel's central connection first. Discovery checks the process
+   environment and the application's `.env` for `DB_CONNECTION` and
+   `DATABASE_URL`. A known driver skips the database question. Resolve
+   conflicting sources first. For dynamic or named connections, confirm
+   the real engine. Laravel checks it at boot.
+2. All tenants use the same engine. SQLite gets a separate file per tenant.
+   MySQL and MariaDB use dedicated databases. PostgreSQL defaults to a
+   dedicated database and offers separate schemas. There is no shared-table
+   choice. Schema mode registers a `TenantSchemas` factory. After enrollment,
+   call its `open` method with the protected manager and approved tenant ID,
+   connection name, PostgreSQL options and schema tuples. Use a separate
+   restricted role per tenant. Existing providers must explicitly call
+   `setup::schema_provider` for that mode.
+3. Choose UUID v7 (default), UUID v4, ULID, random integer, random string,
+   random hex, application-assigned or custom IDs. Generated model keys match
+   the policy. Use `--tenant-model` and `--domain-model` with paths under
+   `crate::` to bind existing types. A custom generator can use the working
+   example in `src/generators/tenant_id_generator.rs` with a configurable
+   prefix and random suffix. Alternatively, supply a zero-argument factory
+   returning your `Arc<dyn TenantIdGenerator + Send + Sync>` and its key kind.
+4. Domain or subdomain is the default. Verify ownership before calling
+   `setup::bind_verified_domains` with one primary hostname followed by
+   aliases. Use `setup::primary_host` for outbound links. Register full DNS
+   names, including subdomains. Keep reserved and central names separate.
+   Path, header and query modes require a separate entry host and independent
+   membership checks. The native directory supports IDs for these methods.
+   Other columns and advanced resolution need application code.
+5. Cache, filesystem, sessions and queue are preselected when detected in
+   Laravel settings or configuration files. Customize or opt out as needed.
+   Choose immediate, background or manual provisioning. Background requires
+   the queue. Choose retirement, retirement with a retention review, or an
+   application handler. Retirement preserves the data. Pre-provisioned
+   allocations stay in advanced configuration.
+6. Select coding assistants or defer skills. Confirm the proposed changes.
+
+The following are alternative examples for fresh applications.
+
+```sh
+rust-tenancy tenancy:install --quick --dry-run
+rust-tenancy tenancy:install --non-interactive --yes --central central.test \
+  --id custom --prefix EDU- --length 16 --agents codex,claude
+rust-tenancy tenancy:install --non-interactive --yes --id custom \
+  --factory crate::ids::generator --key text --services none
+rust-tenancy tenancy:install --help
+```
+
+For scripts, use `--non-interactive` and either `--yes` or `--dry-run`.
+If discovery is inconclusive use `--driver sqlite|postgres|mysql|mariadb`.
+A bare invocation without a terminal retains the original minimal SQLite
+template only when no driver is detected. New confirmed installs can add
+missing driver features to the direct dependency. Cargo may update the
+lockfile. Configure workspace dependencies at the workspace level.
+
+## Bind the selected services
+
+Review `src/config/tenancy_setup.rs` together with `src/config/tenancy.rs`.
+After enrollment, open the protected registry. Use `setup::services` in
+the host's async composition step to create the single provider. Supply the
+private disk root, session encryption key and lifetime, protected queue
+transport, keys and approved handlers for enabled services. Resolve Store,
+Disk, Sessions and IdQueue only inside admitted scopes. Cache and session
+state in these adapters are process-local. Raw Laravel helpers stay central.
+Additional service selections require matching application extensions.
+Use `setup::http` with approved paths, a live membership policy and strict
+routing. Wire `setup::provision` and `setup::retire` to authorized handlers.
+The [fresh app test](tests/support/application.rs) demonstrates the bindings
+with synthetic inputs. Never reuse its membership header or fixture keys.
+
+## Generate offline AI skills
+
+The wizard records non-secret choices and file digests in
+`.tenancy/installation.json`. Shared skills go in `.agents/skills`,
+Claude skills in `.claude/skills`, and the application reference in
+`docs/tenancy/application.md`. Existing instruction files stay untouched.
+Literal provider extensions and custom generators get dedicated skills.
+Supply other implementation files explicitly.
+
+```sh
+rust-tenancy tenancy:skills --list
+rust-tenancy tenancy:skills --agents codex,claude --extension payments=src/payments.rs --dry-run
+rust-tenancy tenancy:skills --agents codex,claude --extension payments=src/payments.rs --update
+rust-tenancy tenancy:skills --check
+```
+
+Check mode reports drift. Review the current application before updating.
+The saved choices describe installation. The actual Rust configuration
+takes precedence. Updates preserve manually edited guidance and leave
+obsolete skills for manual review. Generation requires no network or model.
+
+Every generated skill refers missing behavior to `tenancy-feedback`. The
+agent verifies the installed version, configuration and public API, checks
+for duplicate issues and offers a sanitized draft. It shows the repository,
+title and body and asks for explicit developer approval before posting.
+Without access or approval it leaves a copyable draft. The installer never
+sends project data or opens GitHub issues.
+
 ## What changes
 
 The installer reads Cargo metadata and edits the returned
@@ -54,8 +156,8 @@ declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
 Expect `tenancy:install`, `tenancy:fleet` and `tenancy:run` in the command
-list. The [generated config](templates/tenancy.rs) starts with UUIDv7 and
-dedicated SQLite, empty tenant/permission lists, and no selected extensions.
+list. The [base config](templates/tenancy.rs) is specialized for the selected
+engine and ID policy. Operator permissions start empty.
 Follow the [configuration guide](../docs/TENANCY_CONFIG.md)
 to authorize specific commands. The standalone installer never boots the
 application or performs database operations. The host's own
@@ -121,6 +223,7 @@ installs on one trusted Linux host. Application startup never initializes it.
 Use a private existing parent directory for `tenancy.protection_directory`
 (default `storage/tenancy`). Leave the final directory absent for first use.
 SQLite requires a private central file (0600) in a private directory (0700).
+Use an absolute URL such as `sqlite:///absolute/path/to/central.sqlite`.
 For servers configure `tenancy.writer_connection` with a separate restricted
 Laravel connection and [grant only runtime access](../tests/support/native_writer.rs)
 after migration. To authorize installation, make `tenancy` mutable and edit
@@ -217,7 +320,7 @@ Use Laravel's `Config` and `Env` types directly or import them by name from
 `laravel::config` so the installer can check the signature before editing.
 It stages each update in the destination directory. If writing the builder
 fails after the config was created, fix the reported path and retry.
-The installer leaves the host manifest and lockfile alone. On previously
+Feature edits are limited to new confirmed installations. On previously
 installed hosts it replaces only the recognized installer-generated
 direct provider expression. Custom or ambiguous direct registrations
 (including a custom schema binding) require manual migration; it reports
@@ -255,3 +358,25 @@ TENANCY_MYSQL_PORT=<fixture-port> TENANCY_MYSQL_FLAVOR=mariadb cargo test --lock
 Use a disposable loopback fixture with the existing synthetic admin password
 and a fresh server for each dialect. The PostgreSQL scaffold test requires
 `psql`. Never point these tests at real databases.
+
+## Fresh Laravel Rust applications
+
+Run from the package root with a clean Laravel Rust v0.7.0 skeleton and a
+new isolated loopback server per test. The [server fixture](tests/support/servers.rs)
+creates synthetic databases, users and roles. Never point it at an existing
+service. For schema mode first load the `tenancy_schemas` roles, grants
+and records from [postgres_lab.sql](../tests/support/postgres_lab.sql).
+
+```sh
+export TENANCY_SCAFFOLD=/absolute/path/to/clean/skeleton
+check_app() {
+  TENANCY_DRIVER="$1" TENANCY_PORT="${2:-}" TENANCY_ISOLATION="${3:-dedicated}" \
+    cargo test --locked --manifest-path installer/Cargo.toml --test install \
+    consumer::laravel_scaffold -- --ignored --exact
+}
+check_app sqlite
+check_app postgres "$POSTGRES_PORT"
+check_app mysql "$MYSQL_PORT"
+check_app mariadb "$MARIADB_PORT"
+check_app postgres "$SCHEMA_PORT" schema
+```
