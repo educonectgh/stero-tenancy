@@ -141,6 +141,8 @@ Server databases require separate runtime credentials and reviewed privileges.
 The SQLite walkthrough does not configure those permissions. In a source
 checkout, see `installer/README.md` for server setup, `docs/TENANCY_CONFIG.md`
 for tenant lifecycle and `docs/TENANT_COMMANDS.md` for command authorization.
+For listener registration, payloads and dispatch order, see the
+[tenancy events guide](docs/EVENTS.md).
 Build the API reference locally with `cargo doc --locked --all-features --no-deps`.
 
 ## Release notes, security and license

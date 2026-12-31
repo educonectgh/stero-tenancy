@@ -3,6 +3,50 @@
 //! Registry before-operation events run at dispatch. Registry after-operation
 //! events follow Laravel's default delivery, which waits for commit inside a
 //! transaction. Execution events run at their lifecycle boundaries.
+//!
+//! Register listeners on the Laravel application builder. This example
+//! dispatches a synthetic event to exercise the registration without a
+//! database. In an application, the registry dispatches `TenantCreated`
+//! after committing a tenant record.
+//!
+//! ```
+//! use std::sync::{Arc, Mutex};
+//!
+//! use laravel::{Application, config::Env, event::Event};
+//! use stero_tenancy::{TenantId, events::TenantCreated};
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> laravel::Result<()> {
+//! let received = Arc::new(Mutex::new(None));
+//! let app = Application::configure()
+//!     .replace_env(Env::default())
+//!     .with_events({
+//!         let received = Arc::clone(&received);
+//!         move |events, _| {
+//!             events.listen(move |event: Event<TenantCreated>| {
+//!                 let received = Arc::clone(&received);
+//!                 async move {
+//!                     *received.lock().unwrap() = Some((event.tenant.clone(), event.revision));
+//!                 }
+//!             });
+//!         }
+//!     })
+//!     .create();
+//!
+//! let tenant: TenantId = "school-a".parse()?;
+//! app.scope(async || {
+//!     TenantCreated {
+//!         tenant: tenant.clone(),
+//!         revision: 1,
+//!     }
+//!     .dispatch()
+//!     .await
+//! })
+//! .await?;
+//! assert_eq!(*received.lock().unwrap(), Some((tenant, 1)));
+//! # Ok(())
+//! # }
+//! ```
 
 mod domain;
 mod tenancy;
@@ -95,7 +139,8 @@ pub struct TenantRetired {
     pub revision: i64,
 }
 
-/// The identity and proposed revision for a tenant deletion.
+/// The identity and proposed revision for a tenant's logical deletion.
+/// Dispatched after `RetiringTenant` and before the registry writes the tombstone.
 #[derive(Event)]
 #[event(at_dispatch)]
 pub struct DeletingTenant {
@@ -103,7 +148,8 @@ pub struct DeletingTenant {
     pub revision: i64,
 }
 
-/// The identity and persisted revision for a tenant deletion.
+/// The identity and persisted revision of the retired tenant's tombstone.
+/// Dispatched after `TenantRetired`. Physical resource cleanup is separate.
 #[derive(Event)]
 pub struct TenantDeleted {
     pub tenant: TenantId,

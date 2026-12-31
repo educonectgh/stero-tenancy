@@ -222,9 +222,24 @@ mod registry_mutation_events {
                 recorded.assert_deliveries(&tenant, &[("retiring", 5, 4)]);
                 assert_eq!(registry.domains(assigned.revision()).await?, [host]);
 
+                *recorded.failing.lock().unwrap() = Some("deleting");
+                let error = registry.retire(assigned.revision()).await.unwrap_err();
+                assert_eq!(error.to_string(), "deleting");
+                recorded.assert_deliveries(&tenant, &[("retiring", 5, 4), ("deleting", 5, 4)]);
+                registry.verify_current(assigned.revision()).await?;
+                assert_eq!(registry.domains(assigned.revision()).await?, [host]);
+
                 *recorded.failing.lock().unwrap() = Some("retired");
                 let retired = registry.retire(assigned.revision()).await?;
-                recorded.assert_deliveries(&tenant, &[("retiring", 5, 4), ("retired", 5, 5)]);
+                recorded.assert_deliveries(
+                    &tenant,
+                    &[
+                        ("retiring", 5, 4),
+                        ("deleting", 5, 4),
+                        ("retired", 5, 5),
+                        ("deleted", 5, 5),
+                    ],
+                );
                 let persisted = registry.get(&tenant).await?.unwrap();
                 assert_eq!(persisted.revision(), retired.revision());
                 assert!(!persisted.is_active());
@@ -279,7 +294,7 @@ mod registry_mutation_events {
             .await?
         })
         .await?;
-        recorded.assert_deliveries(&rollback_tenant, &[("retiring", 4, 3)]);
+        recorded.assert_deliveries(&rollback_tenant, &[("retiring", 4, 3), ("deleting", 4, 3)]);
         assert_eq!(
             probe.query(recorded.revision_query).scalar::<i64>().await?,
             Some(3)

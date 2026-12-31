@@ -66,6 +66,17 @@ persisted revision, and Laravel reports their failures after commit.
 Standalone observers remain available. Native after-event delivery follows
 journal confirmation and release of the protection lock.
 
+### Tenant logical deletion events
+
+Both registries dispatch `DeletingTenant` after `RetiringTenant` and
+`TenantDeleted` after the committed `TenantRetired` notification.
+A `DeletingTenant` listener can reject retirement before the registry
+writes the tombstone or removes domain bindings. `TenantDeleted` carries
+the persisted tombstone revision. Physical resource cleanup is separate.
+The events suite passed all 10 tests on Rust 1.100.1. The standalone and
+native SQLite tests cover listener rejection, commit failure and delivery
+after commit. [Regression tests](../tests/events.rs)
+
 ### E08–E09 domain mutation dispatch
 
 Both registries use the same normalized domain diff for observers and
@@ -89,6 +100,26 @@ delivery. The domain, lifecycle and native SQLite registry regression
 tests, strict Clippy, affected Rust formatting and `git diff --check`
 also passed.
 
+### E12–E13 tenant execution dispatch
+
+An authorized pipeline in a Laravel Rust 0.7.0 application dispatches
+`InitializingTenancy`, `TenancyInitialized` and `BootstrappingTenancy`,
+then `TenancyBootstrapped` after activation succeeds and before the handler
+runs. Each event carries the active tenant ID and runs immediately even
+inside a transaction. The pipeline rechecks freshness after each dispatch.
+Listener rejection or lost freshness prevents the handler and uses the
+existing reverse-order cleanup. Standalone pipelines continue to use
+synchronous observers. This increment defined the four ending and
+restoration event types.
+
+At this increment, dispatch covered configured HTTP ingress, guarded
+jobs and queued projection delivery when a pipeline was configured.
+
+On Rust 1.100.1, the bootstrap suite passed 4 tests and the events suite
+passed 10 tests with default features and 3 with no default features.
+Strict Clippy for the library and both test targets, affected Rust
+formatting and `git diff --check` passed.
+
 ### E14–E15 execution teardown and direct dispatch
 
 Authorized local and durable tenant executions dispatch initialization
@@ -103,6 +134,17 @@ Teardown listener errors preserve the execution result and allow cleanup
 and lease settlement to continue. Cancellation and panic retain
 synchronous pipeline cleanup without asynchronous delivery guarantees.
 Standalone execution continues without Laravel listeners.
+
+### E16 event documentation and examples
+
+The developer guide documents all 28 public events, their payloads and
+dispatch order, listener failure behavior, and registration with Laravel
+Rust. It includes the logical deletion pair and identifies fleet domain
+activation as a separate path that still lacks dispatch. [Events guide](EVENTS.md)
+
+On Rust 1.100.1, the registration doctest passed once with default features
+and once with no default features. All 10 event integration tests passed.
+[Registration doctest](../src/events.rs) · [Integration tests](../tests/events.rs)
 
 ### R09 independent server builds · 2026-12-31
 

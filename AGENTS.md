@@ -18,6 +18,8 @@ Use Conventional Commits, including for merges and amendments. Every message mus
 
 ## Practical workflow
 
+For ongoing tenancy work, start with the [current handoff](docs/HANDOFF.md) for the next task and the owner's preferred workflow.
+
 Keep user-facing replies brief. Lead with the result and include only material blockers, decisions, or next steps.
 
 Never use Python to edit files. Use `apply_patch` for manual edits and the project's native tools for formatting or generation.

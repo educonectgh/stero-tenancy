@@ -4,9 +4,10 @@
 use super::SqliteRegistry;
 use super::{DomainOwner, RegistryError, TenantId, Transaction, native::NativeRegistry};
 use crate::events::{
-    CreatingDomain, CreatingTenant, DeletingDomain, DomainCreated, DomainDeleted, DomainSaved,
-    DomainUpdated, RetiringTenant, RotatingTenant, SavingDomain, SavingTenant, TenantCreated,
-    TenantRetired, TenantRotated, TenantSaved, TenantUpdated, UpdatingDomain, UpdatingTenant,
+    CreatingDomain, CreatingTenant, DeletingDomain, DeletingTenant, DomainCreated, DomainDeleted,
+    DomainSaved, DomainUpdated, RetiringTenant, RotatingTenant, SavingDomain, SavingTenant,
+    TenantCreated, TenantDeleted, TenantRetired, TenantRotated, TenantSaved, TenantUpdated,
+    UpdatingDomain, UpdatingTenant,
 };
 use laravel::{context::Context, event};
 use std::{collections::BTreeMap, sync::Arc};
@@ -108,7 +109,15 @@ impl TenantMutation {
                 UpdatingTenant { tenant, revision }.dispatch().await
             }
             Self::Rotated => RotatingTenant { tenant, revision }.dispatch().await,
-            Self::Retired => RetiringTenant { tenant, revision }.dispatch().await,
+            Self::Retired => {
+                RetiringTenant {
+                    tenant: tenant.clone(),
+                    revision,
+                }
+                .dispatch()
+                .await?;
+                DeletingTenant { tenant, revision }.dispatch().await
+            }
         }
     }
 
@@ -124,7 +133,14 @@ impl TenantMutation {
                 dispatch_committed(TenantSaved { tenant, revision }).await;
             }
             Self::Rotated => dispatch_committed(TenantRotated { tenant, revision }).await,
-            Self::Retired => dispatch_committed(TenantRetired { tenant, revision }).await,
+            Self::Retired => {
+                dispatch_committed(TenantRetired {
+                    tenant: tenant.clone(),
+                    revision,
+                })
+                .await;
+                dispatch_committed(TenantDeleted { tenant, revision }).await;
+            }
         }
     }
 }
