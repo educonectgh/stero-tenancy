@@ -25,6 +25,16 @@ cargo fetch --locked
 
 Full covers the package and installer, dedicated and shared databases, replication, TLS, Redis, recovery, migrations, fresh applications and examples. Fixtures use disposable loopback services. [Required filters](../scripts/required-tests.txt) retain historical phase coverage.
 
+## Isolated Cargo feature checks
+
+Run `./scripts/check-features.sh` for the 11 locked build configurations on Rust 1.100.1. It checks the library with no defaults, with defaults, and with each of `sqlite`, `postgres`, `mysql`, `redis`, and `inertia` selected individually. It also checks the `stero-tenancy` binary with `installer`.
+
+Laravel Rust 0.7.0 requires an explicit driver when database support is enabled. The `native-schema` feature intentionally leaves driver selection to the consuming application. Standalone `native-schema` without a Laravel driver is unsupported by design. The matrix pairs `native-schema` with each of Laravel's SQLite, PostgreSQL, and MySQL driver features directly and requires the `stero-tenancy` package's `sqlite` feature to stay inactive in all three checks.
+
+`--no-default-features` prevents Cargo from adding the default `sqlite` feature automatically. Compilation shows that the resolved feature set builds, and Cargo's root feature list shows whether the package's `sqlite` feature is active. PostgreSQL, MySQL, Redis, and Inertia currently activate it through their package feature definitions even with defaults disabled. The script reports this coupling as baseline data.
+
+The script runs the entire matrix and exits nonzero if a check fails.
+
 ## Focused checks
 
 [Phase 5A](phase5a.rs) exercises the Linux SQLite lifecycle lab. Run `cargo test --locked --test phase5a` or select an individual requirement with a filter such as `ten_12_`.

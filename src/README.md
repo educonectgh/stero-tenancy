@@ -349,6 +349,10 @@ This strict parsing rejects ambiguous aliases. A custom application key can use 
 
 ## Durable central registry (experimental)
 
+`persistent_registry::RegistryError`, `TenantMetadata`, `RegistryRevision` and
+`RegistryRecord` require no database driver. Access to these value types does
+not provide database access, authorization or tenant admission.
+
 `persistent_registry::SqliteRegistry::create_sqlite(&verifier, path)` creates a new dedicated file under authorized central scope; `open_sqlite` reopens it without migration. Keep paths and files trusted and separate from tenant DBs. The registry supports explicit `create`, `get`, `list`, `replace_metadata`, `rotate`, `retire` and `verify_current` operations. The last three mutations use the returned record's opaque `revision()`; stale or foreign revisions fail. Retiring keeps a tombstone and excludes the record from active `TenantRegistry` lookup. `TenantMetadata` is validated nonsecret JSON, and `create_generated` accepts a configured `BuiltinIdGenerator` or custom `TenantIdGenerator` with a bounded collision-attempt count and optional namespace.
 
 This adapter's revisions are observations, not tenant authority. Existing local grants, resolver and resource guards remain process-local; use the opt-in durable path below for revision-fenced SQLite work. No file reassignment, deletion, restoration of an old snapshot or production cutover. See [ADR-003](../docs/adr/0003-durable-central-registry.md) and [ADR-004](../docs/adr/0004-durable-admission-and-drain.md). Schema v4 requires fresh laboratory files. Older files are rejected without migration.

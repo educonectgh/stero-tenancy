@@ -15,7 +15,6 @@ pub mod database;
 #[cfg(feature = "sqlite")]
 pub mod durable;
 pub mod http;
-#[cfg(feature = "sqlite")]
 pub mod persistent_registry;
 
 pub use authority::{Authority, AuthorityVerifier, CentralGrant, TenantGrant, TenantSnapshot};

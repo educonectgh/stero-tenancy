@@ -1,49 +1,80 @@
-//! Experimental durable central registry using Laravel Rust's native SQLite connection.
+//! Driver-independent registry value types and feature-gated persistent implementations.
 //!
-//! Revisions and durable leases fence explicitly admitted tenant work. Registry
-//! records and revisions alone remain observations, not authorization.
+//! With `sqlite`, the experimental durable central registry uses Laravel Rust's
+//! native SQLite connection. Revisions and durable leases fence explicitly
+//! admitted tenant work. Registry records and revisions alone confer no authorization.
 
+mod types;
+pub use types::{RegistryError, RegistryRecord, RegistryRevision, TenantMetadata};
+
+#[cfg(feature = "sqlite")]
 mod contract;
+#[cfg(feature = "sqlite")]
 pub(crate) use contract::AdmissionStore;
+#[cfg(feature = "sqlite")]
 pub use contract::CentralRegistry;
+#[cfg(feature = "sqlite")]
 mod database_events;
+#[cfg(feature = "sqlite")]
 pub(crate) use database_events::{
     lock_offline_receipt, reserve_offline_receipt, settle_offline_receipt,
 };
+#[cfg(feature = "sqlite")]
 mod domains;
+#[cfg(feature = "sqlite")]
 pub mod fleet;
+#[cfg(feature = "sqlite")]
 mod generation;
+#[cfg(feature = "sqlite")]
 pub mod impersonation;
+#[cfg(feature = "sqlite")]
 mod leases;
+#[cfg(feature = "sqlite")]
 pub mod native;
+#[cfg(feature = "sqlite")]
 pub mod sync;
+#[cfg(feature = "sqlite")]
 pub(crate) mod urls;
+#[cfg(feature = "sqlite")]
 pub use database_events::{
     DatabaseEvent, DatabaseEventError, DatabaseOperation, DatabaseOutcome, Recorded,
     ReviewedOutcome,
 };
+#[cfg(feature = "sqlite")]
 mod lifecycle;
+#[cfg(feature = "sqlite")]
 mod recovery;
+#[cfg(feature = "sqlite")]
 pub use leases::DrainStatus;
+#[cfg(feature = "sqlite")]
 pub(crate) use leases::Lease;
+#[cfg(feature = "sqlite")]
 pub use lifecycle::{DomainOwner, Mutation, Stage, TenantMutation};
+#[cfg(feature = "sqlite")]
 pub use recovery::Reconciliation;
 
-use std::{error::Error, fmt, fs::OpenOptions, path::Path};
+#[cfg(feature = "sqlite")]
+use std::{fs::OpenOptions, path::Path};
 
+#[cfg(feature = "sqlite")]
 use laravel::config::database::{ConnectionConfig, Database, SqliteOptions};
+#[cfg(feature = "sqlite")]
 use laravel::db::{self, Connection, DatabaseManager, Transaction};
+#[cfg(feature = "sqlite")]
 use laravel::str::Uuid;
-use serde_json::{Map, Value};
 
+#[cfg(feature = "sqlite")]
 use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
 
+#[cfg(feature = "sqlite")]
 pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
-const MAX_METADATA_BYTES: usize = 65_536;
+#[cfg(feature = "sqlite")]
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
+#[cfg(feature = "sqlite")]
 const SCHEMA_VERSION: i64 = 4;
 
+#[cfg(feature = "sqlite")]
 fn now_ms() -> laravel::Result<i64> {
     Ok(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -51,176 +82,11 @@ fn now_ms() -> laravel::Result<i64> {
         .try_into()?)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegistryError {
-    InvalidDomain,
-    DomainConflict,
-    DuplicateIdentity,
-    StaleRevision,
-    RevisionExhausted,
-    ForeignStore,
-    InvalidStore,
-    CorruptRecord,
-    InvalidMetadata,
-    InvalidIdentity,
-    InvalidGenerator,
-    GenerationUnavailable,
-    CollisionLimit,
-    DrainPending,
-    InvalidLease,
-    InvalidReview,
-    Maintenance,
-    PoolUnavailable,
-}
-
-impl fmt::Display for RegistryError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::InvalidDomain => "invalid registry domain",
-            Self::DomainConflict => "domain ownership conflict",
-            Self::DuplicateIdentity => "tenant identity has already been allocated",
-            Self::StaleRevision => "tenant registry revision is inactive or stale",
-            Self::RevisionExhausted => "tenant registry revision is exhausted",
-            Self::ForeignStore => "tenant registry revision belongs to a different store",
-            Self::InvalidStore => "tenant registry schema or store identity is invalid",
-            Self::CorruptRecord => "tenant registry record is invalid",
-            Self::InvalidMetadata => "tenant metadata is invalid",
-            Self::InvalidIdentity => "tenant identity is invalid",
-            Self::InvalidGenerator => "tenant identity generator configuration is invalid",
-            Self::GenerationUnavailable => "tenant identity generation is unavailable",
-            Self::CollisionLimit => "tenant identity generation collision limit exceeded",
-            Self::DrainPending => "previous tenant revision has outstanding leases",
-            Self::InvalidReview => "reconciliation references must be positive",
-            Self::Maintenance => "tenant under maintenance",
-            Self::PoolUnavailable => "tenant pool is empty or at capacity",
-            Self::InvalidLease => "durable tenant lease is missing or invalid",
-        })
-    }
-}
-
-impl Error for RegistryError {}
-
-/// Application-owned JSON object, separate from registry identity/status/revision.
-/// This is not encrypted storage; do not put credentials or secrets here.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct TenantMetadata(Map<String, Value>);
-
-impl fmt::Debug for TenantMetadata {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TenantMetadata")
-            .finish_non_exhaustive()
-    }
-}
-
-impl TenantMetadata {
-    /// Validate an application-defined JSON object, including reserved field
-    /// names and serialized size. Nested values are application-owned.
-    pub fn new(value: Value) -> Result<Self, RegistryError> {
-        let Value::Object(properties) = value else {
-            return Err(RegistryError::InvalidMetadata);
-        };
-        const RESERVED: &[&str] = &[
-            "id",
-            "tenant_id",
-            "identity",
-            "registry_id",
-            "revision",
-            "generation",
-            "active",
-            "status",
-            "metadata",
-            "primary_domain",
-            "domains",
-        ];
-        if properties.keys().any(|key| {
-            RESERVED
-                .iter()
-                .any(|reserved| key.eq_ignore_ascii_case(reserved))
-                || key.starts_with("__")
-        }) {
-            return Err(RegistryError::InvalidMetadata);
-        }
-        let metadata = Self(properties);
-        metadata.encode()?;
-        Ok(metadata)
-    }
-
-    /// Parse and validate before any mutation is attempted.
-    pub fn parse(json: &str) -> Result<Self, RegistryError> {
-        if json.len() > MAX_METADATA_BYTES {
-            return Err(RegistryError::InvalidMetadata);
-        }
-        let value = serde_json::from_str(json).map_err(|_| RegistryError::InvalidMetadata)?;
-        Self::new(value)
-    }
-
-    pub fn properties(&self) -> &Map<String, Value> {
-        &self.0
-    }
-
-    fn encode(&self) -> Result<String, RegistryError> {
-        let json = serde_json::to_string(&self.0).map_err(|_| RegistryError::InvalidMetadata)?;
-        if json.len() > MAX_METADATA_BYTES {
-            return Err(RegistryError::InvalidMetadata);
-        }
-        Ok(json)
-    }
-}
-
-/// Opaque observation of a particular allocated record in a durable registry.
-/// Not a credential; another store with the same tenant ID cannot use it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistryRevision {
-    registry_id: String,
-    id: TenantId,
-    revision: i64,
-}
-
-impl RegistryRevision {
-    pub(crate) fn store_id(&self) -> &str {
-        &self.registry_id
-    }
-    pub fn tenant_id(&self) -> &TenantId {
-        &self.id
-    }
-
-    pub fn number(&self) -> i64 {
-        self.revision
-    }
-}
-
-/// A validated registry row. "Active" is a registry status, not proof that
-/// resources have been provisioned or a caller has been authorized.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistryRecord {
-    version: RegistryRevision,
-    active: bool,
-    metadata: TenantMetadata,
-}
-
-impl RegistryRecord {
-    pub fn revision(&self) -> &RegistryRevision {
-        &self.version
-    }
-
-    pub fn tenant_id(&self) -> &TenantId {
-        self.version.tenant_id()
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
-    pub fn metadata(&self) -> &TenantMetadata {
-        &self.metadata
-    }
-}
-
 /// A dedicated, private SQLite central registry bound to one local authority.
 /// Independent processes may open the same registry with separate issuers.
 /// Durable lease admissions coordinate independent handles. Local-only grants
 /// remain independent and must not be used with durable resource catalogs.
+#[cfg(feature = "sqlite")]
 pub struct SqliteRegistry {
     authority: AuthorityVerifier,
     connection: Connection,
@@ -230,12 +96,14 @@ pub struct SqliteRegistry {
     observer: Option<lifecycle::Observer>,
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(db::FromRow)]
 struct StoreRow {
     registry_id: String,
     schema_version: i64,
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(db::FromRow)]
 struct StoredRecord {
     identity: Vec<u8>,
@@ -244,6 +112,7 @@ struct StoredRecord {
     metadata: String,
 }
 
+#[cfg(feature = "sqlite")]
 impl StoredRecord {
     fn validate(self, registry_id: &str) -> laravel::Result<RegistryRecord> {
         let id = TenantId::from_canonical_bytes(&self.identity)
@@ -270,6 +139,7 @@ impl StoredRecord {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     pub(crate) fn store_id(&self) -> &str {
         &self.registry_id
@@ -718,6 +588,7 @@ impl SqliteRegistry {
 
 // Identity-only lookup is not durable execution admission. Use the distinct
 // DurableAuthority and ResolveDurableTenant with durable resource catalogs.
+#[cfg(feature = "sqlite")]
 impl TenantRegistry for SqliteRegistry {
     type Error = laravel::Error;
 
@@ -730,6 +601,7 @@ impl TenantRegistry for SqliteRegistry {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(Clone, Copy)]
 enum Change<'a> {
     Metadata(&'a TenantMetadata),
@@ -737,6 +609,7 @@ enum Change<'a> {
     Retire,
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn private_connection(path: &Path) -> laravel::Result<Connection> {
     let path = path.canonicalize()?;
     if !path.metadata()?.is_file() {
@@ -753,6 +626,7 @@ pub(crate) fn private_connection(path: &Path) -> laravel::Result<Connection> {
     DatabaseManager::new(&config, ".").connection("tenancy_registry")
 }
 
+#[cfg(feature = "sqlite")]
 async fn read_store(tx: &mut Transaction<'_>) -> laravel::Result<String> {
     let store = tx
         .query("SELECT registry_id, schema_version FROM tenancy_registry_meta WHERE singleton = 1")
