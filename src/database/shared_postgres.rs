@@ -8,8 +8,11 @@ use laravel::config::database::PostgresOptions;
 use laravel::db::{Builder, Value};
 
 use super::postgres::identifier;
-use super::shared_schema::{OwnedTable, Ownership, SharedSchema, SharedTable};
+#[cfg(feature = "sqlite")]
+use super::shared_schema::SharedTable;
+use super::shared_schema::{OwnedTable, Ownership, SharedSchema};
 
+#[cfg(feature = "sqlite")]
 const OWNER_COLUMN: &str = "tenant_role";
 const SET_MARKER: &str =
     "SELECT pg_catalog.set_config('tenancy.tenant_role', session_user::text, true)";
@@ -25,6 +28,7 @@ pub struct SharedPostgresDatabases {
 impl SharedPostgresDatabases {
     /// Compatibility constructor for pre-provisioned directly owned tables
     /// with a fixed tenant_role column and manually audited policies.
+    #[cfg(feature = "sqlite")]
     pub async fn new(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
@@ -55,6 +59,7 @@ impl SharedPostgresDatabases {
     /// Register a validated manifest with generated-policy enforcement,
     /// custom ownership columns, secondary rows and explicit global lookups.
     /// Trusted administration installs the schema, keys, grants and policies.
+    #[cfg(feature = "sqlite")]
     pub async fn with_schema(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,

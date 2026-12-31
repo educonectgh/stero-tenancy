@@ -9,10 +9,12 @@ use std::{future::Future, sync::Arc};
 pub mod console;
 pub mod execution;
 
+#[cfg(feature = "sqlite")]
+use crate::persistent_registry::SqliteRegistry;
 use crate::{
     Authority, CentralGrant, ScopeError, TenantGrant, TenantId, TenantSnapshot,
     persistent_registry::{
-        AdmissionStore, Lease, RegistryError, RegistryRecord, RegistryRevision, SqliteRegistry,
+        AdmissionStore, Lease, RegistryError, RegistryRecord, RegistryRevision,
         native::NativeRegistry,
     },
     run_tenant,
@@ -21,6 +23,7 @@ use crate::{
 
 #[derive(Clone)]
 pub(crate) enum RegistryHandle {
+    #[cfg(feature = "sqlite")]
     Legacy(Arc<SqliteRegistry>),
     Native(Arc<NativeRegistry>),
 }
@@ -28,11 +31,13 @@ pub(crate) enum RegistryHandle {
 impl RegistryHandle {
     pub(crate) fn verifier(&self) -> laravel::Result<&crate::AuthorityVerifier> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => Ok(store.verifier()),
             Self::Native(store) => store.admission_verifier(),
         }
     }
 
+    #[cfg(feature = "sqlite")]
     pub(crate) fn legacy(&self) -> Result<&Arc<SqliteRegistry>, ScopeError> {
         match self {
             Self::Legacy(store) => Ok(store),
@@ -42,14 +47,17 @@ impl RegistryHandle {
 
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
+            #[cfg(feature = "sqlite")]
             (Self::Legacy(a), Self::Legacy(b)) => Arc::ptr_eq(a, b),
             (Self::Native(a), Self::Native(b)) => Arc::ptr_eq(a, b),
+            #[cfg(feature = "sqlite")]
             _ => false,
         }
     }
 
     pub(crate) fn store_id(&self) -> &str {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.store_id(),
             Self::Native(store) => store.store_id(),
         }
@@ -57,6 +65,7 @@ impl RegistryHandle {
 
     pub(crate) async fn list(&self) -> laravel::Result<Vec<RegistryRecord>> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.list().await,
             Self::Native(store) => store.list().await,
         }
@@ -64,6 +73,7 @@ impl RegistryHandle {
 
     pub(crate) async fn get(&self, id: &TenantId) -> laravel::Result<Option<RegistryRecord>> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.get(id).await,
             Self::Native(store) => store.get(id).await,
         }
@@ -74,6 +84,7 @@ impl RegistryHandle {
         host: &str,
     ) -> laravel::Result<Option<RegistryRecord>> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.resolve_domain(host).await,
             Self::Native(store) => store.resolve_domain(host).await,
         }
@@ -84,6 +95,7 @@ impl RegistryHandle {
         revision: &RegistryRevision,
     ) -> laravel::Result<Vec<String>> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.domains(revision).await,
             Self::Native(store) => store.domains(revision).await,
         }
@@ -91,6 +103,7 @@ impl RegistryHandle {
 
     pub(crate) async fn verify_current(&self, revision: &RegistryRevision) -> laravel::Result<()> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.verify_current(revision).await,
             Self::Native(store) => store.verify_current(revision).await,
         }
@@ -102,6 +115,7 @@ impl RegistryHandle {
         on: bool,
     ) -> laravel::Result<RegistryRecord> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.set_maintenance(revision, on).await,
             Self::Native(store) => store.set_maintenance(revision, on).await,
         }
@@ -116,6 +130,7 @@ impl RegistryHandle {
 
     async fn finish(&self, owner: &TenantSnapshot, lease: &Lease) -> laravel::Result<()> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => AdmissionStore::finish_lease(store.as_ref(), owner, lease).await,
             Self::Native(store) => AdmissionStore::finish_lease(store.as_ref(), owner, lease).await,
         }
@@ -234,6 +249,7 @@ impl DurableAuthority {
         execution.verify(true).await
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn new(authority: Authority, registry: Arc<SqliteRegistry>) -> Result<Self, ScopeError> {
         if !authority.verifier().same(registry.verifier()) {
             return Err(ScopeError::Conflict);
@@ -287,12 +303,18 @@ impl DurableAuthority {
     /// central scope. Never authorize an observation on the basis of ID alone.
     /// Consumption independently validates the durable revision atomically.
     pub fn authorize(&self, candidate: DurableCandidate) -> Result<DurableTenantGrant, ScopeError> {
-        self.authorize_candidate(candidate, false)
+        self.authorize_candidate(
+            candidate,
+            #[cfg(feature = "sqlite")]
+            false,
+        )
     }
 
     /// Authorize this execution and explicitly allow it to read its own
-    /// active row through [`SqliteRegistry::read_authorized_tenant`].
+    /// active row in the legacy SQLite registry.
     /// The application must authorize both permissions in central scope.
+    /// Read the row through [`SqliteRegistry::read_authorized_tenant`].
+    #[cfg(feature = "sqlite")]
     pub fn authorize_with_registry_read(
         &self,
         candidate: DurableCandidate,
@@ -303,9 +325,14 @@ impl DurableAuthority {
     fn authorize_candidate(
         &self,
         candidate: DurableCandidate,
-        registry_read: bool,
+        #[cfg(feature = "sqlite")] registry_read: bool,
     ) -> Result<DurableTenantGrant, ScopeError> {
-        candidate.authorize(&self.authority, &self.registry, registry_read)
+        candidate.authorize(
+            &self.authority,
+            &self.registry,
+            #[cfg(feature = "sqlite")]
+            registry_read,
+        )
     }
 
     pub(crate) fn grant_central(&self) -> Result<CentralGrant, ScopeError> {
@@ -344,7 +371,7 @@ impl DurableCandidate {
         self,
         authority: &Authority,
         registry: &RegistryHandle,
-        registry_read: bool,
+        #[cfg(feature = "sqlite")] registry_read: bool,
     ) -> Result<DurableTenantGrant, ScopeError> {
         authority.verifier().require_central()?;
         if !registry.same(&self.registry) {
@@ -354,6 +381,7 @@ impl DurableCandidate {
         Ok(DurableTenantGrant {
             candidate: self,
             grant,
+            #[cfg(feature = "sqlite")]
             registry_read,
             bypass: None,
         })
@@ -375,6 +403,7 @@ impl DurableCandidate {
 pub struct DurableTenantGrant {
     candidate: DurableCandidate,
     grant: TenantGrant,
+    #[cfg(feature = "sqlite")]
     registry_read: bool,
     bypass: Option<[u8; 32]>,
 }
@@ -401,6 +430,7 @@ where
     let DurableTenantGrant {
         candidate,
         grant,
+        #[cfg(feature = "sqlite")]
         registry_read,
         bypass,
     } = grant;
@@ -416,6 +446,7 @@ where
             return Err(ScopeError::Conflict.into());
         }
         let lease = match &registry {
+            #[cfg(feature = "sqlite")]
             RegistryHandle::Legacy(store) => {
                 AdmissionStore::acquire_execution(store.as_ref(), &owner, &revision, bypass).await?
             }
@@ -427,6 +458,7 @@ where
             registry: registry.clone(),
             lease,
             owner: owner.clone(),
+            #[cfg(feature = "sqlite")]
             registry_read,
         });
         let output = with_durable_scope(context.clone(), operation).await?;
@@ -444,6 +476,7 @@ pub(crate) struct DurableExecution {
     registry: RegistryHandle,
     lease: Lease,
     owner: TenantSnapshot,
+    #[cfg(feature = "sqlite")]
     registry_read: bool,
 }
 
@@ -470,6 +503,7 @@ impl DurableExecution {
         self.registry.same(registry) && self.lease.revision() == revision
     }
 
+    #[cfg(feature = "sqlite")]
     pub(crate) async fn read_registry(
         &self,
         registry: &SqliteRegistry,
@@ -486,6 +520,7 @@ impl DurableExecution {
 
     async fn verify(&self, settled: bool) -> laravel::Result<()> {
         match &self.registry {
+            #[cfg(feature = "sqlite")]
             RegistryHandle::Legacy(store) => {
                 store
                     .read_for_execution(&self.owner, &self.lease, settled)
@@ -500,6 +535,7 @@ impl DurableExecution {
         Ok(())
     }
 
+    #[cfg(feature = "sqlite")]
     pub(crate) async fn domains(&self, registry: &SqliteRegistry) -> laravel::Result<Vec<String>> {
         if !std::ptr::eq(self.registry.legacy()?.as_ref(), registry) {
             return Err(ScopeError::Conflict.into());
@@ -513,6 +549,7 @@ impl DurableExecution {
 
     pub(crate) async fn acquire_operation(&self, owner: &TenantSnapshot) -> laravel::Result<Lease> {
         match &self.registry {
+            #[cfg(feature = "sqlite")]
             RegistryHandle::Legacy(store) => {
                 AdmissionStore::acquire_operation(store.as_ref(), owner, &self.lease).await
             }
@@ -531,7 +568,7 @@ impl DurableExecution {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::{persistent_registry::TenantMetadata, run_central};

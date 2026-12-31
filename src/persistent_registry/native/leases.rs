@@ -370,6 +370,6 @@ impl AdmissionStore for NativeRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 #[path = "lease_tests.rs"]
 mod tests;

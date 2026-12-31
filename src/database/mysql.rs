@@ -25,6 +25,7 @@ impl TenantDatabases {
     /// Give each login privileges on its exact database only. The administrator
     /// controls grants and must keep placement stable across catalog lifetimes.
     /// Use verified TLS, or explicitly disable TLS for a local loopback lab.
+    #[cfg(feature = "sqlite")]
     pub async fn mysql_durable(
         registry: Arc<SqliteRegistry>,
         flavor: MySqlFlavor,
@@ -43,6 +44,7 @@ impl TenantDatabases {
 
     /// Use a validated read endpoint for the same databases and roles. The
     /// reader opens read-only sessions. Use a trusted replica of the writer.
+    #[cfg(feature = "sqlite")]
     pub async fn mysql_durable_with_reader(
         registry: Arc<SqliteRegistry>,
         flavor: MySqlFlavor,
@@ -55,6 +57,24 @@ impl TenantDatabases {
             flavor,
             databases,
             Some(reader),
+            limits,
+        )
+        .await
+    }
+
+    /// Bind dedicated MySQL or MariaDB writer databases to the protected registry.
+    /// Run in its central scope with restricted logins for each tenant.
+    pub async fn mysql_native(
+        admission: &crate::durable::NativeAdmission,
+        flavor: MySqlFlavor,
+        databases: impl IntoIterator<Item = (TenantId, String, MySqlOptions)>,
+        limits: ServerPoolLimits,
+    ) -> laravel::Result<Self> {
+        Self::open_mysql(
+            admission.runtime().registry().clone(),
+            flavor,
+            databases,
+            None,
             limits,
         )
         .await

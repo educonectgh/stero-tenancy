@@ -1,11 +1,15 @@
 //! Bounded, process-local diagnostics for admitted requests and queue attempts.
 use super::{Outcome, RegistryHandle, clock, scoped};
-use crate::{ScopeError, TenantId, persistent_registry::SqliteRegistry};
+#[cfg(feature = "sqlite")]
+use crate::persistent_registry::SqliteRegistry;
+use crate::{ScopeError, TenantId};
 use laravel::queue::JobId;
 use serde::Serialize;
+#[cfg(feature = "sqlite")]
+use std::sync::Arc;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 
 const EVENTS_PER_SCOPE: usize = 128;
@@ -50,6 +54,7 @@ pub struct Monitor {
 
 impl Monitor {
     /// Create one monitor for a trusted application and its matching registry.
+    #[cfg(feature = "sqlite")]
     pub fn new(registry: Arc<SqliteRegistry>) -> laravel::Result<Self> {
         Self::bound_new(RegistryHandle::Legacy(registry))
     }

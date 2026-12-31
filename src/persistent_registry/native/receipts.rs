@@ -360,6 +360,6 @@ impl NativeRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 #[path = "receipt_tests.rs"]
 mod tests;

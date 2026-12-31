@@ -1,6 +1,8 @@
 //! Per-handle, synchronous registry notifications. The application owns its
 //! observer and must install it on each writer before sharing the handle.
-use super::{SqliteRegistry, TenantId, Transaction, native::NativeRegistry};
+#[cfg(feature = "sqlite")]
+use super::SqliteRegistry;
+use super::{TenantId, Transaction, native::NativeRegistry};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub struct DomainOwner {
 
 pub(super) type Observer = Arc<dyn Fn(Stage, &Mutation) + Send + Sync>;
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Register one trusted, nonblocking, non-panicking listener. A rollback
     /// discards the committed batch. No replay, cross-node delivery or retry.

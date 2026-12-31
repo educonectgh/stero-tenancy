@@ -1,13 +1,19 @@
+#[cfg(feature = "sqlite")]
 use super::{RegistryRevision, SqliteRegistry};
 use crate::ScopeError;
+#[cfg(feature = "sqlite")]
 use crate::resources::hex;
+#[cfg(feature = "sqlite")]
 use laravel::crypt::Encrypter;
+#[cfg(feature = "sqlite")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "sqlite")]
 fn time() -> laravel::Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Use a dedicated application key. Never treat a URL as membership.
     pub async fn temporary_url(
@@ -103,6 +109,7 @@ impl SqliteRegistry {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn vite_file<'a>(manifest: &'a serde_json::Value, entry: &str) -> laravel::Result<&'a str> {
     let record = manifest.get(entry).ok_or(ScopeError::Conflict)?;
     if record.get("isEntry").and_then(|v| v.as_bool()) != Some(true) {
@@ -141,6 +148,7 @@ fn safe_path(path: &str) -> bool {
         })
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Central policy supplies the approved, current revision. Only a single
     /// registered HTTPS host can be inferred without a request context.
@@ -162,6 +170,7 @@ pub(crate) fn background_url(hosts: &[String], path: &str) -> laravel::Result<St
     Ok(format!("https://{host}{path}"))
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Accept only a registered destination and an application-approved
     /// literal path. The only forwarded query is a bounded page number.

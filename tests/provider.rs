@@ -111,7 +111,7 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
         .filter(|name| name.starts_with("tenancy:"))
         .collect();
     names.sort_unstable();
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     assert_eq!(
         names,
         [
@@ -124,16 +124,16 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
             "tenancy:seed",
         ]
     );
-    #[cfg(not(feature = "sqlite"))]
+    #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
     assert_eq!(names, ["tenancy:install"]);
 
     app.get("/health").await.assert_ok().assert_see("healthy");
     app.command("tenancy:install").await.assert_failed();
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     app.command("tenancy:fleet list --all")
         .await
         .assert_failed();
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     for command in [
         "tenancy:list --all",
         "tenancy:migrate --tenant a",

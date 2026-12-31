@@ -41,7 +41,8 @@ The [example host](../examples/console_host.rs) lists commands without adding
 HTTP ingress or connecting to storage. Run `cargo run --locked --example console_host --no-default-features -- list`
 for `tenancy:install`. With `--features postgres` the list also includes
 the [tenant commands](../docs/TENANT_COMMANDS.md) and the compatibility
-entry point `tenancy:fleet` because PostgreSQL enables the SQLite feature.
+entry point `tenancy:fleet`. For a server-only host, pass
+`--no-default-features --features postgres` or `--no-default-features --features mysql`.
 
 For native applications follow the [authorized installation procedure](../installer/README.md#secure-initialization).
 Run the central migrations before `tenancy:install`. The operator command

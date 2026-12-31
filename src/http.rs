@@ -8,7 +8,7 @@ use crate::{
     Authority, BoundRegistry, InvalidTenantId, LookupError, ScopeError, TenantGrant, TenantId,
     TenantRegistry, lookup_tenant, run_central, run_tenant,
 };
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use crate::{
     durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant},
     persistent_registry::RegistryError,
@@ -135,10 +135,10 @@ impl<R: TenantRegistry + Send + 'static, A: TenantAuthorizer> Middleware for Res
     }
 }
 
-/// Opt-in resolver for durable SQLite admission. Observes the revision before
+/// Opt-in resolver for durable admission. Observes the revision before
 /// policy and consumes it only after policy permits the request. Denied
 /// callers receive the same response even if the observation failed.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub struct ResolveDurableTenant<A> {
     authority: DurableAuthority,
     bypass: bool,
@@ -148,7 +148,7 @@ pub struct ResolveDurableTenant<A> {
     monitor: Option<std::sync::Arc<Monitor>>,
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 impl<A> ResolveDurableTenant<A> {
     pub fn new(authority: DurableAuthority, authorizer: A) -> Self {
         Self {
@@ -190,14 +190,14 @@ impl<A> ResolveDurableTenant<A> {
     }
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 enum DurableResolution {
     Denied,
     Failed(laravel::Error),
     Authorized(Box<DurableTenantGrant>),
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let Some(id) = tenant_parameter(&request, &*self.key_parser) else {
@@ -283,7 +283,7 @@ impl<A: TenantAuthorizer> Middleware for ResolveDurableTenant<A> {
     }
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 fn durable_rejection(error: &laravel::Error) -> Response {
     let status = match error.downcast_ref::<ScopeError>() {
         Some(ScopeError::Stale) => StatusCode::NOT_FOUND,

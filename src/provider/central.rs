@@ -1,5 +1,5 @@
 //! Opt-in installation against the application's configured central database.
-use super::{DatabaseSettings, Layout, Migration, Tenancy, central_source};
+use super::{DatabaseAdapter, DatabaseSettings, Layout, Migration, Tenancy, central_source};
 use crate::{Authority, AuthorityVerifier, ScopeError, current_tenant, run_central};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use laravel::config::database::SslMode;
@@ -111,6 +111,7 @@ pub(super) struct ConfiguredInstaller {
     database: Database,
     settings: DatabaseSettings,
     base_path: PathBuf,
+    #[cfg(feature = "sqlite")]
     tenant_files: Vec<PathBuf>,
     tenant_servers: Vec<ConnectionConfig>,
 }
@@ -129,6 +130,7 @@ pub(crate) enum InstallError {
     TriggerVisibility,
     Database,
     Change,
+    #[cfg(feature = "sqlite")]
     FilesystemPrivilege,
     CreatePrivilege,
     #[cfg(feature = "postgres")]
@@ -152,6 +154,7 @@ impl fmt::Display for InstallError {
             Self::TriggerVisibility => "tenancy:install requires a direct TRIGGER grant covering the central database to verify its schema",
             Self::Database => "tenancy:install central database unavailable or operation unconfirmed; check connection, privileges and schema before retrying",
             Self::Change => "tenancy:install schema change failed or is unconfirmed; inspect before retrying",
+            #[cfg(feature = "sqlite")]
             Self::FilesystemPrivilege => "tenancy:install requires read/write access to the existing SQLite central file and write/search access to its directory",
             Self::CreatePrivilege => "tenancy:install central schema creation requires CREATE privileges on the configured central database/schema",
             #[cfg(feature = "postgres")]
@@ -181,6 +184,7 @@ pub(super) fn bind(app: &mut Registrar) {
                 .map(|tenancy| tenancy.database.clone())
                 .unwrap_or_default(),
             base_path: config.app.base_path.clone(),
+            #[cfg(feature = "sqlite")]
             tenant_files: config
                 .get::<Tenancy>()
                 .into_iter()
@@ -265,7 +269,7 @@ impl ConfiguredInstaller {
     fn validate(
         &self,
         requested: &ConnectionConfig,
-        exclusive: bool,
+        _exclusive: bool,
     ) -> Result<(ConnectionConfig, Option<File>)> {
         if requested.read.is_some()
             || requested.write.is_some()
@@ -274,18 +278,25 @@ impl ConfiguredInstaller {
         {
             return Err(InstallError::Invalid.into());
         }
-        // A tenant endpoint override or unresolved URL cannot prove a
-        // separate physical target. Do not permit a central install against
-        // an ambiguous tenant inventory (including SQLite-only builds).
-        if self.tenant_files.iter().any(|path| !path.is_absolute()) || self.tenant_servers.iter().any(|tenant| {
-            tenant.read.is_some() || tenant.write.is_some()
-                || matches!(&tenant.source, Source::Url(_))
-                || matches!(&tenant.source, Source::Sqlite(options) if !options.filename.is_absolute())
+        // Require a typed, supported tenant target with no endpoint overrides.
+        if self.tenant_servers.iter().any(|tenant| {
+            tenant.read.is_some()
+                || tenant.write.is_some()
+                || DatabaseAdapter::from_source(&tenant.source).is_none()
         }) {
+            return Err(InstallError::Invalid.into());
+        }
+        #[cfg(feature = "sqlite")]
+        if self.tenant_files.iter().any(|path| !path.is_absolute())
+            || self.tenant_servers.iter().any(|tenant| {
+                matches!(&tenant.source, Source::Sqlite(options) if !options.filename.is_absolute())
+            })
+        {
             return Err(InstallError::Invalid.into());
         }
         let (mut connection, lock) =
             match &requested.source {
+                #[cfg(feature = "sqlite")]
                 Source::Sqlite(options) => {
                     if options.in_memory
                         || options.read_only
@@ -339,7 +350,7 @@ impl ConfiguredInstaller {
                     {
                         return Err(InstallError::Invalid.into());
                     }
-                    if exclusive {
+                    if _exclusive {
                         let directory = options.filename.parent().ok_or(InstallError::Invalid)?;
                         rustix::fs::accessat(
                             rustix::fs::CWD,
@@ -446,6 +457,7 @@ impl ConfiguredInstaller {
         };
         // SQLite holds the exclusive file lock across the native transactions.
         // An additional read transaction here would block their commit.
+        #[cfg(feature = "sqlite")]
         if let (Some(tenancy), Some(_)) = (&self.tenancy, &file_lock) {
             return native(tenancy).await;
         }
@@ -517,6 +529,7 @@ pub(crate) fn registry_target(
     requested: &ConnectionConfig,
     tenants: &[ConnectionConfig],
 ) -> Result<(ConnectionConfig, Option<File>)> {
+    #[cfg(feature = "sqlite")]
     let mut files = Vec::new();
     for tenant in tenants {
         if tenant.read.is_some()
@@ -525,6 +538,7 @@ pub(crate) fn registry_target(
         {
             return Err(InstallError::Invalid.into());
         }
+        #[cfg(feature = "sqlite")]
         if let Source::Sqlite(options) = &tenant.source {
             if !options.filename.is_absolute() {
                 return Err(InstallError::Invalid.into());
@@ -551,10 +565,12 @@ pub(crate) fn registry_target(
         database: Database::default(),
         settings: DatabaseSettings::default(),
         base_path: PathBuf::new(),
+        #[cfg(feature = "sqlite")]
         tenant_files: files,
         tenant_servers: tenants.to_vec(),
     };
     let (config, file) = installer.validate(requested, false)?;
+    #[cfg(feature = "sqlite")]
     if let (Source::Sqlite(options), Some(handle)) = (&config.source, &file) {
         use std::os::unix::fs::MetadataExt;
         let path = &options.filename;
@@ -575,15 +591,16 @@ pub(crate) fn registry_target(
 pub(crate) async fn verify_target(
     tx: &mut Transaction<'_>,
     config: &ConnectionConfig,
-    file_lock: Option<&File>,
+    _file_lock: Option<&File>,
 ) -> Result<()> {
     let matches = match &config.source {
+        #[cfg(feature = "sqlite")]
         Source::Sqlite(_) if tx.driver() == Driver::Sqlite => {
             let path = tx
                 .query("SELECT file FROM pragma_database_list WHERE name = 'main'")
                 .scalar::<String>()
                 .await?;
-            match (path, file_lock) {
+            match (path, _file_lock) {
                 (Some(path), Some(file)) => {
                     same_file::Handle::from_path(path).map_err(|_| InstallError::Invalid)?
                         == same_file::Handle::from_file(

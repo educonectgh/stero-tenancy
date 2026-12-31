@@ -1,9 +1,9 @@
 //! Operations obtain a fresh lease for the current durable tenant. A central
 //! resource is a distinct explicit handle, never an automatic fallback.
+#[cfg(feature = "sqlite")]
+use crate::persistent_registry::SqliteRegistry;
 use crate::{
-    ScopeError, TenantId,
-    durable::RegistryHandle,
-    persistent_registry::{RegistryRevision, SqliteRegistry},
+    ScopeError, TenantId, durable::RegistryHandle, persistent_registry::RegistryRevision,
     scope::current_durable,
 };
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,7 @@ impl crate::TenancyManager {
         Context::bound_new(self.runtime().registry().clone(), profiles, sink)
     }
 
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_store(
         &self,
         name: &str,
@@ -168,6 +169,7 @@ pub struct Context {
 impl Context {
     /// Configure a trusted, immutable profile map. The log sink receives
     /// only fixed enums and the issuer's opaque correlation tag.
+    #[cfg(feature = "sqlite")]
     pub fn new(
         registry: Arc<SqliteRegistry>,
         profiles: HashMap<TenantId, Preferences>,
@@ -230,6 +232,7 @@ impl Context {
 
 /// Install on an empty SQLite database only. A reopen must prove the same
 /// logical purpose, registry and physical placement before the adapter runs.
+#[cfg(feature = "sqlite")]
 pub(crate) async fn bind_file(
     conn: &laravel::db::Connection,
     binding: &str,

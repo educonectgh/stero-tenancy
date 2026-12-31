@@ -153,7 +153,7 @@ impl Drop for Attempt<'_> {
     }
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 fn registry_denial(error: &laravel::Error) -> bool {
     use crate::persistent_registry::DatabaseEventError;
 
@@ -165,7 +165,7 @@ fn registry_denial(error: &laravel::Error) -> bool {
             .is_some_and(|failure| *failure != DatabaseEventError::CorruptEvent)
 }
 
-#[cfg(not(feature = "sqlite"))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
 fn registry_denial(_: &laravel::Error) -> bool {
     false
 }

@@ -34,6 +34,8 @@ check() {
             printf '%s: stero-tenancy sqlite feature activated\n' "$configuration"
             if [[ $configuration == 'Native schema + Laravel '* ||
                   $configuration == persistence-deps ||
+                  $configuration == postgres ||
+                  $configuration == mysql ||
                   $configuration == inertia ||
                   $configuration == redis ]]; then
                 printf '%s: stero-tenancy sqlite must be inactive\n' "$configuration" >&2
@@ -63,11 +65,6 @@ check() {
             'Native schema + Laravel PostgreSQL'|postgres) expected_postgres=yes ;;
             'Native schema + Laravel MySQL'|mysql) expected_mysql=yes ;;
         esac
-        # Standalone postgres and mysql temporarily allow SQLite.
-        case "$configuration" in
-            postgres|mysql) expected_sqlite=optional ;;
-        esac
-
         printf '%s: SQLite=%s PostgreSQL=%s MySQL=%s\n' "$configuration" "$sqlite" "$postgres" "$mysql"
         check_driver "$configuration" SQLite "$sqlite" "$expected_sqlite"
         check_driver "$configuration" PostgreSQL "$postgres" "$expected_postgres"

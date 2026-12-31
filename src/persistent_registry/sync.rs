@@ -1,7 +1,9 @@
 //! Central, versioned resource projections for public application data.
 //! Only the application policy may attest source identity. Workers receive
 //! a sequence number, never the record, connection details or credentials.
-use super::{RegistryRevision, SqliteRegistry};
+use super::RegistryRevision;
+#[cfg(feature = "sqlite")]
+use super::SqliteRegistry;
 use crate::durable::RegistryHandle;
 use crate::{ScopeError, TenantId};
 use laravel::{
@@ -77,6 +79,7 @@ pub struct Schema {
     pub update: &'static [&'static str],
 }
 impl Schema {
+    #[cfg(feature = "sqlite")]
     fn check(&self, fields: &Fields, creation: bool) -> Result<()> {
         let list = if creation { self.create } else { self.update };
         if fields.is_empty()
@@ -130,6 +133,7 @@ struct Master {
 
 #[derive(laravel::db::FromRow)]
 struct Link {
+    #[cfg(feature = "sqlite")]
     identity: Vec<u8>,
     revision: i64,
     local_id: i64,
@@ -149,6 +153,7 @@ pub struct Delivery {
     pub action: String,
 }
 
+#[cfg(feature = "sqlite")]
 async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
     tx.query(match tx.driver(){
                 Driver::Postgres=>"SELECT identity, revision, local_id, attached, applied, detach_version FROM tenancy_sync_links WHERE kind=$1 AND global_id=$2 ORDER BY identity",
@@ -157,6 +162,7 @@ async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).select_as::<Link>().await
 }
 
+#[cfg(feature = "sqlite")]
 async fn add_column(
     tx: &mut Transaction<'_>,
     exists: &'static str,
@@ -168,6 +174,7 @@ async fn add_column(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     pub async fn install_sync(&self) -> Result<()> {
         self.transact(async |tx|{
@@ -183,6 +190,7 @@ impl SqliteRegistry {
         }).await
     }
 
+    #[cfg(feature = "sqlite")]
     pub async fn propagate(
         &self,
         schema: &Schema,
@@ -193,6 +201,7 @@ impl SqliteRegistry {
             .propagate(schema, mutation, permit)
             .await
     }
+    #[cfg(feature = "sqlite")]
     pub async fn rebind_sync(
         &self,
         key: GlobalId,
@@ -203,6 +212,7 @@ impl SqliteRegistry {
             .rebind_sync(key, target, permit)
             .await
     }
+    #[cfg(feature = "sqlite")]
     pub async fn pending_sync(
         &self,
         key: GlobalId,
@@ -213,6 +223,7 @@ impl SqliteRegistry {
             .pending_sync(key, target, version)
             .await
     }
+    #[cfg(feature = "sqlite")]
     pub async fn reconcile_sync(
         &self,
         key: GlobalId,
@@ -223,6 +234,7 @@ impl SqliteRegistry {
             .reconcile_sync(key, target, permit)
             .await
     }
+    #[cfg(feature = "sqlite")]
     pub async fn acknowledge_sync(
         &self,
         key: GlobalId,
@@ -235,12 +247,14 @@ impl SqliteRegistry {
     }
 }
 pub(crate) enum Projections<'a> {
+    #[cfg(feature = "sqlite")]
     Legacy(&'a SqliteRegistry),
     Native(&'a super::native::NativeRegistry),
 }
 impl RegistryHandle {
     pub(crate) fn projections(&self) -> Projections<'_> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(s) => Projections::Legacy(s),
             Self::Native(s) => Projections::Native(s),
         }
@@ -249,6 +263,7 @@ impl RegistryHandle {
 impl Projections<'_> {
     fn require_central(&self) -> Result<()> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(s) => s.verifier(),
             Self::Native(s) => s.admission_verifier()?,
         }
@@ -261,12 +276,14 @@ impl Projections<'_> {
     ) -> Result<T> {
         self.require_central()?;
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(s) => s.transact(work).await,
             Self::Native(s) => s.transact(true, work).await,
         }
     }
     async fn sync_owner(&self, tx: &mut Transaction<'_>, rev: &RegistryRevision) -> Result<()> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => {
                 store.verify_store_revision(rev)?;
                 let row = store
@@ -286,6 +303,7 @@ impl Projections<'_> {
 
     /// Compare-and-swap rejects reordered and repeated commands. A source
     /// tenant can only mutate an existing mapping or propose its own attach.
+    #[cfg(feature = "sqlite")]
     pub async fn propagate(
         &self,
         schema: &Schema,
@@ -380,6 +398,7 @@ impl Projections<'_> {
 
     /// Reauthorize a stable local mapping after a tenant revision change.
     /// An unresolved delivery must be reconciled before changing its binding.
+    #[cfg(feature = "sqlite")]
     pub async fn rebind_sync(
         &self,
         key: GlobalId,
@@ -409,6 +428,7 @@ impl Projections<'_> {
     /// Inspect a pending projection. Applications performing manual delivery
     /// must serialize it with their destination writes. Queued delivery uses
     /// the package's durable claim instead.
+    #[cfg(feature = "sqlite")]
     pub async fn pending_sync(
         &self,
         key: GlobalId,
@@ -424,6 +444,7 @@ impl Projections<'_> {
 
     /// Discover the latest pending delivery, including any unacknowledged
     /// detach, under fresh authorization.
+    #[cfg(feature = "sqlite")]
     pub async fn reconcile_sync(
         &self,
         key: GlobalId,
@@ -506,6 +527,7 @@ impl Projections<'_> {
         }))
     }
 
+    #[cfg(feature = "sqlite")]
     pub async fn acknowledge_sync(
         &self,
         key: GlobalId,

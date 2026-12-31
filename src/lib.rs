@@ -10,9 +10,9 @@ mod model;
 mod registry;
 mod scope;
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub mod database;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub mod durable;
 pub mod http;
 pub mod persistent_registry;
@@ -31,12 +31,12 @@ pub use scope::{
 pub mod identification;
 pub mod lifecycle;
 pub mod provider;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use durable::NativeAdmission as TenancyManager;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use provider::{ConfiguredTenancyProvider, DatabaseAdapter, TenancyConfig};
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub mod queue;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub mod resources;
 pub mod secrets;

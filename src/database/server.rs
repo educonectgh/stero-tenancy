@@ -52,6 +52,7 @@ impl NativeServer {
 }
 
 impl Provisioner for NativeServer {
+    #[cfg(feature = "sqlite")]
     fn binding(&self, _: &Arc<SqliteRegistry>) -> laravel::Result<String> {
         Err(ScopeError::Conflict.into())
     }
@@ -263,6 +264,7 @@ impl TenantDatabases {
             names,
             owners,
             fences,
+            #[cfg(feature = "sqlite")]
             sqlite_files: HashMap::new(),
             readers: HashMap::new(),
             update_count: UpdateCount::Native,
@@ -280,13 +282,17 @@ impl TenantDatabases {
     ) -> laravel::Result<Self> {
         let authority = registry.verifier()?;
         authority.require_central()?;
-        if let RegistryHandle::Native(store) = registry {
-            for (_, _, connection, reader) in &bindings {
-                if reader.is_some() {
-                    return Err(ScopeError::Conflict.into());
+        match registry {
+            RegistryHandle::Native(store) => {
+                for (_, _, connection, reader) in &bindings {
+                    if reader.is_some() {
+                        return Err(ScopeError::Conflict.into());
+                    }
+                    store.require_separate_server(connection)?;
                 }
-                store.require_separate_server(connection)?;
             }
+            #[cfg(feature = "sqlite")]
+            RegistryHandle::Legacy(_) => {}
         }
         if let Some(limits) = limits {
             let mut by_server = HashMap::new();
@@ -344,6 +350,7 @@ impl TenantDatabases {
             names,
             owners,
             fences,
+            #[cfg(feature = "sqlite")]
             sqlite_files: HashMap::new(),
             readers,
             update_count: UpdateCount::Native,
@@ -399,6 +406,7 @@ pub(super) fn verified_transport(host: &str, mode: laravel::config::database::Ss
                 .is_ok_and(|address| address.is_loopback()))
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) fn validate_grant_tables(
     tables: &[&str],
     identifier: impl Fn(&str) -> bool,
@@ -421,6 +429,7 @@ pub(super) fn validate_grant_tables(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn runtime_grants_exclude_migration_history() {
     for name in ["migrations", "Migrations", "tenancy_lab_maintenance"] {

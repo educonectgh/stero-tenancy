@@ -12,6 +12,7 @@ impl RegistryHandle {
         operation: impl AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Legacy(store) => store.transact(operation).await,
             Self::Native(store) => store.transact(true, operation).await,
         }
@@ -21,6 +22,7 @@ impl RegistryHandle {
 #[allow(dead_code)]
 #[path = "../../templates/create_native_runtime.rs"]
 pub(crate) mod runtime;
+#[cfg(feature = "sqlite")]
 use runtime::replay_schema;
 
 enum ClaimState {
@@ -32,6 +34,7 @@ enum ClaimState {
 impl IdQueue {
     /// Install the replay table in the central registry under explicit authority.
     /// The transport schema is installed separately by its driver.
+    #[cfg(feature = "sqlite")]
     pub async fn install(&self) -> laravel::Result<()> {
         self.authority
             .registry()
@@ -83,6 +86,7 @@ impl IdQueue {
                 .is_some())
         };
         match registry {
+            #[cfg(feature = "sqlite")]
             RegistryHandle::Legacy(store) => store.tenant_transaction(&owner, work).await,
             RegistryHandle::Native(store) => {
                 store

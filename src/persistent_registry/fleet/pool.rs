@@ -1,23 +1,33 @@
 use super::*;
 
+#[cfg(feature = "sqlite")]
 use crate::{Authority, resources::Disk, run_central};
+#[cfg(feature = "sqlite")]
 use laravel::schedule::Schedule;
 
+#[cfg(feature = "sqlite")]
 mod cleanup;
+#[cfg(feature = "sqlite")]
 mod fresh;
+#[cfg(feature = "sqlite")]
 pub use fresh::{CentralFresh, FreshResult};
 mod native;
+#[cfg(feature = "sqlite")]
 mod selection;
+#[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "sqlite")]
 pub use cleanup::{Pending, PendingState, Purge};
 pub use native::NativeMaintenance;
 pub use native::NativePool;
+#[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteFiles, SqliteTemplate};
 
 /// Trusted provisioning hooks. Bind an immutable physical location, strategy
 /// and schema revision in binding(). Verify ownership before every mutation.
 /// Retry with the same identity must reconcile any previous effects.
 pub trait Provisioner: Send + Sync + 'static {
+    #[cfg(feature = "sqlite")]
     fn binding(&self, registry: &Arc<SqliteRegistry>) -> Result<String>;
     /// Opt in only when this backend belongs to the exact native authority.
     fn native_binding(
@@ -48,6 +58,7 @@ impl Removal<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(feature = "sqlite")]
 pub enum Fallback {
     Reject,
     Provision,
@@ -56,6 +67,7 @@ pub enum Fallback {
 }
 
 #[derive(Clone)]
+#[cfg(feature = "sqlite")]
 pub struct PoolConfig {
     pub name: String,
     pub plan: String,
@@ -68,6 +80,7 @@ pub struct PoolConfig {
     pub defaults: TenantMetadata,
 }
 
+#[cfg(feature = "sqlite")]
 pub struct Pool<P> {
     registry: Arc<SqliteRegistry>,
     config: PoolConfig,
@@ -75,6 +88,7 @@ pub struct Pool<P> {
     disk: Arc<Disk>,
 }
 
+#[cfg(feature = "sqlite")]
 pub struct Registration {
     pub request_id: String,
     pub external: String,
@@ -84,11 +98,13 @@ pub struct Registration {
 }
 
 #[derive(Debug)]
+#[cfg(feature = "sqlite")]
 pub enum Claim {
     Active(RegistryRecord),
     Pending(TenantId),
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(db::FromRow)]
 struct Slot {
     identity: Vec<u8>,
@@ -102,12 +118,14 @@ struct Slot {
     changed: i64,
     link: i64,
 }
+#[cfg(feature = "sqlite")]
 impl Slot {
     fn id(&self) -> Result<TenantId> {
         Ok(TenantId::from_canonical_bytes(&self.identity)?)
     }
 }
 
+#[cfg(feature = "sqlite")]
 async fn slot(tx: &mut Transaction<'_>, pool: &str, id: &TenantId) -> Result<Slot> {
     tx.query(
         "SELECT identity,stage,version,profile,domain,request_id,fingerprint,created,changed,link
@@ -120,6 +138,7 @@ async fn slot(tx: &mut Transaction<'_>, pool: &str, id: &TenantId) -> Result<Slo
     .ok_or_else(stale)
 }
 
+#[cfg(feature = "sqlite")]
 async fn transition(
     tx: &mut Transaction<'_>,
     entry: &Slot,
@@ -144,6 +163,7 @@ async fn transition(
     emit(tx, &entry.id()?, event).await
 }
 
+#[cfg(feature = "sqlite")]
 fn label(s: &str) -> Result<()> {
     if s.is_empty()
         || s.len() > 128
@@ -156,6 +176,7 @@ fn label(s: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl<P: Provisioner> Pool<P> {
     /// Opt in by installing the lifecycle tables and opening a named pool.
     /// Plan, region, defaults, disk and database configuration are pinned.

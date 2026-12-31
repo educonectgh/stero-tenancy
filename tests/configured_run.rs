@@ -268,8 +268,8 @@ async fn missing_extensions_fail_before_registration() {
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel::Result<()> {
+#[tokio::test]
+async fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel::Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::File::create(root.path().join("central.sqlite"))?;
     std::fs::File::create(root.path().join("tenant.sqlite"))?;
@@ -304,6 +304,21 @@ fn independent_named_database_adapters_validate_every_enabled_pair() -> laravel:
     ];
     // No database is opened: this tests configuration intersections only.
     for (central, central_connection) in &connections {
+        if *central != DatabaseAdapter::Sqlite {
+            let mut settings = TenancyConfig::new(text_profile(*central));
+            settings.database.central_connection = Some("central".into());
+            let mut native = Database::default();
+            native.add_connection("central", central_connection.clone());
+            let error = settings
+                .open_registry(&native, root.path())
+                .await
+                .err()
+                .expect("server registry must require a restricted writer");
+            assert_eq!(
+                error.to_string(),
+                "configure tenancy.writer_connection for the restricted central writer"
+            );
+        }
         for (tenant, tenant_connection) in &connections {
             let mut settings = TenancyConfig::new(text_profile(*tenant));
             settings.database.central_connection = Some("central".into());

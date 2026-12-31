@@ -35,8 +35,8 @@ Laravel Rust 0.7.0 requires an explicit driver when database support is enabled.
 
 The script reports three checks for each configuration.
 
-1. Cargo's root feature list shows whether the `stero-tenancy` package's `sqlite` feature is active. `--no-default-features` disables automatic selection of the default feature. The root feature must stay inactive in the three `native-schema` combinations and the isolated `persistence-deps`, `redis`, and `inertia` checks.
-2. Cargo's resolved normal and build dependency graph shows which concrete drivers are present. The script checks for `rusqlite` or `libsqlite3-sys` for SQLite, `tokio-postgres` for PostgreSQL, and `mysql_async` for MySQL. Each standalone `native-schema` combination must resolve only its selected driver. The isolated `postgres` and `mysql` features currently also resolve SQLite. The matrix temporarily permits SQLite in those two configurations and accepts its future removal as long as the selected driver is present and the other server driver is absent.
+1. Cargo's root feature list shows whether the `stero-tenancy` package's `sqlite` feature is active. `--no-default-features` disables automatic selection of the default feature. The root feature must stay inactive in the three `native-schema` combinations and the isolated `persistence-deps`, `postgres`, `mysql`, `redis`, and `inertia` checks.
+2. Cargo's resolved normal and build dependency graph shows which concrete drivers are present. The script checks for `rusqlite` or `libsqlite3-sys` for SQLite, `tokio-postgres` for PostgreSQL, and `mysql_async` for MySQL. Each standalone `native-schema` combination and each isolated server feature must resolve only its selected driver.
 3. `cargo check --locked` verifies that the selected library or binary compiles with the resolved features.
 
 The script runs the entire matrix and exits nonzero if a check fails.

@@ -22,6 +22,15 @@ denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
 
+### R09 independent server builds · 2026-12-31
+
+Isolated `postgres` and `mysql` builds resolve their selected driver and
+leave the package's SQLite feature inactive. Rust 1.100.1 compiled generated
+applications, including all six central migrations and public calls for
+native registry enrollment, durable admission, configured provider setup and
+dedicated tenant catalogs. SQLite admission and configured-run regression
+tests passed. R09 verification covers server builds and API availability.
+
 Before release, identify and review the latest PR, recheck the crate name,
 confirm repository visibility, review security gates and run Full verification.
 The preview scope remains fresh installations on one trusted Linux host.

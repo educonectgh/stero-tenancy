@@ -1,16 +1,22 @@
 //! Opt-in, centrally administered tenant lifecycle. Pending allocations are
 //! separate from the runtime registry. Only activation publishes an identity.
+#[cfg(feature = "sqlite")]
 use super::now_ms as now;
+#[cfg(feature = "sqlite")]
 use super::{
-    BuiltinIdGenerator, Mutation, RegistryError, RegistryRecord, RegistryRevision, SqliteRegistry,
-    TenantId, TenantIdGenerator, TenantMetadata, TenantMutation, Transaction, db, domains,
-    lifecycle,
+    BuiltinIdGenerator, Mutation, SqliteRegistry, TenantIdGenerator, TenantMutation, Transaction,
+    db, domains, lifecycle,
 };
+use super::{RegistryError, RegistryRecord, RegistryRevision, TenantId, TenantMetadata};
 use laravel::Result;
 use sha2::{Digest, Sha256};
-use std::{future::Future, sync::Arc, time::Duration};
+#[cfg(feature = "sqlite")]
+use std::time::Duration;
+use std::{future::Future, sync::Arc};
 
+#[cfg(feature = "sqlite")]
 mod maintenance;
+#[cfg(feature = "sqlite")]
 pub(super) use maintenance::admit;
 #[cfg(unix)]
 mod pool;
@@ -43,6 +49,7 @@ pub enum EventKind {
     StorageDeleted,
     Recovered,
 }
+#[cfg(feature = "sqlite")]
 impl EventKind {
     fn decode(value: &str) -> Result<Self> {
         use EventKind::*;
@@ -69,6 +76,7 @@ impl EventKind {
         .ok_or_else(invalid)
     }
 }
+#[cfg(feature = "sqlite")]
 #[derive(db::FromRow)]
 struct Entry {
     seq: i64,
@@ -83,6 +91,7 @@ pub struct Event {
     pub kind: EventKind,
     pub at_ms: i64,
 }
+#[cfg(feature = "sqlite")]
 async fn emit(tx: &mut Transaction<'_>, id: &TenantId, kind: EventKind) -> Result<()> {
     tx.query("INSERT INTO tenancy_lifecycle(identity,kind,at_ms) VALUES(?,?,?)")
         .bind(id.canonical_bytes())
@@ -93,6 +102,7 @@ async fn emit(tx: &mut Transaction<'_>, id: &TenantId, kind: EventKind) -> Resul
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Run once at trusted bootstrap, before enabling pool or maintenance APIs.
     pub async fn install_lifecycle(&self) -> Result<()> {

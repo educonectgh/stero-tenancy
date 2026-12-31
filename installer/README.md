@@ -31,9 +31,12 @@ Run the standalone command from this checkout. The installer builds independentl
 of the host, so it works before the host has any tenancy commands or config.
 
 Use a Laravel for Rust 0.7.0 application with a direct `stero-tenancy`
-dependency that provides `TenancyConfig`. Keep the default features or
-enable `sqlite` (also enabled by `postgres`). For a new host, add the dependency
-once and let Cargo update the host lockfile.
+dependency that provides `TenancyConfig`. Keep the default features for
+SQLite, or set `default-features = false` and enable `postgres` or `mysql` for a
+server-only host. When generating a new config, the installer selects SQLite
+if enabled, then PostgreSQL if enabled, then MySQL. For MariaDB, select
+`DatabaseAdapter::MariaDb` in the generated config. For a new host, add the
+dependency once and let Cargo update the host lockfile.
 
 ```sh
 host=/absolute/path/to/host

@@ -123,8 +123,8 @@ cargo run --locked -- list
 | --- | --- |
 | `sqlite` (default) | Configured provider, SQLite and durable tenant execution |
 | `installer` | Standalone CLI for generating application files |
-| `postgres` | PostgreSQL connections |
-| `mysql` | MySQL and MariaDB connections |
+| `postgres` | PostgreSQL native registry, durable execution, configured provider and tenant connections |
+| `mysql` | MySQL and MariaDB native registry, durable execution, configured provider and tenant connections |
 | `redis` | Laravel Rust Redis integration. Tenant-aware Redis resources also require a supported tenancy registry. |
 | `inertia` | Laravel Rust Inertia integration with independent tenancy database selection |
 
@@ -132,6 +132,10 @@ With `default-features = false`, select `features = ["redis"]` for native
 Laravel Rust Redis integration. Tenant admission and scoped Redis operations
 require a registry-backed execution context. For the SQLite-backed resource
 API, select `features = ["sqlite", "redis"]`.
+
+Set `default-features = false` and select `postgres` or `mysql` for a
+server-only build. Each selects its own driver. Enable `sqlite` explicitly for
+SQLite-backed features such as the legacy registry or the SQLite queue transport.
 
 Server databases require separate runtime credentials and reviewed privileges.
 The SQLite walkthrough does not configure those permissions. In a source

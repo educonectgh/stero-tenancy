@@ -1,14 +1,18 @@
 //! Offline maintenance using transactionally applied native schema and data steps.
 
 use super::*;
+use crate::persistent_registry::DatabaseOperation;
+#[cfg(feature = "sqlite")]
 use crate::persistent_registry::{
-    DatabaseOperation, DatabaseOutcome, Recorded, lock_offline_receipt, reserve_offline_receipt,
+    DatabaseOutcome, Recorded, lock_offline_receipt, reserve_offline_receipt,
     settle_offline_receipt,
 };
+#[cfg(feature = "sqlite")]
 use laravel::str::Uuid;
 use std::pin::Pin;
 
 mod native;
+#[cfg(feature = "sqlite")]
 pub(crate) use native::Steps;
 pub use native::TenantMigrations;
 
@@ -42,12 +46,14 @@ pub enum Selection<'a> {
 /// Server maintenance targets must identify exact registry observations, or
 /// explicitly request every active allocation in the immutable configuration.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(feature = "sqlite")]
 pub enum ServerSelection<'a> {
     Selected(&'a [RegistryRevision]),
     AllActiveAllocations,
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(feature = "sqlite")]
 pub(super) async fn maintain_server_selection<T, F>(
     registry: &SqliteRegistry,
     allocations: &HashMap<TenantId, T>,
@@ -128,6 +134,7 @@ pub struct Report {
 /// Internal adapter used by the fleet console; the trusted provisioner owns
 /// allocation identity and driver-specific transaction semantics.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(feature = "sqlite")]
 pub(crate) trait ServerLifecycle: Send + Sync + 'static {
     fn registry(&self) -> &Arc<SqliteRegistry>;
     fn has_allocation(&self, id: &TenantId) -> bool;
@@ -159,9 +166,11 @@ struct History {
 
 const LEDGER: &str = "tenancy_lab_maintenance";
 
+#[cfg(feature = "sqlite")]
 pub mod parallel;
 
 /// Reuse normal ledger planning and observe settlement of the pool file transaction.
+#[cfg(feature = "sqlite")]
 pub(crate) async fn maintain_pool_file(
     registry: &SqliteRegistry,
     tenant: &TenantId,
@@ -191,10 +200,12 @@ pub(crate) async fn maintain_pool_file(
     .await
 }
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(feature = "sqlite")]
 pub(super) mod server_schema;
 pub(super) mod snapshot;
 
 // The caller holds the exclusive worker lock from preflight through settlement.
+#[cfg(feature = "sqlite")]
 pub(crate) async fn recorded_fleet<T>(
     registry: &SqliteRegistry,
     revisions: &[&RegistryRevision],
@@ -227,6 +238,7 @@ pub(crate) async fn recorded_fleet<T>(
         .await
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) async fn observed_transaction<T>(
     registry: &SqliteRegistry,
     db: &Connection,
@@ -235,6 +247,7 @@ pub(crate) async fn observed_transaction<T>(
     observed_verified(registry.verifier(), db, work).await
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(super) async fn observed_verified<T>(
     verifier: &AuthorityVerifier,
     db: &Connection,
@@ -263,6 +276,7 @@ pub(super) async fn observed_verified<T>(
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) async fn record_transaction_result<T>(
     tx: &mut Transaction<'_>,
     receipt: Uuid,
@@ -279,6 +293,7 @@ pub(crate) async fn record_transaction_result<T>(
 /// Settle each server allocation independently, using the same receipts as
 /// parallel server maintenance. Preview never reserves a write receipt.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[cfg(feature = "sqlite")]
 pub(super) async fn maintain_server_fleet_target(
     registry: &SqliteRegistry,
     expected: &RegistryRevision,
@@ -318,6 +333,7 @@ pub(super) async fn maintain_server_fleet_target(
     attempt.finish(result)
 }
 
+#[cfg(feature = "sqlite")]
 impl TenantDatabases {
     /// Use a fresh maintenance process with all durable workers stopped.
     /// Exact catalog revisions and a drained registry are required for every
@@ -459,6 +475,7 @@ pub struct CentralReport {
     pub changes: Vec<Change>,
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     pub(crate) async fn confirm_central_fresh(
         &self,
@@ -512,6 +529,7 @@ impl SqliteRegistry {
 pub struct Plan<'a> {
     native: Option<native::ScopedFiles<'a>>,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[cfg(feature = "sqlite")]
     pub(super) schema: Option<server_schema::Task<'a>>,
     pub(super) reviewed: Option<&'a [Change]>,
     migrations: &'a [Migration],
@@ -522,6 +540,7 @@ pub struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[cfg(feature = "sqlite")]
     pub(super) fn confirm_compaction(&mut self) {
         self.mode = Mode::ConfirmDestructive;
     }
@@ -530,6 +549,7 @@ impl<'a> Plan<'a> {
         self.mode == Mode::Preview
     }
 
+    #[cfg(feature = "sqlite")]
     pub(super) fn require_apply(&self) -> laravel::Result<()> {
         if self.mode == Mode::Preview {
             return Err(invalid(
@@ -562,6 +582,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             native: None,
             #[cfg(any(feature = "postgres", feature = "mysql"))]
+            #[cfg(feature = "sqlite")]
             schema: None,
             reviewed: None,
             migrations,
@@ -571,6 +592,7 @@ impl<'a> Plan<'a> {
         })
     }
 
+    #[cfg(feature = "sqlite")]
     pub(super) async fn execute(
         &self,
         registry: &SqliteRegistry,
@@ -581,6 +603,7 @@ impl<'a> Plan<'a> {
             .await
     }
 
+    #[cfg(any(feature = "sqlite", feature = "mysql"))]
     pub(crate) async fn execute_verified(
         &self,
         verifier: &crate::AuthorityVerifier,
@@ -604,11 +627,13 @@ impl<'a> Plan<'a> {
         tenant: &TenantId,
     ) -> laravel::Result<Report> {
         #[cfg(any(feature = "postgres", feature = "mysql"))]
+        #[cfg(feature = "sqlite")]
         if let Some(task) = self.schema {
             task.preflight(tx, self).await?;
         }
         let report = self.tenant_report(tx, tenant).await?;
         #[cfg(any(feature = "postgres", feature = "mysql"))]
+        #[cfg(feature = "sqlite")]
         if let Some(task) = self.schema {
             task.verify(tx, self, &report).await?;
         }
@@ -668,6 +693,7 @@ impl<'a> Plan<'a> {
             return Err(ScopeError::Conflict.into());
         }
         #[cfg(any(feature = "postgres", feature = "mysql"))]
+        #[cfg(feature = "sqlite")]
         if matches!(self.schema, Some(server_schema::Task::Compact(..))) && !changes.is_empty() {
             return Err(ScopeError::Conflict.into());
         }

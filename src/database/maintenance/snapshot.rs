@@ -1,8 +1,10 @@
 //! SQLite schema-only export. Never execute SQL supplied by a dump.
 //! Replay the trusted manifest and compare its resulting catalog in-transaction.
 use super::*;
+#[cfg(feature = "sqlite")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "sqlite")]
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -11,6 +13,7 @@ struct Snapshot {
     definitions: Vec<String>,
 }
 
+#[cfg(feature = "sqlite")]
 async fn snapshot(tx: &mut Transaction<'_>, steps: &[Migration]) -> laravel::Result<Snapshot> {
     #[derive(laravel::db::FromRow)]
     struct Definition {
@@ -75,6 +78,7 @@ pub(super) async fn restore_rows(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 pub(in crate::database) async fn check_compaction_fleet(
     tx: &mut Transaction<'_>,
     ids: &[TenantId],
@@ -104,6 +108,7 @@ pub(in crate::database) async fn check_compaction_fleet(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 async fn verify_compaction_snapshot(
     tx: &mut Transaction<'_>,
     id: &TenantId,
@@ -123,6 +128,7 @@ async fn verify_compaction_snapshot(
     Ok(current)
 }
 
+#[cfg(feature = "sqlite")]
 impl TenantDatabases {
     async fn offline_schema<T>(
         &self,

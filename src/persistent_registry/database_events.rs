@@ -2,6 +2,7 @@
 
 use super::*;
 use laravel::str::Uuid;
+#[cfg(feature = "sqlite")]
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +71,7 @@ impl std::fmt::Display for DatabaseEventError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(laravel::db::FromRow)]
 struct StoredEvent {
     operation_id: String,
@@ -80,6 +82,7 @@ struct StoredEvent {
     evidence: Option<i64>,
 }
 
+#[cfg(feature = "sqlite")]
 impl StoredEvent {
     fn validate(self) -> laravel::Result<DatabaseEvent> {
         use DatabaseEventError::CorruptEvent;
@@ -126,6 +129,7 @@ impl StoredEvent {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Explicitly install the offline database receipt table on an existing
     /// registry. Run this from bound central scope before recorded operations.
@@ -295,6 +299,7 @@ impl SqliteRegistry {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) async fn reserve_offline_receipt(
     tx: &mut Transaction<'_>,
     expected: &RegistryRevision,
@@ -315,6 +320,7 @@ pub(crate) async fn reserve_offline_receipt(
     Ok(id)
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) async fn lock_offline_receipt(
     tx: &mut Transaction<'_>,
     id: Uuid,
@@ -333,6 +339,7 @@ pub(crate) async fn lock_offline_receipt(
 }
 
 /// A missing outcome means the work was skipped or native rollback was acknowledged.
+#[cfg(feature = "sqlite")]
 pub(crate) async fn settle_offline_receipt(
     tx: &mut Transaction<'_>,
     id: Uuid,
@@ -361,6 +368,7 @@ pub(crate) async fn settle_offline_receipt(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 async fn read_event(tx: &mut Transaction<'_>, id: Uuid) -> laravel::Result<Option<DatabaseEvent>> {
     tx.query(
         "SELECT operation_id, identity, revision, operation, outcome, evidence
@@ -373,6 +381,7 @@ async fn read_event(tx: &mut Transaction<'_>, id: Uuid) -> laravel::Result<Optio
     .transpose()
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn require_no_pending_database_event(
     tx: &mut Transaction<'_>,
     tenant: &TenantId,
@@ -388,6 +397,7 @@ pub(super) async fn require_no_pending_database_event(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod tests {
     use super::*;

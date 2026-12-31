@@ -133,7 +133,7 @@ pub struct RegistryRevision {
 }
 
 impl RegistryRevision {
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     pub(crate) fn store_id(&self) -> &str {
         &self.registry_id
     }

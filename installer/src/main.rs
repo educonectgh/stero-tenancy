@@ -86,7 +86,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn check_manifest(root: &Path) -> io::Result<()> {
+fn check_manifest(root: &Path) -> io::Result<&'static str> {
     let manifest = root.join("Cargo.toml");
     let result = Command::new("cargo")
         .current_dir(root)
@@ -115,39 +115,41 @@ fn check_manifest(root: &Path) -> io::Result<()> {
         .ok_or_else(|| {
             io::Error::other("unsupported layout: select the application package directory")
         })?;
-    for name in ["laravel-rust", "stero-tenancy"] {
-        let declared = package["dependencies"].as_array().and_then(|deps| {
-            deps.iter().find(|d| {
-                d["name"] == name
-                    && d["kind"].is_null()
-                    && d["optional"] == false
-                    && d["target"].is_null()
-                    && (d["rename"].is_null()
-                        || (name == "laravel-rust" && d["rename"] == "laravel"))
-            })
-        });
-        let Some(dep) = declared else {
-            return Err(io::Error::other(format!(
-                "Cargo.toml needs a direct dependency on {name}"
-            )));
-        };
-        if name == "stero-tenancy"
-            && dep["uses_default_features"] == false
-            && !dep["features"].as_array().is_some_and(|features| {
-                features.iter().any(|feature| {
-                    matches!(
-                        feature.as_str(),
-                        Some("default" | "sqlite" | "postgres" | "mysql")
-                    )
+    let dependency = |name: &str| {
+        package["dependencies"]
+            .as_array()
+            .and_then(|deps| {
+                deps.iter().find(|d| {
+                    d["name"] == name
+                        && d["kind"].is_null()
+                        && d["optional"] == false
+                        && d["target"].is_null()
+                        && (d["rename"].is_null()
+                            || (name == "laravel-rust" && d["rename"] == "laravel"))
                 })
             })
-        {
-            return Err(io::Error::other(
-                "enable the stero-tenancy sqlite feature for the Tenancy config section",
-            ));
-        }
+            .ok_or_else(|| {
+                io::Error::other(format!("Cargo.toml needs a direct dependency on {name}"))
+            })
+    };
+    dependency("laravel-rust")?;
+    let tenancy = dependency("stero-tenancy")?;
+    let has = |feature: &str| {
+        tenancy["features"]
+            .as_array()
+            .is_some_and(|features| features.iter().any(|value| value.as_str() == Some(feature)))
+    };
+    if tenancy["uses_default_features"] == true || has("default") || has("sqlite") {
+        Ok("Sqlite")
+    } else if has("postgres") {
+        Ok("Postgres")
+    } else if has("mysql") {
+        Ok("MySql")
+    } else {
+        Err(io::Error::other(
+            "enable a stero-tenancy database feature (sqlite, postgres or mysql) for the Tenancy config section",
+        ))
     }
-    Ok(())
 }
 
 // Reject existing symlinks in the managed source paths.
@@ -221,7 +223,7 @@ fn check_migration_layout(root: &Path) -> io::Result<()> {
 
 fn install(root: &Path) -> io::Result<()> {
     let root = root.canonicalize()?;
-    check_manifest(&root)?;
+    let adapter = check_manifest(&root)?;
     let src = root.join("src");
     if !exists(&src, true)? {
         return Err(io::Error::other(
@@ -309,7 +311,11 @@ fn install(root: &Path) -> io::Result<()> {
     // retry with that config present. Never overwrite an existing config.
     if !present {
         fs::create_dir_all(&dir).map_err(|e| at(&dir, e))?;
-        stage(&config, CONFIG)
+        let contents = CONFIG.replace(
+            "DatabaseAdapter::Sqlite",
+            &format!("DatabaseAdapter::{adapter}"),
+        );
+        stage(&config, &contents)
             .map_err(|e| at(&config, e))?
             .persist_noclobber(&config)
             .map_err(|e| at(&config, e))?;

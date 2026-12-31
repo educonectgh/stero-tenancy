@@ -219,7 +219,9 @@ impl TenancyConfig {
                 super::central_source::normalize(writer, Some(base))
             })
             .transpose()?;
-        if !matches!(central.source, Source::Sqlite(_)) && writer.is_none() {
+        if DatabaseAdapter::from_source(&central.source) != Some(DatabaseAdapter::Sqlite)
+            && writer.is_none()
+        {
             return Err(invalid(
                 "configure tenancy.writer_connection for the restricted central writer",
             ));
@@ -415,15 +417,22 @@ fn validate_named_source(connection: &ConnectionConfig) -> laravel::Result<()> {
             "named tenancy connections require a direct source without endpoint overrides or initialization SQL",
         ));
     }
+    #[cfg(feature = "sqlite")]
     if matches!(&connection.source, Source::Sqlite(options) if !options.filename.is_absolute() || options.in_memory || options.vfs.is_some())
     {
         return Err(invalid(
             "named SQLite tenancy connections require an absolute file path and the default VFS",
         ));
     }
+    if DatabaseAdapter::from_source(&connection.source).is_none() {
+        return Err(invalid(
+            "named tenancy connections require a typed source with an enabled database driver",
+        ));
+    }
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 fn sqlite_overlap(central: &std::path::Path, tenant: &std::path::Path) -> bool {
     // An inaccessible or missing file cannot establish separate ownership.
     central == tenant || same_file::is_same_file(central, tenant).unwrap_or(true)
@@ -437,8 +446,12 @@ pub(super) fn reject_report_overlap(
         .servers
         .iter()
         .any(|(_, tenant)| overlaps(&central.source, &tenant.source))
-        || matches!(&central.source, Source::Sqlite(options) if reports.tenants.iter()
-            .any(|(_, path)| sqlite_overlap(&options.filename, path)))
+    {
+        return Err(overlapping_databases());
+    }
+    #[cfg(feature = "sqlite")]
+    if matches!(&central.source, Source::Sqlite(options) if reports.tenants.iter()
+        .any(|(_, path)| sqlite_overlap(&options.filename, path)))
     {
         return Err(overlapping_databases());
     }
@@ -451,6 +464,7 @@ fn overlapping_databases() -> laravel::Error {
 
 fn overlaps(central: &Source, tenant: &Source) -> bool {
     match (central, tenant) {
+        #[cfg(feature = "sqlite")]
         (Source::Sqlite(central), Source::Sqlite(tenant)) => {
             sqlite_overlap(&central.filename, &tenant.filename)
         }
@@ -596,7 +610,7 @@ impl ConfiguredTenancyProvider {
     }
 
     // Keep the issuer out of Laravel's general-purpose container.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub(crate) async fn native(
         protection: &NativeProtection,
         central: &ConnectionConfig,
@@ -681,6 +695,7 @@ impl ConfiguredTenancyProvider {
             }))
     }
 
+    #[cfg(feature = "sqlite")]
     pub async fn queue(
         self,
         connection: &str,

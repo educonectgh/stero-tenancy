@@ -1,6 +1,9 @@
 use super::*;
+#[cfg(feature = "sqlite")]
 use laravel::db::Connection;
-use std::{path::Path, sync::Mutex};
+#[cfg(feature = "sqlite")]
+use std::path::Path;
+use std::sync::Mutex;
 
 /// A bounded namespace per tenant and resource class. No general-purpose
 /// database or Redis command handle escapes to a consumer.
@@ -13,6 +16,7 @@ pub struct Store {
 }
 enum Backend {
     Memory(Mutex<HashMap<String, String>>),
+    #[cfg(feature = "sqlite")]
     Sqlite(Connection),
     #[cfg(feature = "redis")]
     Redis(laravel::redis::Connection),
@@ -38,6 +42,7 @@ impl Store {
             owner,
         })
     }
+    #[cfg(feature = "sqlite")]
     pub fn memory(registry: Arc<SqliteRegistry>, name: &str) -> laravel::Result<Self> {
         Self::bound_memory(RegistryHandle::Legacy(registry), name)
     }
@@ -53,6 +58,7 @@ impl Store {
 
     /// Point at an existing dedicated SQLite file. The initial installation
     /// pins registry, name and placement, including any physical tenant owner.
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite(
         registry: Arc<SqliteRegistry>,
         name: &str,
@@ -61,6 +67,7 @@ impl Store {
     ) -> laravel::Result<Self> {
         Self::bound_sqlite(RegistryHandle::Legacy(registry), name, path, owner).await
     }
+    #[cfg(feature = "sqlite")]
     pub(crate) async fn bound_sqlite(
         registry: RegistryHandle,
         name: &str,
@@ -89,6 +96,7 @@ impl Store {
     }
 
     #[cfg(feature = "redis")]
+    #[cfg(feature = "sqlite")]
     pub fn redis(
         registry: Arc<SqliteRegistry>,
         manager: &laravel::redis::RedisManager,
@@ -115,6 +123,7 @@ impl Store {
     async fn load(&self, key: &str) -> laravel::Result<Option<String>> {
         let value = match &*self.backend {
             Backend::Memory(map) => map.lock().map_err(|_| denied())?.get(key).cloned(),
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(conn) => {
                 conn.query("SELECT v FROM tenancy_resources WHERE k=?")
                     .bind(key)
@@ -140,6 +149,7 @@ impl Store {
                 map.insert(key.to_owned(), next.to_owned());
                 Ok(true)
             }
+            #[cfg(feature = "sqlite")]
             Backend::Sqlite(conn) => {
                 let changed = match previous {
                     None => {

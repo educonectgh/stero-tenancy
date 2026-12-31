@@ -73,7 +73,7 @@ fn assert_install_requires_sqlite(features: &str) {
     );
     assert!(
         String::from_utf8_lossy(&result.stderr)
-            .contains("enable the stero-tenancy sqlite feature for the Tenancy config section")
+            .contains("enable a stero-tenancy database feature (sqlite, postgres or mysql)")
     );
     assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
     assert!(!root.join("src/config").exists());
@@ -114,6 +114,91 @@ fn redis_alone_does_not_enable_tenancy_database_support() {
 #[test]
 fn redis_with_explicit_sqlite_supports_tenancy_installation() {
     assert_install_generates_files(r#""sqlite", "redis""#);
+}
+
+#[test]
+fn server_only_scaffolds_compile_with_native_tenancy_apis() {
+    for (feature, adapter, catalog) in [
+        (
+            "postgres",
+            "Postgres",
+            "TenantDatabases::postgres_native(&admission, [], None).await",
+        ),
+        (
+            "mysql",
+            "MySql",
+            "TenantDatabases::mysql_native(&admission, stero_tenancy::database::MySqlFlavor::MySql, [], _limits).await",
+        ),
+    ] {
+        let dir = feature_fixture(&format!("\"{feature}\""));
+        let root = dir.path();
+        success(install(root));
+        let config = fs::read_to_string(root.join("src/config/tenancy.rs")).unwrap();
+        assert!(config.contains(&format!("DatabaseAdapter::{adapter}")));
+        fs::create_dir(root.join("tests")).unwrap();
+        let probe = r#"
+use laravel::config::database::{ConnectionConfig, Database};
+use std::path::Path;
+use stero_tenancy::{
+    AuthorityVerifier, ConfiguredTenancyProvider, TenancyConfig, TenancyManager, TenantId,
+    database::{ServerPoolLimits, TenantDatabases},
+    durable::run_durable_tenant,
+    persistent_registry::native::{NativeProtection, NativeRegistry, StoreFormat},
+    provider::ConfiguredTenantConnection,
+};
+
+laravel::db::migrations!(fn central_migrations = "database/migrations");
+
+#[allow(dead_code)]
+async fn enroll(
+    protection: &NativeProtection,
+    verifier: &AuthorityVerifier,
+    central: &ConnectionConfig,
+) -> laravel::Result<NativeRegistry> {
+    StoreFormat::Admission.initialize(protection, verifier, central, &[]).await
+}
+
+#[allow(dead_code)]
+async fn provider(
+    settings: &TenancyConfig,
+    database: &Database,
+    base: &Path,
+) -> laravel::Result<ConfiguredTenancyProvider> {
+    let admission: TenancyManager = settings.open_registry(database, base).await?;
+    Ok(ConfiguredTenancyProvider::from_registry(admission))
+}
+
+#[allow(dead_code)]
+async fn catalog(
+    admission: TenancyManager,
+    _limits: ServerPoolLimits,
+) -> laravel::Result<TenantDatabases> {
+    admission.central(async { SERVER_CATALOG }).await
+}
+
+#[allow(dead_code)]
+async fn execute(
+    admission: &TenancyManager,
+    id: &TenantId,
+    connection: &ConfiguredTenantConnection,
+) -> laravel::Result<()> {
+    let grant = admission.central(async {
+        let candidate = admission.observe(id).await?;
+        Ok(admission.authorize(candidate)?)
+    }).await?;
+    run_durable_tenant(grant, async {
+        let _: &stero_tenancy::database::TenantConnection = connection;
+        Ok(())
+    }).await
+}
+"#;
+        fs::write(
+            root.join("tests/server_api.rs"),
+            probe.replace("SERVER_CATALOG", catalog),
+        )
+        .unwrap();
+        cargo(root, &["check", "--offline", "--all-targets"]);
+    }
 }
 
 fn success(output: Output) -> String {

@@ -1,6 +1,6 @@
 //! Strict ingress for a dedicated Laravel application. Declare every route.
 mod input;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use crate::durable::{DurableAuthority, DurableTenantGrant, run_durable_tenant};
 use crate::{Authority, TenantGrant, TenantId, lifecycle::Pipeline, run_central};
 use input::Selection;
@@ -69,7 +69,7 @@ pub trait Policy: Send + Sync + 'static {
 
 pub struct Gateway<D, P> {
     issuer: Authority,
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     durable: Option<DurableAuthority>,
     directory: D,
     policy: P,
@@ -80,7 +80,7 @@ pub struct Gateway<D, P> {
 
 enum Grant {
     Local(TenantGrant),
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     Durable(Box<DurableTenantGrant>),
 }
 
@@ -103,7 +103,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
         }
         Ok(Self {
             issuer,
-            #[cfg(feature = "sqlite")]
+            #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
             durable: None,
             directory,
             policy,
@@ -115,7 +115,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
             }),
         })
     }
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     pub(crate) fn with_admission(
         mut self,
         admission: &crate::durable::NativeAdmission,
@@ -208,7 +208,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
                 .ok_or(Failure::Rejected);
         }
         let owner = self.resolve(s).await?;
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         let candidate = if let Some(runtime) = &self.durable {
             let candidate = runtime
                 .observe(&owner.id)
@@ -244,7 +244,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
                 .map(Grant::Local)
                 .map_err(|_| Failure::Rejected)
         };
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         let grant = match candidate {
             Some((runtime, candidate)) => Grant::Durable(Box::new(
                 runtime
@@ -253,7 +253,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
             )),
             None => local()?,
         };
-        #[cfg(not(feature = "sqlite"))]
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
         let grant = local()?;
         Ok(Decision::Tenant(grant, Box::new(owner), permit))
     }
@@ -290,7 +290,7 @@ impl<D: Directory, P: Policy> Gateway<D, P> {
                     let handler = async { Ok(next.run(request).await) };
                     match grant {
                         Grant::Local(grant) => self.pipeline.run(grant, handler).await,
-                        #[cfg(feature = "sqlite")]
+                        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
                         Grant::Durable(grant) => {
                             run_durable_tenant(*grant, async {
                                 self.pipeline.run_current(handler).await?

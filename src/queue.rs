@@ -2,7 +2,9 @@
 
 mod driver;
 pub(crate) mod replay;
+#[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "sqlite")]
 pub use sqlite::SqliteTransport;
 
 use std::{

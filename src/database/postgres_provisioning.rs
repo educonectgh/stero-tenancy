@@ -1,12 +1,18 @@
+#[cfg(feature = "sqlite")]
 use super::maintenance::{
-    Migration, Mode, Operation, Plan, Report, Seeder, ServerSelection, maintain_server_selection,
+    Migration, Mode, Operation, Seeder, ServerSelection, maintain_server_selection,
 };
+use super::maintenance::{Plan, Report};
+#[cfg(feature = "sqlite")]
+use super::server::validate_grant_tables;
 use super::{
     postgres::identifier,
-    server::{valid_host, validate_grant_tables, verified_transport},
+    server::{valid_host, verified_transport},
     *,
 };
+#[cfg(feature = "sqlite")]
 use crate::persistent_registry::{DatabaseOperation, Recorded};
+#[cfg(feature = "sqlite")]
 use laravel::str::Uuid;
 use laravel::{config::database::PostgresOptions, db::AssertSqlSafe};
 use std::fmt;
@@ -14,7 +20,10 @@ use std::fmt;
 /// Offline structural administration with an independent PostgreSQL principal.
 /// The operator controls the server, grants outside these databases, login
 /// creation, and any reconciliation after interrupted native operations.
-pub struct PostgresProvisioner<R = SqliteRegistry> {
+pub struct PostgresProvisioner<
+    #[cfg(feature = "sqlite")] R = SqliteRegistry,
+    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+> {
     registry: Arc<R>,
     verifier: AuthorityVerifier,
     admin: PostgresOptions,
@@ -56,6 +65,7 @@ impl fmt::Display for ProvisioningError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl super::maintenance::ServerLifecycle for PostgresProvisioner {
     fn registry(&self) -> &Arc<SqliteRegistry> {
         &self.registry
@@ -86,6 +96,7 @@ impl super::maintenance::ServerLifecycle for PostgresProvisioner {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl PostgresProvisioner {
     /// Prepare an allowlist of exact names using a dedicated namespace prefix.
     /// The admin connects to an independently managed control database.
@@ -265,6 +276,7 @@ impl<R> PostgresProvisioner<R> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl PostgresProvisioner {
     /// Provision an active, drained allocation while durable workers are
     /// stopped. No connection is permitted during initial creation. If setup
@@ -449,6 +461,7 @@ impl<R> PostgresProvisioner<R> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl PostgresProvisioner {
     /// Maintain exactly the selected allocations or explicitly select every
     /// active allocation. Validate the selection before effects, then recheck

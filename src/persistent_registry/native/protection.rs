@@ -74,6 +74,7 @@ fn private(meta: &fs::Metadata) -> bool {
 
 fn target(config: &ConnectionConfig) -> laravel::Result<String> {
     match &config.source {
+        #[cfg(feature = "sqlite")]
         Source::Sqlite(o) => Ok(serde_json::to_string(&("sqlite", &o.filename))?),
         #[cfg(feature = "postgres")]
         Source::Postgres(o) => Ok(serde_json::to_string(&(
@@ -193,11 +194,11 @@ impl NativeProtection {
         owner: &'a ConnectionConfig,
     ) -> laravel::Result<&'a ConnectionConfig> {
         let Some(writer) = self.writer.as_ref() else {
-            return if matches!(owner.source, Source::Sqlite(_)) {
-                Ok(owner)
-            } else {
-                Err(invalid())
-            };
+            #[cfg(feature = "sqlite")]
+            if matches!(owner.source, Source::Sqlite(_)) {
+                return Ok(owner);
+            }
+            return Err(invalid());
         };
         let distinct = match (&owner.source, &writer.source) {
             #[cfg(feature = "postgres")]

@@ -6,12 +6,14 @@
 
 use std::future::Future;
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use crate::TenantSnapshot;
 use crate::{TenantId, TenantNamespace, TenantRegistry};
 
 #[cfg(feature = "sqlite")]
-use super::{Lease, SqliteRegistry, native::NativeRegistry};
+use super::SqliteRegistry;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+use super::{Lease, native::NativeRegistry};
 use super::{RegistryRecord, RegistryRevision, TenantIdGenerator, TenantMetadata};
 
 mod sealed {
@@ -20,7 +22,7 @@ mod sealed {
     #[cfg(feature = "sqlite")]
     impl Sealed for super::SqliteRegistry {}
 
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     impl Sealed for super::NativeRegistry {}
 }
 
@@ -124,7 +126,7 @@ pub trait CentralRegistry: sealed::Sealed + TenantRegistry<Error = laravel::Erro
 
 // These adapters delegate to the actual existing transactional entry points.
 // Keeping the explicit type in each call avoids accidental recursive dispatch.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 macro_rules! central_adapter {
     ($store:ident) => {
         impl CentralRegistry for $store {
@@ -204,14 +206,14 @@ macro_rules! central_adapter {
 
 #[cfg(feature = "sqlite")]
 central_adapter!(SqliteRegistry);
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 central_adapter!(NativeRegistry);
 
 /// Internal admission capability: a backend must implement real atomic lease
 /// admission, verification and settlement before it can be used by protected
 /// execution. The lease type remains private and opaque. There is intentionally
 /// no default implementation, disabled-feature success, or native fallback.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) trait AdmissionStore: CentralRegistry {
     fn acquire_execution(
         &self,

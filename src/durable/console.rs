@@ -5,11 +5,9 @@ use super::{
     execution::{FailurePolicy, Outcome, Selection},
     run_durable_tenant,
 };
-use crate::{
-    ScopeError, TenantId,
-    persistent_registry::fleet::{Pool, Provisioner},
-    run_central,
-};
+#[cfg(feature = "sqlite")]
+use crate::persistent_registry::fleet::{Pool, Provisioner};
+use crate::{ScopeError, TenantId, run_central};
 use laravel::{
     Result,
     console::{Console, PromptError, clap},
@@ -22,13 +20,18 @@ use std::{
 };
 
 type Task<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
+#[cfg(feature = "sqlite")]
 type ExpiryService =
     Box<dyn Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Task<u64> + Send + Sync>;
-use crate::database::maintenance::{Migration, Mode, Operation, Report, Seeder, TenantMigrations};
+#[cfg(feature = "sqlite")]
+use crate::database::maintenance::{Migration, Seeder};
+use crate::database::maintenance::{Mode, Operation, Report, TenantMigrations};
+#[cfg(feature = "sqlite")]
 use crate::persistent_registry::fleet::{SqliteFiles, SqliteTemplate};
 struct MaintenanceRequest {
     operation: Operation,
     mode: Mode,
+    #[cfg(feature = "sqlite")]
     command: String,
     args: Vec<String>,
     pending: bool,
@@ -72,8 +75,10 @@ impl CommandOutput {
 pub struct FleetConsole {
     #[cfg(feature = "postgres")]
     rls: Option<(laravel::db::Connection, Vec<String>)>,
+    #[cfg(feature = "sqlite")]
     purge: Option<ExpiryService>,
     migrations: Option<TenantMaintenance>,
+    #[cfg(feature = "sqlite")]
     central_steps: Option<Vec<Migration>>,
     lifecycle_conflict: bool,
     refill: Option<Box<dyn Fn() -> Task<u32> + Send + Sync>>,
@@ -88,8 +93,10 @@ impl FleetConsole {
         Self {
             #[cfg(feature = "postgres")]
             rls: None,
+            #[cfg(feature = "sqlite")]
             purge: None,
             migrations: None,
+            #[cfg(feature = "sqlite")]
             central_steps: None,
             lifecycle_conflict: false,
             issuer,
@@ -222,6 +229,7 @@ impl FleetConsole {
 
     /// Register the central expired-token service. No application arguments
     /// can supply a cutoff or an alternative store.
+    #[cfg(feature = "sqlite")]
     pub fn with_expiry_service<F, Fut>(mut self, service: F) -> Self
     where
         F: Fn(Arc<crate::persistent_registry::SqliteRegistry>, bool) -> Fut + Send + Sync + 'static,
@@ -243,6 +251,7 @@ impl FleetConsole {
         self
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn with_migrations<T: SqliteTemplate>(
         self,
         pool: Arc<Pool<SqliteFiles<T>>>,
@@ -253,6 +262,7 @@ impl FleetConsole {
     }
     /// Register the pool's trusted offline maintenance manifests.
     /// Mixing SQLite and server adapters disables lifecycle commands.
+    #[cfg(feature = "sqlite")]
     pub fn with_lifecycle<T: SqliteTemplate>(
         mut self,
         pool: Arc<Pool<SqliteFiles<T>>>,
@@ -328,6 +338,7 @@ impl FleetConsole {
     /// Use one maintenance backend per console and the same central registry
     /// as the provisioner. This does not enable pending or central migrations.
     #[cfg(feature = "postgres")]
+    #[cfg(feature = "sqlite")]
     pub fn with_postgres_lifecycle(
         self,
         provisioner: Arc<crate::database::PostgresProvisioner>,
@@ -340,6 +351,7 @@ impl FleetConsole {
     /// Register dedicated MySQL or MariaDB allocations. Retains the selected
     /// provisioner's account locks, ownership marker and recovery contract.
     #[cfg(feature = "mysql")]
+    #[cfg(feature = "sqlite")]
     pub fn with_mysql_lifecycle(
         self,
         provisioner: Arc<crate::database::MySqlProvisioner>,
@@ -350,6 +362,7 @@ impl FleetConsole {
     }
 
     #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[cfg(feature = "sqlite")]
     fn with_server_lifecycle<P: crate::database::maintenance::ServerLifecycle>(
         mut self,
         provisioner: Arc<P>,
@@ -423,6 +436,7 @@ impl FleetConsole {
         Ok(self)
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn with_pool<P: Provisioner>(mut self, pool: Arc<Pool<P>>) -> Self {
         let refill = pool.clone();
         self.refill = Some(Box::new(move || {
@@ -586,22 +600,27 @@ impl FleetCommand {
         }
         let op = &service.operator;
         if self.command == "purge-expired" {
-            if !self.central
-                || self.status.is_some()
-                || (self.args != ["--confirm"] && self.args != ["--preview"])
+            #[cfg(not(feature = "sqlite"))]
+            return Ok(2);
+            #[cfg(feature = "sqlite")]
             {
-                return Ok(2);
+                if !self.central
+                    || self.status.is_some()
+                    || (self.args != ["--confirm"] && self.args != ["--preview"])
+                {
+                    return Ok(2);
+                }
+                if !op.permit(&self.command, &self.args, None) {
+                    return Ok(1);
+                }
+                let count = service.purge.as_ref().ok_or(ScopeError::Conflict)?(
+                    service.issuer.registry().legacy()?.clone(),
+                    self.args == ["--preview"],
+                )
+                .await?;
+                console.line(format!("expired {count}"));
+                return Ok(0);
             }
-            if !op.permit(&self.command, &self.args, None) {
-                return Ok(1);
-            }
-            let count = service.purge.as_ref().ok_or(ScopeError::Conflict)?(
-                service.issuer.registry().legacy()?.clone(),
-                self.args == ["--preview"],
-            )
-            .await?;
-            console.line(format!("expired {count}"));
-            return Ok(0);
         }
         if self.command == "rls" {
             #[cfg(not(feature = "postgres"))]
@@ -666,22 +685,27 @@ impl FleetCommand {
                 return Ok(2);
             }
             if self.central {
-                if operation != Operation::Migrate
-                    || pending
-                    || !op.permit("migrate", &self.args, None)
+                #[cfg(not(feature = "sqlite"))]
+                return Ok(2);
+                #[cfg(feature = "sqlite")]
                 {
-                    return Ok(1);
+                    if operation != Operation::Migrate
+                        || pending
+                        || !op.permit("migrate", &self.args, None)
+                    {
+                        return Ok(1);
+                    }
+                    let steps = service.central_steps.as_ref().ok_or(ScopeError::Conflict)?;
+                    let mode = if preview { Mode::Preview } else { Mode::Apply };
+                    let report = service
+                        .issuer
+                        .registry()
+                        .legacy()?
+                        .maintain_central(steps, &[], Operation::Migrate, mode)
+                        .await?;
+                    console.line(format!("central {} changes", report.changes.len()));
+                    return Ok(0);
                 }
-                let steps = service.central_steps.as_ref().ok_or(ScopeError::Conflict)?;
-                let mode = if preview { Mode::Preview } else { Mode::Apply };
-                let report = service
-                    .issuer
-                    .registry()
-                    .legacy()?
-                    .maintain_central(steps, &[], Operation::Migrate, mode)
-                    .await?;
-                console.line(format!("central {} changes", report.changes.len()));
-                return Ok(0);
             }
             let maintenance = service.migrations.as_ref().ok_or(ScopeError::Conflict)?;
             // Preserve the established tenant migrate policy argument order.
@@ -698,6 +722,7 @@ impl FleetCommand {
                 } else {
                     Mode::Apply
                 },
+                #[cfg(feature = "sqlite")]
                 command: self.command.clone(),
                 args,
                 pending,

@@ -1,8 +1,10 @@
 //! Configured, read-only console work on existing tenant databases.
 use super::{TenancyConfig, TenancyProfile};
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+use crate::database::TenantDatabases;
 use crate::{
     ScopeError, TenantId, current_tenant,
-    database::{TenantConnection, TenantDatabases},
+    database::TenantConnection,
     durable::{NativeAdmission, run_durable_tenant},
 };
 use laravel::{
@@ -84,6 +86,7 @@ pub(super) struct OpenRegistry(pub NativeAdmission);
 pub(super) struct Runtime {
     native: NativeAdmission,
     profile: TenancyProfile,
+    #[cfg(feature = "sqlite")]
     databases: TenantDatabases,
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     servers: TenantDatabases,
@@ -104,12 +107,20 @@ impl Runtime {
             }
             Ok(id)
         };
-        let mut files = Vec::new();
-        for (name, path) in &config.tenants {
-            if !path.is_absolute() {
-                return Err(ScopeError::Conflict.into());
+        #[cfg(feature = "sqlite")]
+        let files = {
+            let mut files = Vec::new();
+            for (name, path) in &config.tenants {
+                if !path.is_absolute() {
+                    return Err(ScopeError::Conflict.into());
+                }
+                files.push((bind(name)?, name.clone(), path.clone()));
             }
-            files.push((bind(name)?, name.clone(), path.clone()));
+            files
+        };
+        #[cfg(not(feature = "sqlite"))]
+        if !config.tenants.is_empty() {
+            return Err(ScopeError::Conflict.into());
         }
         let mut server_ids = HashSet::new();
         #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -140,6 +151,7 @@ impl Runtime {
             }
         }
         Ok(Self {
+            #[cfg(feature = "sqlite")]
             databases: TenantDatabases::sqlite_native(&native, files).await?,
             #[cfg(any(feature = "postgres", feature = "mysql"))]
             servers: TenantDatabases::configured_servers(&verifier, &native, servers).await?,
@@ -156,7 +168,14 @@ impl Runtime {
             #[cfg(not(any(feature = "postgres", feature = "mysql")))]
             return Err(ScopeError::Unavailable.into());
         }
-        self.databases.current()
+        #[cfg(feature = "sqlite")]
+        {
+            self.databases.current()
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            Err(ScopeError::Unavailable.into())
+        }
     }
 }
 

@@ -37,25 +37,30 @@ impl DatabaseAdapter {
 
     pub fn is_available(self) -> bool {
         match self {
-            Self::Sqlite => true,
+            Self::Sqlite => cfg!(feature = "sqlite"),
             Self::Postgres => cfg!(feature = "postgres"),
             Self::MySql | Self::MariaDb => cfg!(feature = "mysql"),
+        }
+    }
+
+    pub(super) fn from_source(source: &Source) -> Option<Self> {
+        match source {
+            #[cfg(feature = "sqlite")]
+            Source::Sqlite(_) => Some(Self::Sqlite),
+            #[cfg(feature = "postgres")]
+            Source::Postgres(_) => Some(Self::Postgres),
+            #[cfg(feature = "mysql")]
+            Source::MySql(_) => Some(Self::MySql),
+            #[cfg(feature = "mysql")]
+            Source::MariaDb(_) => Some(Self::MariaDb),
+            _ => None,
         }
     }
 
     /// Require a typed Laravel connection with exactly the selected engine.
     /// URLs are deliberately not inferred or accepted as adapter selection.
     pub fn validate_connection(self, connection: &ConnectionConfig) -> laravel::Result<()> {
-        let adapter = match &connection.source {
-            Source::Sqlite(_) => Self::Sqlite,
-            #[cfg(feature = "postgres")]
-            Source::Postgres(_) => Self::Postgres,
-            #[cfg(feature = "mysql")]
-            Source::MySql(_) => Self::MySql,
-            #[cfg(feature = "mysql")]
-            Source::MariaDb(_) => Self::MariaDb,
-            _ => return Err(invalid_profile()),
-        };
+        let adapter = Self::from_source(&connection.source).ok_or_else(invalid_profile)?;
         if !self.is_available() || adapter != self {
             return Err(invalid_profile());
         }
@@ -414,8 +419,35 @@ mod tests {
 
     #[test]
     fn selects_only_compiled_typed_engines() {
-        use laravel::config::database::SqliteOptions;
-        let sqlite = ConnectionConfig::sqlite(SqliteOptions::new());
+        assert_eq!(
+            DatabaseAdapter::Sqlite.is_available(),
+            cfg!(feature = "sqlite")
+        );
+        assert_eq!(
+            DatabaseAdapter::Postgres.is_available(),
+            cfg!(feature = "postgres")
+        );
+        assert_eq!(
+            DatabaseAdapter::MySql.is_available(),
+            cfg!(feature = "mysql")
+        );
+        assert_eq!(
+            DatabaseAdapter::MariaDb.is_available(),
+            cfg!(feature = "mysql")
+        );
+
+        #[cfg(feature = "sqlite")]
+        let sqlite = {
+            let connection =
+                ConnectionConfig::sqlite(laravel::config::database::SqliteOptions::new());
+            assert_eq!(
+                DatabaseAdapter::from_source(&connection.source),
+                Some(DatabaseAdapter::Sqlite)
+            );
+            connection
+        };
+        let raw_url = ConnectionConfig::new("postgres://unused/fixture");
+        assert_eq!(DatabaseAdapter::from_source(&raw_url.source), None);
         for adapter in [
             DatabaseAdapter::Sqlite,
             DatabaseAdapter::Postgres,
@@ -431,20 +463,21 @@ mod tests {
                 configured.database_adapter().is_ok(),
                 adapter.is_available()
             );
+            #[cfg(feature = "sqlite")]
             assert_eq!(
                 adapter.validate_connection(&sqlite).is_ok(),
                 adapter == DatabaseAdapter::Sqlite
             );
-            assert!(
-                adapter
-                    .validate_connection(&ConnectionConfig::new("postgres://unused/fixture"))
-                    .is_err()
-            );
+            assert!(adapter.validate_connection(&raw_url).is_err());
         }
         #[cfg(feature = "postgres")]
         {
             use laravel::config::database::PostgresOptions;
             let connection = ConnectionConfig::postgres(PostgresOptions::new());
+            assert_eq!(
+                DatabaseAdapter::from_source(&connection.source),
+                Some(DatabaseAdapter::Postgres)
+            );
             assert!(
                 DatabaseAdapter::Postgres
                     .validate_connection(&connection)
@@ -461,6 +494,14 @@ mod tests {
             use laravel::config::database::MySqlOptions;
             let mysql = ConnectionConfig::mysql(MySqlOptions::new());
             let maria = ConnectionConfig::mariadb(MySqlOptions::new());
+            assert_eq!(
+                DatabaseAdapter::from_source(&mysql.source),
+                Some(DatabaseAdapter::MySql)
+            );
+            assert_eq!(
+                DatabaseAdapter::from_source(&maria.source),
+                Some(DatabaseAdapter::MariaDb)
+            );
             assert!(DatabaseAdapter::MySql.validate_connection(&mysql).is_ok());
             assert!(DatabaseAdapter::MariaDb.validate_connection(&maria).is_ok());
             assert!(DatabaseAdapter::MySql.validate_connection(&maria).is_err());

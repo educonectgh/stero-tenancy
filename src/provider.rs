@@ -1,24 +1,24 @@
 //! Laravel provider and authorized, storage-neutral central schema installation.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod run;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use run::{ConfiguredTenantConnection, RunPermission, Tenancy};
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod profile;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, TenancyProfile};
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod configured;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use configured::{
     ConfiguredTenancyProvider, DatabaseSettings, DatabaseStrategy, Facility, Selection,
     TenancyConfig,
 };
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) mod central;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod central_source;
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use central::CentralTenancy;
 
 use crate::{
@@ -124,7 +124,7 @@ impl Installer {
 /// Registers the package CLI without HTTP ingress. Configure the Tenancy
 /// section for read-only application reports. Configure CentralTenancy
 /// or supply a custom central schema to enable installation. Bind an authorized FleetConsole separately
-/// for fleet operations on builds with SQLite support.
+/// for fleet operations on builds with a supported tenancy database feature.
 /// When using the HTTP provider as well, leave the console schema unset.
 #[derive(Clone, Default)]
 pub struct TenancyConsoleProvider {
@@ -146,7 +146,7 @@ impl ServiceProvider for TenancyConsoleProvider {
             adapters.0.push(installer.clone());
         }
         app.commands().add::<Install>();
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         {
             use crate::durable::console::commands;
             app.commands()
@@ -174,9 +174,9 @@ impl Install {
         let adapters = adapters
             .as_deref()
             .map_or(&[][..], |adapters| adapters.0.as_slice());
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         let configured = resolve::<central::ConfiguredInstaller>().await.ok();
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         if !adapters.is_empty()
             && configured
                 .as_ref()
@@ -188,14 +188,14 @@ impl Install {
             [installer] => installer,
             [_, _, ..] => return Err(std::io::Error::other("tenancy:install found multiple central schema adapters; configure exactly one authorized adapter").into()),
             [] => {
-                #[cfg(feature = "sqlite")]
+                #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
                 {
                     return configured
                         .ok_or(central::InstallError::Missing)?
                         .run()
                         .await;
                 }
-                #[cfg(not(feature = "sqlite"))]
+                #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
                 return Err(std::io::Error::other(
                     "tenancy:install requires an authorized schema adapter or an enabled database driver",
                 ).into());

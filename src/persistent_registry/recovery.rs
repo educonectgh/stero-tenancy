@@ -1,6 +1,8 @@
 //! Offline reconciliation on one trusted local filesystem. No clock-based
 //! expiry. A worker process can outlive its caller and its registry handle.
-use super::{RegistryError, RegistryRevision, SqliteRegistry, StoredRecord, Transaction};
+use super::RegistryError;
+#[cfg(feature = "sqlite")]
+use super::{RegistryRevision, SqliteRegistry, StoredRecord, Transaction};
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
@@ -76,6 +78,7 @@ pub struct Reconciliation {
     pub evidence: i64,
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query(
         "CREATE TABLE tenancy_reconciled (
@@ -90,6 +93,7 @@ pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Keep offline recovery mutually exclusive with in-flight fleet operations.
     #[cfg(unix)]
@@ -149,6 +153,7 @@ pub(super) fn register_worker(path: &Path, id: &str) -> laravel::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Maintenance only. First rotate or retire, stop all durable workers and
     /// verify ALL effects of prior revisions against an external incident record.

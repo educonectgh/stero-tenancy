@@ -1,8 +1,12 @@
 //! Registration boundary for application-owned structural provisioning.
 
+#[cfg(feature = "sqlite")]
 use super::*;
-use laravel::{db::Driver, str::Uuid};
+use laravel::db::Driver;
+#[cfg(feature = "sqlite")]
+use laravel::str::Uuid;
 
+#[cfg(feature = "sqlite")]
 use crate::persistent_registry::{DatabaseOperation, Recorded};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +27,7 @@ pub struct Capabilities {
 /// implementation validates its complete configuration before registration,
 /// preserves allocation identity across processes, and never reuses an
 /// allocated physical name. Integrate with a supported Laravel driver.
+#[cfg(feature = "sqlite")]
 pub trait DatabaseProvisioning: Send + Sync {
     fn validate(&self) -> laravel::Result<Capabilities>;
 
@@ -43,6 +48,7 @@ pub trait DatabaseProvisioning: Send + Sync {
     ) -> impl Future<Output = laravel::Result<TenantDatabases>> + Send;
 }
 
+#[cfg(feature = "sqlite")]
 pub struct RegisteredProvisioning<A> {
     registry: Arc<SqliteRegistry>,
     adapter: A,
@@ -50,6 +56,7 @@ pub struct RegisteredProvisioning<A> {
     capabilities: Capabilities,
 }
 
+#[cfg(feature = "sqlite")]
 impl<A: DatabaseProvisioning> RegisteredProvisioning<A> {
     /// Register an explicitly supplied adapter against the host's configured
     /// engine and identity policy. Existing central authorization still applies.
@@ -201,6 +208,7 @@ impl<A: DatabaseProvisioning> RegisteredProvisioning<A> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn invalid_configuration() -> laravel::Error {
     Error::new(
         ErrorKind::InvalidInput,

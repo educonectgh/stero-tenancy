@@ -114,6 +114,7 @@ impl Projections<'_> {
         version: i64,
     ) -> Result<Option<Delivery>> {
         self.require_central()?;
+        #[cfg(feature = "sqlite")]
         if let Self::Legacy(store) = self {
             store.register_worker()?;
         }
@@ -175,6 +176,7 @@ impl Projections<'_> {
             .await;
     }
 }
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Inspect an unresolved delivery using the current registry observation.
     pub async fn sync_claim(
@@ -262,6 +264,7 @@ async fn journal(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod tests {
     use super::*;

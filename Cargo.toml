@@ -54,8 +54,18 @@ sqlite = [
 ]
 inertia = ["laravel/inertia"]
 redis = ["laravel/redis"]
-postgres = ["sqlite", "laravel/database-postgres"]
-mysql = ["sqlite", "laravel/database-mysql"]
+postgres = [
+    "native-schema",
+    "persistence-deps",
+    "laravel/database-postgres",
+    "dep:laravel_migrations",
+]
+mysql = [
+    "native-schema",
+    "persistence-deps",
+    "laravel/database-mysql",
+    "dep:laravel_migrations",
+]
 
 [dependencies]
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
@@ -88,12 +98,12 @@ required-features = ["sqlite"]
 
 [[example]]
 name = "deployment_lab"
-required-features = ["postgres", "redis"]
+required-features = ["postgres", "redis", "sqlite"]
 
 [[example]]
 name = "postgres_fleet_fixture"
 path = "tests/support/postgres_fleet_fixture.rs"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]
 
 [[test]]
 name = "database_isolation"
@@ -133,23 +143,23 @@ required-features = ["sqlite"]
 
 [[test]]
 name = "postgres_isolation"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]
 
 [[test]]
 name = "postgres_shared"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]
 
 [[test]]
 name = "postgres_shared_schema"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]
 
 [[test]]
 name = "mysql_isolation"
-required-features = ["mysql"]
+required-features = ["mysql", "sqlite"]
 
 [[test]]
 name = "postgres_replica"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]
 
 [[test]]
 name = "custom_provisioning"
@@ -157,8 +167,8 @@ required-features = ["sqlite"]
 
 [[test]]
 name = "mysql_replica"
-required-features = ["mysql"]
+required-features = ["mysql", "sqlite"]
 
 [[test]]
 name = "postgres_tls"
-required-features = ["postgres"]
+required-features = ["postgres", "sqlite"]

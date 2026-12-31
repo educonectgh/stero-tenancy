@@ -27,6 +27,7 @@ impl Mailable for Notice {
 impl Delivery {
     /// One named Resend mailer and Reverb connection per tenant, sharing
     /// only the same configuration label. Do not expose the map to requests.
+    #[cfg(feature = "sqlite")]
     pub fn new(
         registry: Arc<SqliteRegistry>,
         routes: Vec<(RegistryRevision, String, String)>,

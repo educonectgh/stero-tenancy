@@ -219,6 +219,7 @@ async fn postgres_catalog(tx: &mut Transaction<'_>) -> laravel::Result<Vec<Strin
     rows.into_iter().map(|row| row.try_get(0)).collect()
 }
 
+#[cfg(feature = "sqlite")]
 macro_rules! schema_api {
     ($pg:literal) => {
         /// Require an exact active fleet and a matching dump at every destination
@@ -314,4 +315,5 @@ macro_rules! schema_api {
         }
     };
 }
+#[cfg(feature = "sqlite")]
 pub(in crate::database) use schema_api;

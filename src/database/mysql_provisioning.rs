@@ -1,11 +1,17 @@
+#[cfg(feature = "sqlite")]
 use super::maintenance::{
-    Migration, Mode, Operation, Plan, Report, Seeder, ServerSelection, maintain_server_selection,
+    Migration, Mode, Operation, Seeder, ServerSelection, maintain_server_selection,
 };
+use super::maintenance::{Plan, Report};
+#[cfg(feature = "sqlite")]
+use super::server::validate_grant_tables;
 use super::{
-    server::{valid_host, validate_grant_tables, verified_transport},
+    server::{valid_host, verified_transport},
     *,
 };
+#[cfg(feature = "sqlite")]
 use crate::persistent_registry::{DatabaseOperation, Recorded};
+#[cfg(feature = "sqlite")]
 use laravel::str::Uuid;
 use laravel::{config::database::MySqlOptions, db::AssertSqlSafe};
 use std::fmt;
@@ -14,7 +20,10 @@ use std::fmt;
 /// separate restricted accounts at '%' before provisioning. Keep accounts
 /// exclusively bound to their allocations and grant access to application
 /// tables individually. The ownership table is reserved for the admin.
-pub struct MySqlProvisioner<R = SqliteRegistry> {
+pub struct MySqlProvisioner<
+    #[cfg(feature = "sqlite")] R = SqliteRegistry,
+    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+> {
     registry: Arc<R>,
     verifier: AuthorityVerifier,
     flavor: MySqlFlavor,
@@ -55,6 +64,7 @@ impl fmt::Display for MySqlProvisioningError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl super::maintenance::ServerLifecycle for MySqlProvisioner {
     fn registry(&self) -> &Arc<SqliteRegistry> {
         &self.registry
@@ -87,6 +97,7 @@ impl super::maintenance::ServerLifecycle for MySqlProvisioner {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl MySqlProvisioner {
     /// The control principal needs to manage databases, see all sessions and
     /// lock provisioned accounts. Supply TLS outside a loopback lab.
@@ -257,6 +268,7 @@ impl<R> MySqlProvisioner<R> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl MySqlProvisioner {
     /// Create the database and install an admin-only ownership marker. On a
     /// partial create, inspect the physical state before reconciling. Existing
@@ -428,12 +440,14 @@ impl<R> MySqlProvisioner<R> {
             if plan.is_preview() {
                 return Ok(preview);
             }
-            if preview.changes.is_empty()
-                && !matches!(
-                    plan.schema,
-                    Some(super::maintenance::server_schema::Task::Compact(..))
-                )
-            {
+            #[cfg(feature = "sqlite")]
+            let compact = matches!(
+                plan.schema,
+                Some(super::maintenance::server_schema::Task::Compact(..))
+            );
+            #[cfg(not(feature = "sqlite"))]
+            let compact = false;
+            if preview.changes.is_empty() && !compact {
                 return Ok(Report {
                     applied: true,
                     ..preview
@@ -480,6 +494,7 @@ impl<R> MySqlProvisioner<R> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl MySqlProvisioner {
     /// Maintain exactly the selected allocations or explicitly select every
     /// active allocation. Validate the selection before effects, then recheck

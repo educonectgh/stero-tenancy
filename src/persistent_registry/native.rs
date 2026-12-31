@@ -75,10 +75,11 @@ impl StoreFormat {
 
 mod fleet;
 mod leases;
+#[cfg(feature = "sqlite")]
 mod migration;
 mod protection;
 mod receipts;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod fixture {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -86,6 +87,7 @@ mod fixture {
     ));
 }
 pub use fleet::{NativePending, NativePendingState};
+#[cfg(feature = "sqlite")]
 pub use migration::{LegacyImportError, LegacyImportPreview};
 pub use protection::{IntegrityIncident, NativeProtection};
 
@@ -615,6 +617,7 @@ impl NativeRegistry {
         Ok(&self.authority)
     }
 
+    #[cfg(feature = "sqlite")]
     pub(crate) fn is_registry_file(&self, path: &std::path::Path) -> laravel::Result<bool> {
         let Some(file) = &self.file else {
             return Ok(false);

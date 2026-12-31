@@ -2,13 +2,17 @@
 //! Its internal driver URL parser is private: accept a reviewed subset and
 //! reject unknown/duplicate parameters instead of guessing routing semantics.
 use super::{DatabaseAdapter, central::InstallError};
+#[cfg(feature = "sqlite")]
+use laravel::config::database::SqliteOptions;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 use laravel::config::database::SslMode;
 use laravel::{
     Result,
-    config::database::{ConnectionConfig, Source, SqliteOptions},
+    config::database::{ConnectionConfig, Source},
 };
-use std::{collections::HashSet, path::Path};
+#[cfg(feature = "sqlite")]
+use std::collections::HashSet;
+use std::path::Path;
 
 fn invalid() -> laravel::Error {
     InstallError::Invalid.into()
@@ -25,16 +29,7 @@ fn decode(value: &str) -> Result<String> {
 }
 
 pub(super) fn adapter(connection: &ConnectionConfig) -> Result<DatabaseAdapter> {
-    match &connection.source {
-        Source::Sqlite(_) => Ok(DatabaseAdapter::Sqlite),
-        #[cfg(feature = "postgres")]
-        Source::Postgres(_) => Ok(DatabaseAdapter::Postgres),
-        #[cfg(feature = "mysql")]
-        Source::MySql(_) => Ok(DatabaseAdapter::MySql),
-        #[cfg(feature = "mysql")]
-        Source::MariaDb(_) => Ok(DatabaseAdapter::MariaDb),
-        _ => Err(invalid()),
-    }
+    DatabaseAdapter::from_source(&connection.source).ok_or_else(invalid)
 }
 
 /// Resolve without opening a pool or granting authority. None requires an
@@ -43,6 +38,9 @@ pub(super) fn normalize(
     connection: &ConnectionConfig,
     base: Option<&Path>,
 ) -> Result<ConnectionConfig> {
+    #[cfg(not(feature = "sqlite"))]
+    let _ = base;
+
     if connection.read.is_some()
         || connection.write.is_some()
         || connection.password_provider.is_some()
@@ -52,19 +50,9 @@ pub(super) fn normalize(
     }
     let mut result = connection.clone();
     if let Source::Url(raw) = &connection.source {
-        result.source = if let Some(rest) = raw.strip_prefix("sqlite:") {
-            sqlite(rest)?
-        } else {
-            #[cfg(any(feature = "postgres", feature = "mysql"))]
-            {
-                network(raw)?
-            }
-            #[cfg(not(any(feature = "postgres", feature = "mysql")))]
-            {
-                return Err(invalid());
-            }
-        };
+        result.source = parse_url(raw)?;
     }
+    #[cfg(feature = "sqlite")]
     if let Source::Sqlite(options) = &mut result.source {
         if options.in_memory || options.read_only || options.shared_cache || options.vfs.is_some() {
             return Err(invalid());
@@ -82,6 +70,20 @@ pub(super) fn normalize(
     Ok(result)
 }
 
+fn parse_url(raw: &str) -> Result<Source> {
+    #[cfg(feature = "sqlite")]
+    if let Some(rest) = raw.strip_prefix("sqlite:") {
+        return sqlite(rest);
+    }
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    {
+        network(raw)
+    }
+    #[cfg(not(any(feature = "postgres", feature = "mysql")))]
+    Err(invalid())
+}
+
+#[cfg(feature = "sqlite")]
 fn sqlite(rest: &str) -> Result<Source> {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let path = decode(path.strip_prefix("//").unwrap_or(path))?;
@@ -238,6 +240,7 @@ fn network(raw: &str) -> Result<Source> {
 
 pub(super) fn same_target(left: &Source, right: &Source) -> bool {
     match (left, right) {
+        #[cfg(feature = "sqlite")]
         (Source::Sqlite(a), Source::Sqlite(b)) => {
             a.filename == b.filename
                 || same_file::is_same_file(&a.filename, &b.filename).unwrap_or(false)
@@ -258,6 +261,7 @@ pub(super) fn same_target(left: &Source, right: &Source) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn default_sqlite_url_preserves_target_without_authorizing_creation() {
         let base = Path::new("/synthetic/application");
@@ -285,6 +289,13 @@ mod tests {
         ] {
             assert!(normalize(&ConnectionConfig::new(url), Some(base)).is_err());
         }
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    #[test]
+    fn rejects_sqlite_url_without_sqlite_feature() {
+        let connection = ConnectionConfig::new("sqlite:///synthetic/central.sqlite?mode=rw");
+        assert!(normalize(&connection, None).is_err());
     }
 
     #[cfg(feature = "postgres")]

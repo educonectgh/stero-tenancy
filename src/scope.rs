@@ -11,7 +11,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use crate::durable::DurableExecution;
 use crate::{
     AuthorityVerifier, CentralGrant, TenantGrant, TenantId,
@@ -24,7 +24,7 @@ struct Execution {
     credential: Credential,
     parent: Option<Scope>,
     open: AtomicBool,
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     durable: Option<Arc<DurableExecution>>,
 }
 
@@ -179,7 +179,7 @@ async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Outpu
         credential,
         parent: parent.clone(),
         open: AtomicBool::new(true),
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         durable: parent.as_ref().and_then(|scope| scope.durable.clone()),
     });
     let _close = CloseScope(scope.clone());
@@ -220,14 +220,14 @@ pub async fn within_tenant<F: Future>(
 }
 
 /// Return the active durable authority only through the owning lexical scope.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) fn current_durable() -> Result<Option<Arc<DurableExecution>>, ScopeError> {
     Ok(current()?.durable.clone())
 }
 
 /// Install the durable execution context in a child scope. The closed flag and
 /// exact parent check prevent retained descendants from reviving admission.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub(crate) async fn with_durable_scope<F: Future>(
     context: Arc<DurableExecution>,
     operation: F,
@@ -240,7 +240,7 @@ pub(crate) async fn with_durable_scope<F: Future>(
         credential: parent.credential.clone(),
         parent: Some(parent.clone()),
         open: AtomicBool::new(true),
-        #[cfg(feature = "sqlite")]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         durable: Some(context),
     });
     let _close = CloseScope(scope.clone());

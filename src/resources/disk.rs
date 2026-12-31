@@ -1,6 +1,7 @@
 //! Private local disks. Trusted bootstrap owns the root and its ancestors.
 //! Tenant input is a single portable object name, never a path.
 use super::*;
+#[cfg(feature = "sqlite")]
 mod lifecycle;
 
 use laravel::crypt::Encrypter;
@@ -267,6 +268,7 @@ fn write_atomic(
 impl Disk {
     /// Install once in an empty, dedicated directory, then verify its binding
     /// on each subsequent open. A second disk cannot reuse the same root.
+    #[cfg(feature = "sqlite")]
     pub fn new(
         registry: Arc<SqliteRegistry>,
         root: &Path,

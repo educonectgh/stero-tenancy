@@ -38,22 +38,31 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     io::{Error, ErrorKind},
-    path::PathBuf,
     sync::Arc,
 };
 
-use laravel::config::database::{ConnectionConfig, Database, Source, SqliteOptions};
+#[cfg(feature = "sqlite")]
+use laravel::config::database::SqliteOptions;
+use laravel::config::database::{ConnectionConfig, Database, Source};
 use laravel::db::{Connection, DatabaseManager, FromRow, Transaction, Value, Values, col};
+#[cfg(feature = "sqlite")]
 use same_file::Handle;
+#[cfg(feature = "sqlite")]
+use std::path::PathBuf;
 
 use crate::{
     AuthorityVerifier, ScopeError, TenantId,
     authority::TenantSnapshot,
     current_tenant,
     durable::{DurableExecution, NativeAdmission, RegistryHandle},
-    persistent_registry::{RegistryError, RegistryRevision, SqliteRegistry},
+    persistent_registry::RegistryRevision,
     scope::{current_durable, require_owner, within_tenant},
 };
+
+#[cfg(any(feature = "sqlite", feature = "mysql"))]
+use crate::persistent_registry::RegistryError;
+#[cfg(feature = "sqlite")]
+use crate::persistent_registry::SqliteRegistry;
 
 /// An immutable catalog of tenant connections. The native manager is private so
 /// all access goes through the scope checks on the catalog and its handles.
@@ -63,6 +72,7 @@ pub struct TenantDatabases {
     names: HashMap<TenantId, String>,
     owners: HashMap<String, TenantSnapshot>,
     fences: HashMap<String, ResourceFence>,
+    #[cfg(feature = "sqlite")]
     sqlite_files: HashMap<String, Arc<SqliteFile>>,
     readers: HashMap<String, Connection>,
     update_count: UpdateCount,
@@ -72,6 +82,7 @@ pub struct TenantDatabases {
 
 #[derive(Clone, Copy)]
 enum UpdateCount {
+    #[cfg(feature = "sqlite")]
     SqliteChanges,
     #[cfg(any(feature = "mysql", feature = "postgres"))]
     Native,
@@ -83,11 +94,13 @@ struct ResourceFence {
     revision: RegistryRevision,
 }
 
+#[cfg(feature = "sqlite")]
 struct SqliteFile {
     path: PathBuf,
     identity: Arc<Handle>,
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteFile {
     fn verify(&self) -> laravel::Result<()> {
         if Handle::from_path(&self.path).is_ok_and(|current| &current == self.identity.as_ref()) {
@@ -98,6 +111,7 @@ impl SqliteFile {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(laravel::db::FromRow)]
 struct SqliteCheckpoint {
     busy: i64,
@@ -120,6 +134,7 @@ impl TenantDatabases {
     /// their paths stable and out of the ordinary Laravel database configuration
     /// for the lifetime of this catalog. IDs must be active in the supplied
     /// verifier; a lifecycle rotation invalidates the old catalog entry.
+    #[cfg(feature = "sqlite")]
     pub fn sqlite(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -131,6 +146,7 @@ impl TenantDatabases {
     ///
     /// The trusted configuration and stable path requirements of [`Self::sqlite`]
     /// also apply here. SQLite needs permission to write its journal files.
+    #[cfg(feature = "sqlite")]
     pub fn sqlite_writable(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -140,6 +156,7 @@ impl TenantDatabases {
 
     /// Register a read-only durable catalog from trusted central scope.
     /// Each stable file belongs to exactly one tenant across application instances.
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_durable(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -149,6 +166,7 @@ impl TenantDatabases {
 
     /// Register a writable durable catalog. Old catalog revisions cannot
     /// authorize operations in new executions. Rebuild after rotation.
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_durable_writable(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -159,6 +177,7 @@ impl TenantDatabases {
     /// Bind existing dedicated writable SQLite files to an experimental V5
     /// central admission handle. Keep paths and ownership stable. No legacy
     /// provisioning, maintenance, checkpoint or recovery is available here.
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_native_writable(
         admission: &NativeAdmission,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -172,6 +191,7 @@ impl TenantDatabases {
     }
 
     /// Read-only variant of [Self::sqlite_native_writable].
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_native(
         admission: &NativeAdmission,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -189,6 +209,7 @@ impl TenantDatabases {
     /// offline maintenance process with the catalog bound before retirement.
     /// Dedicated SQLite files must remain stable and all other users must be
     /// stopped. The package never deletes database files or sidecars here.
+    #[cfg(feature = "sqlite")]
     pub async fn checkpoint_retired_sqlite(
         &self,
         retired: &RegistryRevision,
@@ -204,6 +225,7 @@ impl TenantDatabases {
         attempt.finish(self.checkpoint_retired_file(name, fence, retired).await)
     }
 
+    #[cfg(feature = "sqlite")]
     async fn checkpoint_retired_file(
         &self,
         name: &str,
@@ -244,6 +266,7 @@ impl TenantDatabases {
         Ok(())
     }
 
+    #[cfg(feature = "sqlite")]
     async fn open_durable_sqlite(
         registry: RegistryHandle,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -255,6 +278,7 @@ impl TenantDatabases {
             .finish(Self::try_open_durable_sqlite(&registry, verifier, databases, read_only).await)
     }
 
+    #[cfg(feature = "sqlite")]
     async fn try_open_durable_sqlite(
         registry: &RegistryHandle,
         verifier: &AuthorityVerifier,
@@ -283,6 +307,7 @@ impl TenantDatabases {
         catalog.with_runtime_guards()
     }
 
+    #[cfg(feature = "sqlite")]
     fn open_sqlite(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -295,6 +320,7 @@ impl TenantDatabases {
         )
     }
 
+    #[cfg(feature = "sqlite")]
     fn try_open_sqlite(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String, PathBuf)>,
@@ -322,6 +348,7 @@ impl TenantDatabases {
     /// must not attach other databases or keep session state. Each tenant has
     /// one private connection and no shared cache. Rebuild to reset the data.
     /// Use file-backed catalogs when durable admission is required.
+    #[cfg(feature = "sqlite")]
     pub async fn sqlite_memory<F>(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String)>,
@@ -334,6 +361,7 @@ impl TenantDatabases {
         attempt.finish(Self::initialize_memory(authority, databases, initialize).await)
     }
 
+    #[cfg(feature = "sqlite")]
     async fn initialize_memory<F>(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = (TenantId, String)>,
@@ -375,10 +403,12 @@ impl TenantDatabases {
             let connection = self.manager.connection(name)?;
             let owner = owner.clone();
             let fence = self.fences.get(name).cloned();
+            #[cfg(feature = "sqlite")]
             let file = self.sqlite_files.get(name).cloned();
             let require = move || {
                 require_owner(&owner)?;
                 match_durable(fence.as_ref())?;
+                #[cfg(feature = "sqlite")]
                 if let Some(file) = &file {
                     file.verify()?;
                 }
@@ -387,10 +417,11 @@ impl TenantDatabases {
             for connection in std::iter::once(connection).chain(self.readers.get(name).cloned()) {
                 let require_query = require.clone();
                 let require_transaction = require.clone();
-                connection.before_executing(move |query| {
+                connection.before_executing(move |_query| {
                     require_query()?;
-                    if query.driver == laravel::db::Driver::Sqlite {
-                        require_sqlite_runtime_statement(&query.sql)?;
+                    #[cfg(feature = "sqlite")]
+                    if _query.driver == laravel::db::Driver::Sqlite {
+                        require_sqlite_runtime_statement(&_query.sql)?;
                     }
                     Ok(())
                 });
@@ -400,6 +431,7 @@ impl TenantDatabases {
         Ok(self)
     }
 
+    #[cfg(feature = "sqlite")]
     fn verify_owned_file(&self, name: &str) -> laravel::Result<()> {
         self.sqlite_files
             .get(name)
@@ -407,6 +439,7 @@ impl TenantDatabases {
             .verify()
     }
 
+    #[cfg(feature = "sqlite")]
     fn configure_sqlite(
         authority: &AuthorityVerifier,
         databases: impl IntoIterator<Item = laravel::Result<(TenantId, String, ConnectionConfig)>>,
@@ -518,6 +551,7 @@ impl TenantConnection {
     pub(crate) async fn verify_configured(&self) -> laravel::Result<()> {
         self.protected(async {
             match &self.connection.configuration().source {
+                #[cfg(feature = "sqlite")]
                 Source::Sqlite(_) => {
                     self.connection
                         .query("SELECT count(*) FROM sqlite_schema")
@@ -746,6 +780,7 @@ impl TenantConnection {
 
     async fn direct_affected_count(&self, affected: u64) -> laravel::Result<u64> {
         match self.update_count {
+            #[cfg(feature = "sqlite")]
             UpdateCount::SqliteChanges if affected != 0 => {
                 // SQLite total_changes includes trigger effects. Read the direct
                 // count on the same pinned transaction.
@@ -757,6 +792,7 @@ impl TenantConnection {
                     .ok_or(ScopeError::Unavailable)?;
                 Ok(u64::try_from(count)?)
             }
+            #[cfg(feature = "sqlite")]
             UpdateCount::SqliteChanges => Ok(0),
             #[cfg(any(feature = "mysql", feature = "postgres"))]
             UpdateCount::Native => Ok(affected),
@@ -808,6 +844,7 @@ fn column_identifier(name: &str) -> bool {
 // This entry executes only the query builder's single statements and its
 // SELECT changes() read. Values are bound separately. Maintenance and initial
 // schema installation use a different entry and an explicit central grant.
+#[cfg(feature = "sqlite")]
 fn require_sqlite_runtime_statement(sql: &str) -> laravel::Result<()> {
     let verb = sql.split_ascii_whitespace().next().unwrap_or_default();
     if sql.contains(';')
@@ -831,6 +868,7 @@ tokio::task_local! {
     static IN_ROW_VISITOR: ();
 }
 
+#[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod tests {
     use super::*;

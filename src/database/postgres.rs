@@ -3,6 +3,22 @@ use super::*;
 use laravel::config::database::PostgresOptions;
 
 impl TenantDatabases {
+    /// Bind dedicated PostgreSQL writer databases to the protected registry.
+    /// Run in its central scope with restricted roles for each tenant.
+    pub async fn postgres_native(
+        admission: &crate::durable::NativeAdmission,
+        databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
+        limits: Option<ServerPoolLimits>,
+    ) -> laravel::Result<Self> {
+        Self::dedicated_postgres(
+            admission.runtime().registry().clone(),
+            databases,
+            limits,
+            None,
+        )
+        .await
+    }
+
     pub(crate) async fn dedicated_postgres(
         registry: RegistryHandle,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
@@ -32,6 +48,7 @@ impl TenantDatabases {
     /// Supply trusted configuration for one server. Its administrator must
     /// restrict each role to its assigned database and keep that assignment
     /// stable across catalogs. An invalidated catalog must be rebuilt.
+    #[cfg(feature = "sqlite")]
     pub async fn postgres_durable(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
@@ -41,6 +58,7 @@ impl TenantDatabases {
 
     /// Bind PostgreSQL databases across validated writer endpoints with explicit
     /// per-server and aggregate budgets. Keep login names and databases distinct.
+    #[cfg(feature = "sqlite")]
     pub async fn postgres_durable_with_limits(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
@@ -58,6 +76,7 @@ impl TenantDatabases {
     /// Route ordinary reads to a PostgreSQL physical standby and keep all
     /// mutations and transactions on the writer. A reader failure is returned
     /// to the caller. Supply a standby of the same trusted cluster.
+    #[cfg(feature = "sqlite")]
     pub async fn postgres_durable_with_reader(
         registry: Arc<SqliteRegistry>,
         databases: impl IntoIterator<Item = (TenantId, String, PostgresOptions)>,
@@ -78,6 +97,7 @@ impl TenantDatabases {
     /// The administrator must restrict every runtime role to its own schema,
     /// prevent temporary object creation, and keep role grants and ownership
     /// stable for the lifetime of the catalog.
+    #[cfg(feature = "sqlite")]
     pub async fn postgres_schema_durable(
         registry: Arc<SqliteRegistry>,
         schemas: impl IntoIterator<Item = (TenantId, String, PostgresOptions, String)>,

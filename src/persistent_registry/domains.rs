@@ -1,9 +1,11 @@
 //! Central domain observations. An owner is not an execution grant.
+use super::RegistryError;
+#[cfg(feature = "sqlite")]
 use super::{
-    RegistryError, RegistryRecord, RegistryRevision, SqliteRegistry, StoredRecord, TenantId,
-    Transaction, db,
+    RegistryRecord, RegistryRevision, SqliteRegistry, StoredRecord, TenantId, Transaction, db,
 };
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn install(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.query(
         "CREATE TABLE tenancy_aliases (
@@ -47,11 +49,13 @@ pub(super) fn normalize(raw: &str) -> Result<String, RegistryError> {
     Ok(raw.to_ascii_lowercase())
 }
 
+#[cfg(feature = "sqlite")]
 #[derive(db::FromRow)]
 struct Name {
     domain: String,
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn names(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<Vec<String>> {
     let rows = tx
         .query(
@@ -63,6 +67,7 @@ pub(super) async fn names(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::R
     Ok(rows.into_iter().map(|row| row.domain).collect())
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn clear(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
     tx.query("DELETE FROM tenancy_aliases WHERE identity = ?")
         .bind(id.canonical_bytes())
@@ -77,6 +82,7 @@ pub(super) async fn clear(tx: &mut Transaction<'_>, id: &TenantId) -> laravel::R
 
 // Revision CAS obtains the SQLite writer before checking the shared namespace.
 // A busy snapshot must fail the transaction, never continue from stale reads.
+#[cfg(feature = "sqlite")]
 async fn bump(
     tx: &mut Transaction<'_>,
     expected: &RegistryRevision,
@@ -105,6 +111,7 @@ async fn bump(
     Ok(record)
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) async fn write(
     tx: &mut Transaction<'_>,
     id: &TenantId,
@@ -137,6 +144,7 @@ pub(super) async fn write(
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteRegistry {
     /// Resolve a bare ASCII hostname under central authority. Keep the returned
     /// revision for freshness checks. This does not authenticate a request.
