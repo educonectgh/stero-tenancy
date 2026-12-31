@@ -1,5 +1,6 @@
 //! Opt-in, centrally administered tenant lifecycle. Pending allocations are
 //! separate from the runtime registry. Only activation publishes an identity.
+use super::now_ms as now;
 use super::{
     BuiltinIdGenerator, Mutation, RegistryError, RegistryRecord, RegistryRevision, SqliteRegistry,
     TenantId, TenantIdGenerator, TenantMetadata, TenantMutation, Transaction, db, domains,
@@ -7,11 +8,7 @@ use super::{
 };
 use laravel::Result;
 use sha2::{Digest, Sha256};
-use std::{
-    future::Future,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{future::Future, sync::Arc, time::Duration};
 
 mod maintenance;
 pub(super) use maintenance::admit;
@@ -20,12 +17,6 @@ mod pool;
 #[cfg(unix)]
 pub use pool::*;
 
-fn now() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
-}
 fn invalid() -> laravel::Error {
     RegistryError::InvalidStore.into()
 }

@@ -44,6 +44,13 @@ const MAX_METADATA_BYTES: usize = 65_536;
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
 const SCHEMA_VERSION: i64 = 4;
 
+fn now_ms() -> laravel::Result<i64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
     InvalidDomain,

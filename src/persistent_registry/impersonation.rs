@@ -1,10 +1,11 @@
 //! Trusted central policy supplies authenticated actor and target identifiers.
 //! A successful session check does not replace tenant admission.
+use super::now_ms as now;
 use super::{RegistryRevision, SqliteRegistry};
 use crate::ScopeError;
 use laravel::{Result, db::Transaction};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub struct Subject<'a> {
@@ -27,12 +28,6 @@ impl Secret {
     pub fn expose(&self) -> &str {
         &self.0
     }
-}
-
-fn now() -> Result<i64> {
-    Ok(i64::try_from(
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-    )?)
 }
 
 async fn audit(tx: &mut Transaction<'_>, who: Subject<'_>, action: &str) -> Result<()> {
