@@ -98,6 +98,32 @@ mod registry_mutation_events {
         .await
     }
 
+    #[tokio::test]
+    async fn retention_review_retry_returns_only_the_matching_tombstone() -> laravel::Result<()> {
+        let (_dir, issuer, registry, _probe) = native_sqlite_registry().await?;
+        run_central(issuer.grant_central()?, async {
+            let created = registry
+                .create(&"retention-review".parse()?, &TenantMetadata::default())
+                .await?;
+            let active = registry.rotate(created.revision()).await?;
+            let retired = registry.retire_for_review(active.revision()).await?;
+            assert!(!retired.is_active());
+            assert_eq!(
+                registry.retire_for_review(active.revision()).await?,
+                retired
+            );
+            assert!(
+                registry
+                    .retire_for_review(created.revision())
+                    .await
+                    .is_err()
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await??;
+        Ok(())
+    }
+
     async fn exercise<R: CentralRegistry>(
         issuer: &Authority,
         registry: R,

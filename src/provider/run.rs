@@ -188,6 +188,8 @@ fn reports(host: &laravel::config::Config) -> Result<&TenancyConfig> {
 }
 
 pub(super) fn bind(app: &mut Registrar) {
+    #[cfg(unix)]
+    super::installed::bind(app);
     app.builder::<NativeBinding>();
     app.singleton(|app| async move {
         if let Some(admission) = app.resolve::<NativeBinding>().await?.0.clone() {

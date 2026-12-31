@@ -8,6 +8,8 @@ use tempfile::TempDir;
 #[cfg(unix)]
 #[path = "support/consumer.rs"]
 mod consumer;
+#[path = "support/interactive.rs"]
+mod interactive;
 
 const MAIN: &str = r#"use laravel::Application;
 
@@ -20,6 +22,7 @@ fn main() -> std::process::ExitCode {
 fn fixture() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let laravel_version = env!("LARAVEL_RUST_VERSION");
     fs::write(
         dir.path().join("Cargo.toml"),
         format!(
@@ -29,7 +32,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-laravel-rust = {{ version = "=0.7.0", default-features = false }}
+laravel-rust = {{ version = "={laravel_version}", default-features = false }}
 stero-tenancy = {{ path = {package:?} }}
 
 [dev-dependencies]

@@ -1342,6 +1342,30 @@ impl NativeRegistry {
         attempt.finish(self.mutate(expected, TenantMutation::Retired, None).await)
     }
 
+    /// Retire a tenant for an application-managed, retryable retention review.
+    /// On retry, accept only the tombstone immediately following this revision
+    /// in this store. Schedule idempotently using the returned revision.
+    pub async fn retire_for_review(
+        &self,
+        expected: &RegistryRevision,
+    ) -> laravel::Result<RegistryRecord> {
+        match self.retire(expected).await {
+            Err(error)
+                if error.downcast_ref::<RegistryError>() == Some(&RegistryError::StaleRevision) =>
+            {
+                self.check_revision(expected)?;
+                self.get(expected.tenant_id())
+                    .await?
+                    .filter(|record| {
+                        !record.is_active()
+                            && Some(record.revision().number()) == expected.number().checked_add(1)
+                    })
+                    .ok_or(error)
+            }
+            result => result,
+        }
+    }
+
     async fn clear_domains(&self, tx: &mut Transaction<'_>, id: &TenantId) -> laravel::Result<()> {
         tx.query(match tx.driver() {
             Driver::Postgres => "DELETE FROM domains WHERE identity_hash = $1",

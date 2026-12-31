@@ -22,6 +22,19 @@ denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
 
+### Interactive installer
+
+The `stero-tenancy` binary uses the root package, lockfile and shared templates.
+Guided and Quick setup use Laravel Rust console prompts. The installer derives
+its compatibility target from the pinned Cargo dependency and its feedback
+link from Cargo repository metadata. Installation can resume after partial
+publication and preserves application edits on reinstall.
+
+Selected resources initialize independently after protected enrollment.
+Retention scheduling can retry against the same retired revision. The
+application supplies an idempotent scheduler, restricted service inputs and
+its own authorization. See the [installer guide](../installer/README.md).
+
 ### E01 native event foundation
 
 The public [`events::TenantCreated`](../src/events.rs) type carries a tenant

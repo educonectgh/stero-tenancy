@@ -2,10 +2,11 @@
 
 New installations publish the configuration, application provider, logical
 tenant/domain models, tenant route module and staged central migration files.
-The generated `TenancyConfig` selects UUIDv7 and dedicated SQLite as a starter;
-it grants no access, creates no database and does not mount tenant routes.
-Change the adapter to PostgreSQL, MySQL or MariaDB with the corresponding
-Cargo feature. `ConfiguredTenancyProvider` registers the console provider once
+The [installer](../installer/README.md) defaults to UUID v7 and dedicated
+storage on the detected central engine. Only PostgreSQL offers separate
+schemas. Review `src/config/tenancy_setup.rs` before binding application
+services. Publication grants no access, creates no database and mounts no
+routes. `ConfiguredTenancyProvider` registers the console provider once
 and validates the entire named extension selection before invoking factories.
 
 ## One application-owned settings file

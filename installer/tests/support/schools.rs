@@ -25,6 +25,30 @@ const A: &str = "00000000-0000-4000-8000-000000000001";
 const B: &str = "00000000-0000-4000-8000-000000000002";
 const UID: u32 = 0; // Replaced by the fixture owner at scaffold time.
 
+pub fn service_inputs() -> Result<stero_tenancy::provider::ServiceInputs> {
+    use laravel::crypt::{Cipher, Encrypter};
+    use stero_tenancy::{
+        provider::{QueueInputs, ServiceInputs},
+        queue::{JobScope, QueueKeys},
+    };
+    let transport = root().join("installed.sqlite");
+    Ok(ServiceInputs {
+        disk: Some(root().join("disk")),
+        session: Some((
+            Encrypter::new([3; 32], Cipher::Aes256Gcm)?,
+            std::time::Duration::from_secs(90),
+        )),
+        queue: Some(QueueInputs {
+            keys: QueueKeys::new(
+                "fixture".into(),
+                Encrypter::new([4; 32], Cipher::Aes256Gcm)?,
+            )?,
+            transport,
+            register: |q| q.register("installed", JobScope::Tenant, |_| async { Ok(()) }),
+        }),
+    })
+}
+
 fn root() -> PathBuf {
     std::env::current_dir().unwrap().join("private")
 }
@@ -93,6 +117,24 @@ impl Report {
         db: Inject<ConfiguredTenantConnection>,
         console: &mut Console,
     ) -> Result<()> {
+        // The published provider should already have registered the cache.
+        if laravel::config()
+            .section::<TenancyConfig>()
+            .enabled(Facility::Cache)
+        {
+            let cache = laravel::resolve::<stero_tenancy::resources::Store>()
+                .await?
+                .cache();
+            assert!(cache.get("report").await?.is_none());
+            cache
+                .put(
+                    "report",
+                    "fixture",
+                    None,
+                    std::time::Duration::from_secs(60),
+                )
+                .await?;
+        }
         let row = db.find::<Record>("records", 1).await?.unwrap();
         console.line(row.marker);
         Ok(())
@@ -209,7 +251,7 @@ async fn create_schools() -> Result<()> {
         .await
 }
 
-#[cfg(all(test, not(feature = "servers")))]
+#[cfg(test)]
 #[path = "application.rs"]
 mod application;
 
