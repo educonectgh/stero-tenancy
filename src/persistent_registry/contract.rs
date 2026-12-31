@@ -6,17 +6,21 @@
 
 use std::future::Future;
 
-use crate::{TenantId, TenantNamespace, TenantRegistry, TenantSnapshot};
+#[cfg(feature = "sqlite")]
+use crate::TenantSnapshot;
+use crate::{TenantId, TenantNamespace, TenantRegistry};
 
-use super::{
-    Lease, RegistryRecord, RegistryRevision, SqliteRegistry, TenantIdGenerator, TenantMetadata,
-    native::NativeRegistry,
-};
+#[cfg(feature = "sqlite")]
+use super::{Lease, SqliteRegistry, native::NativeRegistry};
+use super::{RegistryRecord, RegistryRevision, TenantIdGenerator, TenantMetadata};
 
 mod sealed {
     pub trait Sealed {}
 
+    #[cfg(feature = "sqlite")]
     impl Sealed for super::SqliteRegistry {}
+
+    #[cfg(feature = "sqlite")]
     impl Sealed for super::NativeRegistry {}
 }
 
@@ -31,6 +35,16 @@ mod sealed {
 ///
 /// Applications can continue to implement the separate [`TenantRegistry`]
 /// lookup contract; this sealed extension denotes package-managed persistence.
+/// Generic functions can use this bound without selecting a database driver.
+///
+/// ```
+/// use stero_tenancy::persistent_registry::CentralRegistry;
+/// use stero_tenancy::persistent_registry::RegistryRecord;
+///
+/// async fn allocations<R: CentralRegistry>(registry: &R) -> laravel::Result<Vec<RegistryRecord>> {
+///     registry.list().await
+/// }
+/// ```
 pub trait CentralRegistry: sealed::Sealed + TenantRegistry<Error = laravel::Error> {
     /// Return an allocation, including retired tombstones.
     fn get(
@@ -110,6 +124,7 @@ pub trait CentralRegistry: sealed::Sealed + TenantRegistry<Error = laravel::Erro
 
 // These adapters delegate to the actual existing transactional entry points.
 // Keeping the explicit type in each call avoids accidental recursive dispatch.
+#[cfg(feature = "sqlite")]
 macro_rules! central_adapter {
     ($store:ident) => {
         impl CentralRegistry for $store {
@@ -187,13 +202,16 @@ macro_rules! central_adapter {
     };
 }
 
+#[cfg(feature = "sqlite")]
 central_adapter!(SqliteRegistry);
+#[cfg(feature = "sqlite")]
 central_adapter!(NativeRegistry);
 
 /// Internal admission capability: a backend must implement real atomic lease
 /// admission, verification and settlement before it can be used by protected
 /// execution. The lease type remains private and opaque. There is intentionally
 /// no default implementation, disabled-feature success, or native fallback.
+#[cfg(feature = "sqlite")]
 pub(crate) trait AdmissionStore: CentralRegistry {
     fn acquire_execution(
         &self,
@@ -224,6 +242,7 @@ pub(crate) trait AdmissionStore: CentralRegistry {
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 }
 
+#[cfg(feature = "sqlite")]
 impl AdmissionStore for SqliteRegistry {
     async fn acquire_execution(
         &self,

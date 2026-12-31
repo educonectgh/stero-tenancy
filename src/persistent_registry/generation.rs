@@ -108,6 +108,7 @@ fn timestamp_ms() -> Result<u64, RegistryError> {
     Ok(milliseconds)
 }
 
+#[cfg(feature = "sqlite")]
 pub(super) fn new_registry_id() -> Result<String, RegistryError> {
     Ok(Builder::from_random_bytes(random_bytes()?)
         .into_uuid()

@@ -51,6 +51,71 @@ fn install(root: &Path) -> Output {
         .unwrap()
 }
 
+fn feature_fixture(features: &str) -> TempDir {
+    let dir = fixture();
+    let manifest = dir.path().join("Cargo.toml");
+    let source = fs::read_to_string(&manifest).unwrap().replace(
+        "stero-tenancy = { path =",
+        &format!("stero-tenancy = {{ default-features = false, features = [{features}], path ="),
+    );
+    fs::write(&manifest, source).unwrap();
+    dir
+}
+
+fn assert_install_requires_sqlite(features: &str) {
+    let dir = feature_fixture(features);
+    let root = dir.path();
+    let result = install(root);
+    assert!(
+        !result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("enable the stero-tenancy sqlite feature for the Tenancy config section")
+    );
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    assert!(!root.join("src/config").exists());
+    assert!(!root.join("src/providers").exists());
+    assert!(!root.join("database/migrations").exists());
+}
+
+fn assert_install_generates_files(features: &str) {
+    let dir = feature_fixture(features);
+    let root = dir.path();
+    success(install(root));
+    assert!(root.join("src/config/tenancy.rs").is_file());
+    assert!(
+        root.join("src/providers/tenant_service_provider.rs")
+            .is_file()
+    );
+    assert!(
+        root.join("database/migrations/0001_create_tenants.rs")
+            .is_file()
+    );
+}
+
+#[test]
+fn inertia_alone_does_not_enable_tenancy_database_support() {
+    assert_install_requires_sqlite(r#""inertia""#);
+}
+
+#[test]
+fn inertia_with_explicit_sqlite_supports_tenancy_installation() {
+    assert_install_generates_files(r#""sqlite", "inertia""#);
+}
+
+#[test]
+fn redis_alone_does_not_enable_tenancy_database_support() {
+    assert_install_requires_sqlite(r#""redis""#);
+}
+
+#[test]
+fn redis_with_explicit_sqlite_supports_tenancy_installation() {
+    assert_install_generates_files(r#""sqlite", "redis""#);
+}
+
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),

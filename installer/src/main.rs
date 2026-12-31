@@ -137,7 +137,7 @@ fn check_manifest(root: &Path) -> io::Result<()> {
                 features.iter().any(|feature| {
                     matches!(
                         feature.as_str(),
-                        Some("default" | "sqlite" | "postgres" | "mysql" | "inertia" | "redis")
+                        Some("default" | "sqlite" | "postgres" | "mysql")
                     )
                 })
             })

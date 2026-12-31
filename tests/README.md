@@ -27,11 +27,17 @@ Full covers the package and installer, dedicated and shared databases, replicati
 
 ## Isolated Cargo feature checks
 
-Run `./scripts/check-features.sh` for the 11 locked build configurations on Rust 1.100.1. It checks the library with no defaults, with defaults, and with each of `sqlite`, `postgres`, `mysql`, `redis`, and `inertia` selected individually. It also checks the `stero-tenancy` binary with `installer`.
+Run `./scripts/check-features.sh` for the 12 locked build configurations on Rust 1.100.1. It checks the library with no defaults, with defaults, and with each of `persistence-deps`, `sqlite`, `postgres`, `mysql`, `redis`, and `inertia` selected individually. It also checks the `stero-tenancy` binary with `installer`.
 
 Laravel Rust 0.7.0 requires an explicit driver when database support is enabled. The `native-schema` feature intentionally leaves driver selection to the consuming application. Standalone `native-schema` without a Laravel driver is unsupported by design. The matrix pairs `native-schema` with each of Laravel's SQLite, PostgreSQL, and MySQL driver features directly and requires the `stero-tenancy` package's `sqlite` feature to stay inactive in all three checks.
 
-`--no-default-features` prevents Cargo from adding the default `sqlite` feature automatically. Compilation shows that the resolved feature set builds, and Cargo's root feature list shows whether the package's `sqlite` feature is active. PostgreSQL, MySQL, Redis, and Inertia currently activate it through their package feature definitions even with defaults disabled. The script reports this coupling as baseline data.
+`persistence-deps` groups shared optional dependencies and must resolve without a concrete SQL driver. Selecting it by itself leaves persistent registries disabled.
+
+The script reports three checks for each configuration.
+
+1. Cargo's root feature list shows whether the `stero-tenancy` package's `sqlite` feature is active. `--no-default-features` disables automatic selection of the default feature. The root feature must stay inactive in the three `native-schema` combinations and the isolated `persistence-deps`, `redis`, and `inertia` checks.
+2. Cargo's resolved normal and build dependency graph shows which concrete drivers are present. The script checks for `rusqlite` or `libsqlite3-sys` for SQLite, `tokio-postgres` for PostgreSQL, and `mysql_async` for MySQL. Each standalone `native-schema` combination must resolve only its selected driver. The isolated `postgres` and `mysql` features currently also resolve SQLite. The matrix temporarily permits SQLite in those two configurations and accepts its future removal as long as the selected driver is present and the other server driver is absent.
+3. `cargo check --locked` verifies that the selected library or binary compiles with the resolved features.
 
 The script runs the entire matrix and exits nonzero if a check fails.
 

@@ -36,9 +36,24 @@ required-features = ["installer"]
 default = ["sqlite"]
 installer = ["dep:proc-macro2", "dep:syn", "dep:tempfile"]
 native-schema = ["laravel/database"]
-sqlite = ["native-schema", "laravel/database-sqlite", "dep:same-file", "dep:serde", "dep:rustix", "dep:sha2", "dep:subtle", "dep:url", "dep:percent-encoding", "dep:laravel_migrations"]
-inertia = ["sqlite", "laravel/inertia"]
-redis = ["sqlite", "laravel/redis"]
+# Select shared persistence dependencies without selecting a Laravel database driver.
+persistence-deps = [
+    "dep:serde",
+    "dep:rustix",
+    "dep:sha2",
+    "dep:subtle",
+    "dep:url",
+    "dep:percent-encoding",
+]
+sqlite = [
+    "native-schema",
+    "persistence-deps",
+    "laravel/database-sqlite",
+    "dep:same-file",
+    "dep:laravel_migrations",
+]
+inertia = ["laravel/inertia"]
+redis = ["laravel/redis"]
 postgres = ["sqlite", "laravel/database-postgres"]
 mysql = ["sqlite", "laravel/database-mysql"]
 

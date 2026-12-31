@@ -1,4 +1,4 @@
-//! Driver-independent registry value types and feature-gated persistent implementations.
+//! Driver-independent registry contracts and feature-gated persistent implementations.
 //!
 //! With `sqlite`, the experimental durable central registry uses Laravel Rust's
 //! native SQLite connection. Revisions and durable leases fence explicitly
@@ -7,11 +7,9 @@
 mod types;
 pub use types::{RegistryError, RegistryRecord, RegistryRevision, TenantMetadata};
 
-#[cfg(feature = "sqlite")]
 mod contract;
 #[cfg(feature = "sqlite")]
 pub(crate) use contract::AdmissionStore;
-#[cfg(feature = "sqlite")]
 pub use contract::CentralRegistry;
 #[cfg(feature = "sqlite")]
 mod database_events;
@@ -23,7 +21,6 @@ pub(crate) use database_events::{
 mod domains;
 #[cfg(feature = "sqlite")]
 pub mod fleet;
-#[cfg(feature = "sqlite")]
 mod generation;
 #[cfg(feature = "sqlite")]
 pub mod impersonation;
@@ -66,7 +63,6 @@ use laravel::str::Uuid;
 #[cfg(feature = "sqlite")]
 use crate::{AuthorityVerifier, TenantId, TenantNamespace, TenantRegistry, scope::within_central};
 
-#[cfg(feature = "sqlite")]
 pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
 #[cfg(feature = "sqlite")]

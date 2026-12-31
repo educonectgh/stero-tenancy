@@ -125,8 +125,13 @@ cargo run --locked -- list
 | `installer` | Standalone CLI for generating application files |
 | `postgres` | PostgreSQL connections |
 | `mysql` | MySQL and MariaDB connections |
-| `redis` | Laravel Rust Redis integration |
-| `inertia` | Laravel Rust Inertia integration |
+| `redis` | Laravel Rust Redis integration. Tenant-aware Redis resources also require a supported tenancy registry. |
+| `inertia` | Laravel Rust Inertia integration with independent tenancy database selection |
+
+With `default-features = false`, select `features = ["redis"]` for native
+Laravel Rust Redis integration. Tenant admission and scoped Redis operations
+require a registry-backed execution context. For the SQLite-backed resource
+API, select `features = ["sqlite", "redis"]`.
 
 Server databases require separate runtime credentials and reviewed privileges.
 The SQLite walkthrough does not configure those permissions. In a source

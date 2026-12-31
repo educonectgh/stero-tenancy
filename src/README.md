@@ -247,7 +247,9 @@ Construct `Permissions` with an immutable role-to-permission manifest shared by 
 
 ## Tenant frontend routing
 
-Enable the `inertia` feature for Laravel's native Inertia integration. On dedicated tenant frontend routes, run durable admission first, then `sessions.middleware(policy).protect_against_csrf()`, then `laravel::inertia::middleware`. Use a tenant session configured for these routes and apply CSRF protection consistently to every cookie-authenticated write. Keep guest routes under their own protection and avoid stacking Laravel's default web session group on these routes.
+The `inertia` feature enables Laravel Rust's native Inertia integration independently of tenancy database selection. Durable sessions and registry-backed frontend examples require database support. For the SQLite example below, keep the default features or explicitly select `features = ["sqlite", "inertia"]` when using `default-features = false`.
+
+On dedicated tenant frontend routes, run durable admission first, then `sessions.middleware(policy).protect_against_csrf()`, then `laravel::inertia::middleware`. Use a tenant session configured for these routes and apply CSRF protection consistently to every cookie-authenticated write. Keep guest routes under their own protection and avoid stacking Laravel's default web session group on these routes.
 
 Expose the request's `CsrfToken` only as a private authenticated page prop and send it as one `X-CSRF-TOKEN` header on mutations. A safe page request initializes the token for the session. It survives ordinary cookie rotation and expires with the session. Missing or incorrect tokens return 403 without consuming the session cookie. Keep safe methods read-only and keep responses out of shared caches.
 
@@ -349,9 +351,17 @@ This strict parsing rejects ambiguous aliases. A custom application key can use 
 
 ## Durable central registry (experimental)
 
-`persistent_registry::RegistryError`, `TenantMetadata`, `RegistryRevision` and
-`RegistryRecord` require no database driver. Access to these value types does
-not provide database access, authorization or tenant admission.
+`persistent_registry::RegistryError`, `TenantMetadata`, `RegistryRevision`,
+`RegistryRecord`, `TenantIdGenerator` and `BuiltinIdGenerator` require no
+database driver. Generators supply candidate identifiers. The registry enforces
+uniqueness during registration.
+
+`persistent_registry::CentralRegistry` is available without a database driver.
+Applications can use it in generic bounds such as `R: CentralRegistry`. The
+contract is sealed, and its package-managed persistent implementations require
+database support. Applications can implement `TenantRegistry` for their own
+lookup integrations. Registry access grants no tenant admission. Durable
+admission requires database support and separate tenant authorization.
 
 `persistent_registry::SqliteRegistry::create_sqlite(&verifier, path)` creates a new dedicated file under authorized central scope; `open_sqlite` reopens it without migration. Keep paths and files trusted and separate from tenant DBs. The registry supports explicit `create`, `get`, `list`, `replace_metadata`, `rotate`, `retire` and `verify_current` operations. The last three mutations use the returned record's opaque `revision()`; stale or foreign revisions fail. Retiring keeps a tombstone and excludes the record from active `TenantRegistry` lookup. `TenantMetadata` is validated nonsecret JSON, and `create_generated` accepts a configured `BuiltinIdGenerator` or custom `TenantIdGenerator` with a bounded collision-attempt count and optional namespace.
 

@@ -1,7 +1,49 @@
-use stero_tenancy::TenantId;
 use stero_tenancy::persistent_registry::{
-    RegistryError, RegistryRecord, RegistryRevision, TenantMetadata,
+    BuiltinIdGenerator, RegistryError, RegistryRecord, RegistryRevision, TenantIdGenerator,
+    TenantMetadata,
 };
+use stero_tenancy::{TenantId, TenantKeyKind};
+
+#[test]
+fn builtin_generators_produce_tenant_ids_without_a_database() {
+    for (generator, kind) in [
+        (BuiltinIdGenerator::Uuid, TenantKeyKind::Uuid),
+        (BuiltinIdGenerator::UuidV7, TenantKeyKind::Uuid),
+        (BuiltinIdGenerator::Ulid, TenantKeyKind::Ulid),
+        (
+            BuiltinIdGenerator::RandomInteger,
+            TenantKeyKind::SignedInteger,
+        ),
+        (
+            BuiltinIdGenerator::RandomString { length: 32 },
+            TenantKeyKind::Text,
+        ),
+        (
+            BuiltinIdGenerator::RandomHex { bytes: 16 },
+            TenantKeyKind::Text,
+        ),
+    ] {
+        let id: TenantId = generator.generate().unwrap();
+        assert_eq!(id.key_kind(), &kind, "generator {generator:?}");
+        assert_eq!(id.namespace(), None, "generator {generator:?}");
+    }
+}
+
+#[test]
+fn builtin_generators_reject_invalid_lengths_without_a_database() {
+    for generator in [
+        BuiltinIdGenerator::RandomString { length: 0 },
+        BuiltinIdGenerator::RandomString { length: 257 },
+        BuiltinIdGenerator::RandomHex { bytes: 0 },
+        BuiltinIdGenerator::RandomHex { bytes: 129 },
+    ] {
+        assert_eq!(
+            generator.generate(),
+            Err(RegistryError::InvalidGenerator),
+            "generator {generator:?}",
+        );
+    }
+}
 
 #[test]
 fn metadata_parses_and_exposes_application_properties() {
