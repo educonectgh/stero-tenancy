@@ -16,7 +16,12 @@ use crate::durable::DurableExecution;
 use crate::{
     AuthorityVerifier, CentralGrant, TenantGrant, TenantId,
     authority::{Credential, Mode, TenantSnapshot},
+    events::{
+        EndingTenancy, InitializingTenancy, RevertedToCentralContext, RevertingToCentralContext,
+        TenancyEnded, TenancyInitialized,
+    },
 };
+use laravel::context::Context;
 
 type Scope = Arc<Execution>;
 
@@ -24,8 +29,17 @@ struct Execution {
     credential: Credential,
     parent: Option<Scope>,
     open: AtomicBool,
+    lifecycle: Option<Arc<TenantLifecycle>>,
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     durable: Option<Arc<DurableExecution>>,
+}
+
+struct TenantLifecycle {
+    tenant: TenantId,
+    central_parent: bool,
+    started: AtomicBool,
+    ending: AtomicBool,
+    reverting: AtomicBool,
 }
 
 impl Execution {
@@ -142,11 +156,16 @@ pub async fn run_central<F: Future>(
     grant: CentralGrant,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
-    run(grant.0, operation).await
+    let scope = admit(grant.0, false)?;
+    let _close = CloseScope(scope.clone());
+    run_scoped(Some(scope.clone()), scope.parent.clone(), operation).await
 }
 
 /// Consume an independently issued tenant grant. No identifier alone can enter
 /// scope. Raw spawned tasks start unscoped and must acquire a new grant.
+/// In a Laravel context, failed initialization listeners stop execution.
+/// Listener errors without a corresponding scope error map to
+/// [`ScopeError::Unavailable`]. Teardown notifications are best effort.
 ///
 /// A tenant identifier is not a grant:
 ///
@@ -159,10 +178,106 @@ pub async fn run_tenant<F: Future>(
     grant: TenantGrant,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
-    run(grant.0, operation).await
+    run_tenant_execution(grant, notify_tenant(operation))
+        .await?
+        .map_err(|error| {
+            error
+                .downcast_ref::<ScopeError>()
+                .copied()
+                .unwrap_or(ScopeError::Unavailable)
+        })
 }
 
-async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Output, ScopeError> {
+pub(crate) async fn run_tenant_execution<F: Future>(
+    grant: TenantGrant,
+    operation: F,
+) -> Result<F::Output, ScopeError> {
+    let scope = admit(grant.0, Context::current().is_some())?;
+    let parent = scope.parent.clone();
+    let close = CloseScope(scope.clone());
+    let output = run_scoped(Some(scope.clone()), parent.clone(), operation).await;
+    drop(close);
+    if output.is_ok()
+        && let Some(lifecycle) = &scope.lifecycle
+        && lifecycle.started.load(Ordering::Acquire)
+    {
+        let tenant = &lifecycle.tenant;
+        run_scoped(parent.clone(), parent, async {
+            if lifecycle.reverting.load(Ordering::Acquire) {
+                let _ = RevertedToCentralContext {
+                    tenant: tenant.clone(),
+                }
+                .dispatch()
+                .await;
+            }
+            let _ = TenancyEnded {
+                tenant: tenant.clone(),
+            }
+            .dispatch()
+            .await;
+        })
+        .await?;
+    }
+    output
+}
+
+// Durable execution calls this only inside its admitted lease scope.
+pub(crate) async fn notify_tenant<F: Future>(operation: F) -> laravel::Result<F::Output> {
+    let scope = current()?;
+    let Some(lifecycle) = &scope.lifecycle else {
+        return Ok(operation.await);
+    };
+    lifecycle.started.store(true, Ordering::Release);
+    let result = async {
+        InitializingTenancy {
+            tenant: lifecycle.tenant.clone(),
+        }
+        .dispatch()
+        .await?;
+        scope.check_fresh()?;
+        TenancyInitialized {
+            tenant: lifecycle.tenant.clone(),
+        }
+        .dispatch()
+        .await?;
+        scope.check_fresh()?;
+        Ok(operation.await)
+    }
+    .await;
+    end_tenant_notifications().await;
+    result
+}
+
+// A pipeline calls this before closing its session. The execution boundary
+// also calls it for direct execution and when startup or initialization fails.
+pub(crate) async fn end_tenant_notifications() {
+    let Ok(scope) = current() else {
+        return;
+    };
+    let Some(lifecycle) = &scope.lifecycle else {
+        return;
+    };
+    if !lifecycle.started.load(Ordering::Acquire) || lifecycle.ending.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Teardown notifications are best effort. Listener errors cannot replace
+    // the operation result or interrupt cleanup and lease settlement.
+    let _ = EndingTenancy {
+        tenant: lifecycle.tenant.clone(),
+    }
+    .dispatch()
+    .await;
+    if lifecycle.central_parent && scope.check_fresh().is_ok() {
+        lifecycle.reverting.store(true, Ordering::Release);
+        let _ = RevertingToCentralContext {
+            tenant: lifecycle.tenant.clone(),
+        }
+        .dispatch()
+        .await;
+    }
+}
+
+fn admit(credential: Credential, notify: bool) -> Result<Scope, ScopeError> {
     credential.check_fresh()?;
     let parent = active();
     if let Some(parent) = &parent {
@@ -175,15 +290,26 @@ async fn run<F: Future>(credential: Credential, operation: F) -> Result<F::Outpu
             return Err(ScopeError::Conflict);
         }
     }
-    let scope = Arc::new(Execution {
+    let lifecycle = match &credential.mode {
+        Mode::Tenant(tenant, _) if notify => Some(Arc::new(TenantLifecycle {
+            tenant: tenant.clone(),
+            central_parent: parent
+                .as_ref()
+                .is_some_and(|parent| matches!(&parent.credential.mode, Mode::Central(_))),
+            started: AtomicBool::new(false),
+            ending: AtomicBool::new(false),
+            reverting: AtomicBool::new(false),
+        })),
+        _ => None,
+    };
+    Ok(Arc::new(Execution {
         credential,
         parent: parent.clone(),
         open: AtomicBool::new(true),
+        lifecycle,
         #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         durable: parent.as_ref().and_then(|scope| scope.durable.clone()),
-    });
-    let _close = CloseScope(scope.clone());
-    run_scoped(scope, parent, operation).await
+    }))
 }
 
 /// Poll an operation only inside the verifier's already-authorized central scope.
@@ -197,7 +323,7 @@ pub async fn within_central<F: Future>(
 ) -> Result<F::Output, ScopeError> {
     let scope = current()?;
     require_central_for(verifier)?;
-    run_scoped(scope.clone(), Some(scope), operation).await
+    run_scoped(Some(scope.clone()), Some(scope), operation).await
 }
 
 pub(crate) fn require_owner(owner: &TenantSnapshot) -> Result<(), ScopeError> {
@@ -216,7 +342,7 @@ pub async fn within_tenant<F: Future>(
 ) -> Result<F::Output, ScopeError> {
     let scope = current()?;
     owner.matches(&scope.credential)?;
-    run_scoped(scope.clone(), Some(scope), operation).await
+    run_scoped(Some(scope.clone()), Some(scope), operation).await
 }
 
 /// Return the active durable authority only through the owning lexical scope.
@@ -240,11 +366,12 @@ pub(crate) async fn with_durable_scope<F: Future>(
         credential: parent.credential.clone(),
         parent: Some(parent.clone()),
         open: AtomicBool::new(true),
+        lifecycle: parent.lifecycle.clone(),
         #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
         durable: Some(context),
     });
     let _close = CloseScope(scope.clone());
-    run_scoped(scope, Some(parent), operation).await
+    run_scoped(Some(scope), Some(parent), operation).await
 }
 
 fn check_parent(expected: Option<&Scope>) -> Result<(), ScopeError> {
@@ -272,7 +399,7 @@ impl PollContext {
 }
 
 async fn run_scoped<F: Future>(
-    scope: Scope,
+    scope: Option<Scope>,
     parent: Option<Scope>,
     operation: F,
 ) -> Result<F::Output, ScopeError> {
@@ -285,7 +412,7 @@ async fn run_scoped<F: Future>(
     // tenancy during cleanup and expose the admitted scope only during a poll.
     let mut operation = pin!(ACTIVE_SCOPE.scope(None, async move {
         poll_fn(|context| {
-            ACTIVE_SCOPE.sync_scope(Some(admitted.clone()), || operation.as_mut().poll(context))
+            ACTIVE_SCOPE.sync_scope(admitted.clone(), || operation.as_mut().poll(context))
         })
         .await
     }));
@@ -294,7 +421,9 @@ async fn run_scoped<F: Future>(
             return Poll::Ready(Err(ScopeError::Conflict));
         }
         // Already submitted native effects cannot be undone by revocation.
-        match check_parent(parent.as_ref()).and_then(|()| scope.check_fresh()) {
+        match check_parent(parent.as_ref())
+            .and_then(|()| scope.as_ref().map_or(Ok(()), |scope| scope.check_fresh()))
+        {
             Ok(()) => operation.as_mut().poll(context).map(Ok),
             Err(error) => Poll::Ready(Err(error)),
         }

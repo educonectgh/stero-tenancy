@@ -248,6 +248,7 @@ impl SqliteRegistry {
         metadata: &TenantMetadata,
     ) -> laravel::Result<RegistryRecord> {
         self.transact(async |tx| {
+            lifecycle::creating(id).await?;
             self.notify(
                 tx,
                 vec![Mutation::Tenant {
@@ -272,6 +273,15 @@ impl SqliteRegistry {
                 .validate(&self.registry_id)?;
             if row.tenant_id() != id || row.revision().number() != 1 || !row.is_active() {
                 return Err(RegistryError::CorruptRecord.into());
+            }
+            if laravel::context::Context::current().is_some() {
+                let tenant = row.tenant_id().clone();
+                // Even listen_at_dispatch listeners must wait for the registry's commit.
+                tx.after_commit(move || async move {
+                    lifecycle::created(tenant).await;
+                    Ok(())
+                })
+                .await?;
             }
             Ok(row)
         })
@@ -441,6 +451,11 @@ impl SqliteRegistry {
         if expected.number() == i64::MAX {
             return Err(RegistryError::RevisionExhausted.into());
         }
+        let kind = match change {
+            Change::Metadata(_) => TenantMutation::MetadataChanged,
+            Change::Rotate => TenantMutation::Rotated,
+            Change::Retire => TenantMutation::Retired,
+        };
         self.transact(async |tx| {
             // Validate the old row too; replacing metadata must not silently
             // repair a corrupted record or authorize a stale observation.
@@ -456,24 +471,18 @@ impl SqliteRegistry {
             if !current.is_active() || current.revision() != expected {
                 return Err(RegistryError::StaleRevision.into());
             }
-            if self.observer.is_some() {
-                let kind = match change {
-                    Change::Metadata(_) => TenantMutation::MetadataChanged,
-                    Change::Rotate => TenantMutation::Rotated,
-                    Change::Retire => TenantMutation::Retired,
-                };
-                let tenant = expected.tenant_id();
-                let mut events = vec![Mutation::Tenant {
-                    tenant: tenant.clone(),
-                    revision: expected.number() + 1,
-                    kind,
-                }];
-                if matches!(change, Change::Retire) {
-                    let previous = domains::names(tx, tenant).await?;
-                    events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
-                }
-                self.notify(tx, events).await?;
+            let tenant = expected.tenant_id();
+            let revision = expected.number() + 1;
+            let mut events = vec![Mutation::Tenant {
+                tenant: tenant.clone(),
+                revision,
+                kind,
+            }];
+            if matches!(change, Change::Retire) {
+                let previous = domains::names(tx, tenant).await?;
+                events.extend(lifecycle::diff(&[(tenant, &previous, &[])]));
             }
+            self.prepare_mutations(tx, events).await?;
             if matches!(change, Change::Retire) {
                 domains::clear(tx, expected.tenant_id()).await?;
             }
@@ -507,7 +516,7 @@ impl SqliteRegistry {
             .ok_or(RegistryError::StaleRevision)?
             .validate(&self.registry_id)?;
             if row.tenant_id() != expected.tenant_id()
-                || row.revision().number() != expected.number() + 1
+                || row.revision().number() != revision
                 || row.is_active() == matches!(change, Change::Retire)
             {
                 return Err(RegistryError::CorruptRecord.into());

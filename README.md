@@ -41,7 +41,10 @@ cargo run --locked -- list
 Look for `tenancy:install` and `tenancy:migrate` in the application command
 list. Review the provider, `src/config/tenancy.rs`, models, route module and
 six central migrations. Tenant migrations belong in `database/migrations/tenant/`.
-The standalone installer writes source files. It does not run migrations.
+The installer previews its plan in an interactive terminal. Scripts can use
+`--dry-run` or `--non-interactive --yes`. The installer publishes source files.
+Run migrations separately from the application. See the [installer guide](installer/README.md)
+for engine selection, tenant services and offline assistant guidance.
 
 ### 2. Prepare a private central database
 
@@ -141,6 +144,8 @@ Server databases require separate runtime credentials and reviewed privileges.
 The SQLite walkthrough does not configure those permissions. In a source
 checkout, see `installer/README.md` for server setup, `docs/TENANCY_CONFIG.md`
 for tenant lifecycle and `docs/TENANT_COMMANDS.md` for command authorization.
+For listener registration, payloads and dispatch order, see the
+[tenancy events guide](docs/EVENTS.md).
 Build the API reference locally with `cargo doc --locked --all-features --no-deps`.
 
 ## Release notes, security and license

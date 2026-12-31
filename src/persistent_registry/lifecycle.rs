@@ -2,7 +2,14 @@
 //! observer and must install it on each writer before sharing the handle.
 #[cfg(feature = "sqlite")]
 use super::SqliteRegistry;
-use super::{TenantId, Transaction, native::NativeRegistry};
+use super::{DomainOwner, RegistryError, TenantId, Transaction, native::NativeRegistry};
+use crate::events::{
+    CreatingDomain, CreatingTenant, DeletingDomain, DeletingTenant, DomainCreated, DomainDeleted,
+    DomainSaved, DomainUpdated, RetiringTenant, RotatingTenant, SavingDomain, SavingTenant,
+    TenantCreated, TenantDeleted, TenantRetired, TenantRotated, TenantSaved, TenantUpdated,
+    UpdatingDomain, UpdatingTenant,
+};
+use laravel::{context::Context, event};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +42,242 @@ pub enum Mutation {
     },
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct DomainOwner {
-    pub tenant: TenantId,
-    pub primary: bool,
+pub(super) type Observer = Arc<dyn Fn(Stage, &Mutation) + Send + Sync>;
+
+pub(super) async fn creating(tenant: &TenantId) -> laravel::Result<()> {
+    if Context::current().is_none() {
+        return Ok(());
+    }
+    async {
+        SavingTenant {
+            tenant: tenant.clone(),
+            revision: 1,
+        }
+        .dispatch()
+        .await?;
+        CreatingTenant {
+            tenant: tenant.clone(),
+            revision: 1,
+        }
+        .dispatch()
+        .await
+    }
+    .await
+    .map_err(|error| {
+        // Only a collision confirmed by the registry may trigger generation retries.
+        if error.downcast_ref::<RegistryError>() == Some(&RegistryError::DuplicateIdentity) {
+            let cause: Box<dyn std::error::Error + Send + Sync> = error.into();
+            std::io::Error::other(cause).into()
+        } else {
+            error
+        }
+    })
 }
 
-pub(super) type Observer = Arc<dyn Fn(Stage, &Mutation) + Send + Sync>;
+pub(super) async fn created(tenant: TenantId) {
+    dispatch_committed(TenantCreated {
+        tenant: tenant.clone(),
+        revision: 1,
+    })
+    .await;
+    dispatch_committed(TenantSaved {
+        tenant,
+        revision: 1,
+    })
+    .await;
+}
+
+impl TenantMutation {
+    pub(super) async fn dispatch_before(
+        self,
+        tenant: &TenantId,
+        revision: i64,
+    ) -> laravel::Result<()> {
+        if Context::current().is_none() {
+            return Ok(());
+        }
+        let tenant = tenant.clone();
+        match self {
+            Self::Created => creating(&tenant).await,
+            Self::MetadataChanged => {
+                SavingTenant {
+                    tenant: tenant.clone(),
+                    revision,
+                }
+                .dispatch()
+                .await?;
+                UpdatingTenant { tenant, revision }.dispatch().await
+            }
+            Self::Rotated => RotatingTenant { tenant, revision }.dispatch().await,
+            Self::Retired => {
+                RetiringTenant {
+                    tenant: tenant.clone(),
+                    revision,
+                }
+                .dispatch()
+                .await?;
+                DeletingTenant { tenant, revision }.dispatch().await
+            }
+        }
+    }
+
+    pub(super) async fn dispatch_after(self, tenant: TenantId, revision: i64) {
+        match self {
+            Self::Created => created(tenant).await,
+            Self::MetadataChanged => {
+                dispatch_committed(TenantUpdated {
+                    tenant: tenant.clone(),
+                    revision,
+                })
+                .await;
+                dispatch_committed(TenantSaved { tenant, revision }).await;
+            }
+            Self::Rotated => dispatch_committed(TenantRotated { tenant, revision }).await,
+            Self::Retired => {
+                dispatch_committed(TenantRetired {
+                    tenant: tenant.clone(),
+                    revision,
+                })
+                .await;
+                dispatch_committed(TenantDeleted { tenant, revision }).await;
+            }
+        }
+    }
+}
+
+async fn dispatch_committed(event: impl Send + Sync + 'static) {
+    // Keep listener errors and panics from turning a successful commit into a write error.
+    let result = laravel::task::spawn(event::dispatch(event)).await;
+    if let Err(error) = result
+        .map_err(laravel::Error::from)
+        .and_then(|result| result)
+    {
+        laravel::report(error);
+    }
+}
+
+pub(super) async fn prepare(
+    observer: Option<&Observer>,
+    tx: &mut Transaction<'_>,
+    events: &[Mutation],
+) -> laravel::Result<()> {
+    if Context::current().is_some() {
+        for event in events {
+            match event.clone() {
+                Mutation::Tenant {
+                    tenant,
+                    revision,
+                    kind,
+                } => {
+                    kind.dispatch_before(&tenant, revision).await?;
+                }
+                Mutation::Domain {
+                    name,
+                    before,
+                    after,
+                } => {
+                    if after.is_some() {
+                        SavingDomain {
+                            name: name.clone(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        }
+                        .dispatch()
+                        .await?;
+                    }
+                    match (&before, &after) {
+                        (None, Some(_)) => {
+                            CreatingDomain {
+                                name,
+                                before,
+                                after,
+                            }
+                            .dispatch()
+                            .await?
+                        }
+                        (Some(_), Some(_)) => {
+                            UpdatingDomain {
+                                name,
+                                before,
+                                after,
+                            }
+                            .dispatch()
+                            .await?
+                        }
+                        (Some(_), None) => {
+                            DeletingDomain {
+                                name,
+                                before,
+                                after,
+                            }
+                            .dispatch()
+                            .await?
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
+    }
+    if observer.is_some() {
+        notify(observer, tx, events.to_vec()).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn dispatch_after(events: Vec<Mutation>) {
+    for event in events {
+        match event {
+            Mutation::Tenant {
+                tenant,
+                revision,
+                kind,
+            } => {
+                kind.dispatch_after(tenant, revision).await;
+            }
+            Mutation::Domain {
+                name,
+                before,
+                after,
+            } => {
+                match (&before, &after) {
+                    (None, Some(_)) => {
+                        dispatch_committed(DomainCreated {
+                            name: name.clone(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        })
+                        .await;
+                    }
+                    (Some(_), Some(_)) => {
+                        dispatch_committed(DomainUpdated {
+                            name: name.clone(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        })
+                        .await;
+                    }
+                    (Some(_), None) => {
+                        dispatch_committed(DomainDeleted {
+                            name,
+                            before,
+                            after,
+                        })
+                        .await;
+                        continue;
+                    }
+                    (None, None) => continue,
+                }
+                dispatch_committed(DomainSaved {
+                    name,
+                    before,
+                    after,
+                })
+                .await;
+            }
+        }
+    }
+}
 
 #[cfg(feature = "sqlite")]
 impl SqliteRegistry {
@@ -61,6 +297,22 @@ impl SqliteRegistry {
         events: Vec<Mutation>,
     ) -> laravel::Result<()> {
         notify(self.observer.as_ref(), tx, events).await
+    }
+
+    pub(super) async fn prepare_mutations(
+        &self,
+        tx: &mut Transaction<'_>,
+        events: Vec<Mutation>,
+    ) -> laravel::Result<()> {
+        prepare(self.observer.as_ref(), tx, &events).await?;
+        if !events.is_empty() && Context::current().is_some() {
+            tx.after_commit(move || async move {
+                dispatch_after(events).await;
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
     }
 }
 

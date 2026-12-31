@@ -22,6 +22,143 @@ denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
 
+### Interactive installer
+
+The `stero-tenancy` binary uses the root package, lockfile and shared templates.
+Guided and Quick setup use Laravel Rust console prompts. The installer derives
+its compatibility target from the pinned Cargo dependency and its feedback
+link from Cargo repository metadata. Installation can resume after partial
+publication and preserves application edits on reinstall.
+
+Selected resources initialize independently after protected enrollment.
+Retention scheduling can retry against the same retired revision. The
+application supplies an idempotent scheduler, restricted service inputs and
+its own authorization. See the [installer guide](../installer/README.md).
+
+### E01 native event foundation
+
+The public [`events::TenantCreated`](../src/events.rs) type carries a tenant
+identity and revision. The [E01 integration tests](../tests/events.rs) exercise
+Laravel Rust 0.7.0 dispatch through two ordered listeners. A listener failure
+reaches the caller and stops delivery. Both tests passed on Rust 1.100.1
+with the default features and with all database drivers disabled.
+
+### E02–E03 native tenant and domain events
+
+The [public events module](../src/events.rs) exposes 16 Laravel Rust 0.7.0
+lifecycle definitions for tenant and domain creation, saving, updating and
+deletion.
+On Rust 1.100.1, the [event tests](../tests/events.rs) passed with default
+features and with all database drivers disabled. They covered typed domain
+ownership transitions and, with SQLite, immediate delivery of before events
+and commit or rollback handling of after events. The registry lifecycle
+regression test and strict Clippy for the event tests passed.
+
+### E04–E05 tenant creation dispatch
+
+Both registries dispatch `SavingTenant` and `CreatingTenant` after
+authorization, then `TenantCreated` and `TenantSaved` after commit. All four
+carry the actual tenant ID and revision 1. Before-listener failures abort
+creation. Laravel reports after-listener failures and creation still returns
+success. Standalone callers retain the registry observers.
+
+On Rust 1.100.1, the event tests passed for both SQLite registry
+implementations, including committed visibility, listener rejection,
+duplicate IDs, failed commits, generated IDs and standalone creation.
+The persistent registry, lifecycle and native SQLite registry tests,
+strict Clippy for the library and event tests, and `git diff --check` passed.
+
+### E06–E07 tenant mutation dispatch
+
+Both registries dispatch `SavingTenant` and `UpdatingTenant` before a
+metadata update, then `TenantUpdated` and `TenantSaved` after commit.
+Rotation pairs `RotatingTenant` with `TenantRotated`, and retirement pairs
+`RetiringTenant` with `TenantRetired`. Before listeners receive the
+proposed revision and can abort the mutation. After listeners receive the
+persisted revision, and Laravel reports their failures after commit.
+Standalone observers remain available. Native after-event delivery follows
+journal confirmation and release of the protection lock.
+
+### Tenant logical deletion events
+
+Both registries dispatch `DeletingTenant` after `RetiringTenant` and
+`TenantDeleted` after the committed `TenantRetired` notification.
+A `DeletingTenant` listener can reject retirement before the registry
+writes the tombstone or removes domain bindings. `TenantDeleted` carries
+the persisted tombstone revision. Physical resource cleanup is separate.
+The events suite passed all 10 tests on Rust 1.100.1. The standalone and
+native SQLite tests cover listener rejection, commit failure and delivery
+after commit. [Regression tests](../tests/events.rs)
+
+### E08–E09 domain mutation dispatch
+
+Both registries use the same normalized domain diff for observers and
+Laravel events. Creation delivers `SavingDomain` and `CreatingDomain`
+before commit, then `DomainCreated` and `DomainSaved`. Updates deliver
+`SavingDomain` and `UpdatingDomain` before commit, then `DomainUpdated`
+and `DomainSaved`. A transfer produces one update with both owners, and
+each other primary-status change produces its own update. Removal,
+including tenant retirement, pairs `DeletingDomain` with `DomainDeleted`.
+Unchanged domains emit no events.
+
+Before-listener rejection rolls back the full transaction. After events
+require a successful commit and, for the native registry, journal
+confirmation and protection lock release. Laravel reports after-listener
+failures while the registry returns the committed result. Standalone
+observers continue to receive the domain diff.
+
+On Rust 1.100.1, the shared event tests passed for both SQLite registry
+implementations, including stale revisions, failed commits and observer
+delivery. The domain, lifecycle and native SQLite registry regression
+tests, strict Clippy, affected Rust formatting and `git diff --check`
+also passed.
+
+### E12–E13 tenant execution dispatch
+
+An authorized pipeline in a Laravel Rust 0.7.0 application dispatches
+`InitializingTenancy`, `TenancyInitialized` and `BootstrappingTenancy`,
+then `TenancyBootstrapped` after activation succeeds and before the handler
+runs. Each event carries the active tenant ID and runs immediately even
+inside a transaction. The pipeline rechecks freshness after each dispatch.
+Listener rejection or lost freshness prevents the handler and uses the
+existing reverse-order cleanup. Standalone pipelines continue to use
+synchronous observers. This increment defined the four ending and
+restoration event types.
+
+At this increment, dispatch covered configured HTTP ingress, guarded
+jobs and queued projection delivery when a pipeline was configured.
+
+On Rust 1.100.1, the bootstrap suite passed 4 tests and the events suite
+passed 10 tests with default features and 3 with no default features.
+Strict Clippy for the library and both test targets, affected Rust
+formatting and `git diff --check` passed.
+
+### E14–E15 execution teardown and direct dispatch
+
+Authorized local and durable tenant executions dispatch initialization
+events at scope entry. Durable initialization waits for lease acquisition.
+Only pipelines dispatch bootstrap events. Ending and any central
+reversion notification precede resource cleanup. The central after-event
+requires a restored central parent, and `TenancyEnded` runs after the
+tenant scope exits and durable lease settlement has been attempted.
+Unscoped callers and same-tenant nesting do not report central restoration.
+
+Teardown listener errors preserve the execution result and allow cleanup
+and lease settlement to continue. Cancellation and panic retain
+synchronous pipeline cleanup without asynchronous delivery guarantees.
+Standalone execution continues without Laravel listeners.
+
+### E16 event documentation and examples
+
+The developer guide documents all 28 public events, their payloads and
+dispatch order, listener failure behavior, and registration with Laravel
+Rust. It includes the logical deletion pair and identifies fleet domain
+activation as a separate path that still lacks dispatch. [Events guide](EVENTS.md)
+
+On Rust 1.100.1, the registration doctest passed once with default features
+and once with no default features. All 10 event integration tests passed.
+[Registration doctest](../src/events.rs) · [Integration tests](../tests/events.rs)
+
 ### R09 independent server builds · 2026-12-31
 
 Isolated `postgres` and `mysql` builds resolve their selected driver and

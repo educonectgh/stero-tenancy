@@ -1,5 +1,10 @@
 //! Ordered, execution-local activation. Reversion must also work during Drop.
-use crate::{AuthorityVerifier, ScopeError, TenantGrant, TenantId, current_tenant, run_tenant};
+use crate::{
+    AuthorityVerifier, ScopeError, TenantGrant, TenantId, TenantSnapshot, current_tenant,
+    events::{BootstrappingTenancy, TenancyBootstrapped},
+    scope::{end_tenant_notifications, notify_tenant, run_tenant_execution},
+};
+use laravel::context::Context;
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -108,7 +113,17 @@ impl Pipeline {
         grant: TenantGrant,
         handler: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<T> {
-        run_tenant(grant, self.run_current(handler)).await??
+        run_tenant_execution(grant, async {
+            self.current_owner()?;
+            notify_tenant(self.run_current(handler)).await??
+        })
+        .await?
+    }
+
+    fn current_owner(&self) -> Result<TenantSnapshot, ScopeError> {
+        let owner = self.verifier.snapshot_tenant(&current_tenant()?)?;
+        owner.require_current()?;
+        Ok(owner)
     }
 
     pub(crate) async fn run_current<T, E>(
@@ -116,8 +131,7 @@ impl Pipeline {
         handler: impl Future<Output = Result<T, E>>,
     ) -> laravel::Result<Result<T, E>> {
         let id = current_tenant()?;
-        let owner = self.verifier.snapshot_tenant(&id)?;
-        owner.require_current()?;
+        let owner = self.current_owner()?;
         let mut run = Session {
             pipeline: self,
             id,
@@ -126,6 +140,15 @@ impl Pipeline {
         };
         let result = async {
             run.emit(Event::Initializing)?;
+            if Context::current().is_some() {
+                owner.require_current()?;
+                BootstrappingTenancy {
+                    tenant: run.id.clone(),
+                }
+                .dispatch()
+                .await?;
+                owner.require_current()?;
+            }
             let mut selected = Vec::new();
             for step in &self.steps {
                 if !step.extension.selected(&run.id) {
@@ -153,12 +176,21 @@ impl Pipeline {
             }
             run.emit(Event::Ready)?;
             owner.require_current()?;
+            if Context::current().is_some() {
+                TenancyBootstrapped {
+                    tenant: run.id.clone(),
+                }
+                .dispatch()
+                .await?;
+                owner.require_current()?;
+            }
             let value = handler.await;
             owner.require_current()?;
             Ok::<_, laravel::Error>(value)
         }
         .await;
         let failed = !matches!(&result, Ok(Ok(_)));
+        end_tenant_notifications().await;
         run.close(failed.then_some(Event::Failed))?;
         owner.require_current()?;
         result

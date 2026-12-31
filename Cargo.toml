@@ -4,6 +4,7 @@ version = "0.1.0-alpha.1"
 description = "Multi-tenancy for Laravel Rust with a central tenant registry, scoped execution and dedicated tenant databases"
 readme = "README.md"
 documentation = "https://docs.rs/stero-tenancy"
+repository = "https://github.com/educonectgh/rust-tenancy-lab"
 keywords = ["laravel", "tenancy", "multitenancy", "multi-tenant", "tenant-isolation"]
 categories = ["web-programming", "database"]
 license = "MIT OR Apache-2.0"
@@ -13,6 +14,7 @@ include = [
     # The native registry's unit tests include this fixture directly.
     "/tests/support/native_writer.rs",
     "/README.md", "/CHANGELOG.md", "/SECURITY.md",
+    "/build.rs",
     "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
 ]
 edition = "2024"
@@ -34,7 +36,10 @@ required-features = ["installer"]
 
 [features]
 default = ["sqlite"]
-installer = ["dep:proc-macro2", "dep:syn", "dep:tempfile"]
+installer = [
+    "dep:dotenvy", "dep:proc-macro2", "dep:serde",
+    "dep:sha2", "dep:syn", "dep:tempfile", "dep:toml_edit",
+]
 native-schema = ["laravel/database"]
 # Select shared persistence dependencies without selecting a Laravel database driver.
 persistence-deps = [
@@ -68,9 +73,11 @@ mysql = [
 ]
 
 [dependencies]
+dotenvy = { version = "=0.15.7", optional = true }
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
 syn = { version = "=2.0.119", features = ["full", "visit"], optional = true }
 tempfile = { version = "=3.27.0", optional = true }
+toml_edit = { version = "=0.25.22", optional = true }
 sha2 = { version = "=0.11.3", optional = true }
 subtle = { version = "=2.6.1", optional = true }
 rustix = { version = "=1.1.6", features = ["fs", "process"], optional = true }
@@ -91,6 +98,9 @@ uuid = { version = "=1.29.3", default-features = false }
 tempfile = "3.27"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tower = { version = "=0.5.3", features = ["util"] }
+
+[build-dependencies]
+toml_edit = { version = "=0.25.22", optional = true }
 
 [[example]]
 name = "tenant_report"

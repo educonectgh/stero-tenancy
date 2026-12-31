@@ -4,7 +4,9 @@
 
 This single private repository contains the preserved research and will evolve into the actual original Rust-native tenancy package for Laravel Rust. The human project owner retains authority over major architecture, dependency policy, licensing, publication and production migration decisions.
 
-Achieve functional parity with identified Stancl Tenancy v3 and v4 behavior while using idiomatic Rust. Do not perform a PHP-to-Rust port or adopt another tenancy package as our architecture by default. Prefer native Laravel Rust capabilities and justified dependencies.
+Achieve functional parity with identified Stancl Tenancy v3 and v4 behavior while using idiomatic Rust. Do not perform a PHP-to-Rust port or adopt another tenancy package as our architecture by default.
+
+Stero Tenancy is a Laravel Rust package. Check the pinned Laravel Rust version's documentation and source before designing an integration. Reuse Laravel Rust APIs, conventions and extension points wherever they meet the requirement. Build or adopt a different solution only when Laravel lacks the capability or a concrete requirement calls for a different approach. Document the gap or tradeoff when introducing a parallel implementation.
 
 ## Local verification and Git workflow
 
@@ -17,6 +19,8 @@ Keep updates and test summaries concise. Read detailed logs only to diagnose fai
 Use Conventional Commits, including for merges and amendments. Every message must include `[skip ci]`. Husky appends it when missing. Ordinary hosted CI stays disabled. Never bypass hooks with `HUSKY=0`, `--no-verify`, temporary removal or alternate Git configuration. Fix failures at their source and preserve correctness, tenant isolation and data integrity. See the [verification guide](tests/README.md).
 
 ## Practical workflow
+
+For ongoing tenancy work, start with the [current handoff](docs/HANDOFF.md) for the next task and the owner's preferred workflow.
 
 Keep user-facing replies brief. Lead with the result and include only material blockers, decisions, or next steps.
 

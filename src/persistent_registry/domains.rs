@@ -3,6 +3,7 @@ use super::RegistryError;
 #[cfg(feature = "sqlite")]
 use super::{
     RegistryRecord, RegistryRevision, SqliteRegistry, StoredRecord, TenantId, Transaction, db,
+    lifecycle,
 };
 
 #[cfg(feature = "sqlite")]
@@ -201,14 +202,12 @@ impl SqliteRegistry {
             .collect::<Result<Vec<_>, _>>()?;
         self.transact(async |tx| {
             let record = bump(tx, owner).await?;
-            if self.observer.is_some() {
-                let previous = names(tx, owner.tenant_id()).await?;
-                self.notify(
-                    tx,
-                    super::lifecycle::diff(&[(owner.tenant_id(), &previous, &domains)]),
-                )
-                .await?;
-            }
+            let previous = names(tx, owner.tenant_id()).await?;
+            self.prepare_mutations(
+                tx,
+                lifecycle::diff(&[(owner.tenant_id(), &previous, &domains)]),
+            )
+            .await?;
             clear(tx, owner.tenant_id()).await?;
             write(tx, owner.tenant_id(), &domains).await?;
             Ok(record)
@@ -275,18 +274,16 @@ impl SqliteRegistry {
                 .iter()
                 .position(|s| s == &domain)
                 .ok_or(RegistryError::DomainConflict)?;
-            let before = self.observer.as_ref().map(|_| (old.clone(), new.clone()));
+            let (source_names, target_names) = (old.clone(), new.clone());
             new.push(old.remove(index));
-            if let Some((source_names, target_names)) = before {
-                self.notify(
-                    tx,
-                    super::lifecycle::diff(&[
-                        (from.tenant_id(), &source_names, &old),
-                        (to.tenant_id(), &target_names, &new),
-                    ]),
-                )
-                .await?;
-            }
+            self.prepare_mutations(
+                tx,
+                lifecycle::diff(&[
+                    (from.tenant_id(), &source_names, &old),
+                    (to.tenant_id(), &target_names, &new),
+                ]),
+            )
+            .await?;
             clear(tx, from.tenant_id()).await?;
             clear(tx, to.tenant_id()).await?;
             write(tx, from.tenant_id(), &old).await?;

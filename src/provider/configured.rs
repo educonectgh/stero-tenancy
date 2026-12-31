@@ -505,7 +505,7 @@ struct Extension {
 /// ```
 #[derive(Default)]
 pub struct ConfiguredTenancyProvider {
-    native: Option<crate::durable::NativeAdmission>,
+    pub(super) native: Option<crate::durable::NativeAdmission>,
     extensions: Vec<Extension>,
     ingress: Vec<Box<Factory>>,
     installer: Option<super::Installer>,
@@ -673,6 +673,44 @@ impl ConfiguredTenancyProvider {
             app.instance(service);
             Ok(())
         })
+    }
+
+    /// Bind only the requested adapters to this provider's protected store.
+    /// Sessions use the same fenced store, even if cache access is disabled.
+    #[cfg(unix)]
+    pub async fn tenant_resources(
+        self,
+        name: &str,
+        cache: bool,
+        disk_root: Option<&std::path::Path>,
+        session: Option<(laravel::crypt::Encrypter, std::time::Duration)>,
+    ) -> laravel::Result<Self> {
+        let manager = self.native.as_ref().ok_or(ScopeError::Missing)?;
+        let services = manager
+            .central(async {
+                super::installed::Services::resources(manager, name, cache, disk_root, session)
+            })
+            .await?;
+        let mut provider = self;
+        if let Some(store) = services.store {
+            provider = provider.extension(Facility::Cache, name, move |app, _| {
+                app.instance(store.clone());
+                Ok(())
+            });
+        }
+        if let Some(disk) = services.disk {
+            provider = provider.extension(Facility::Filesystem, name, move |app, _| {
+                app.instance(disk.clone());
+                Ok(())
+            });
+        }
+        if let Some(sessions) = services.sessions {
+            provider = provider.extension(Facility::Sessions, name, move |app, _| {
+                app.instance(sessions.clone());
+                Ok(())
+            });
+        }
+        Ok(provider)
     }
 
     pub async fn resources(self, name: &str, root: &std::path::Path) -> laravel::Result<Self> {

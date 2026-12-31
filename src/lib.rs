@@ -5,6 +5,7 @@
 
 pub mod audit;
 mod authority;
+pub mod events;
 mod identity;
 mod model;
 mod registry;

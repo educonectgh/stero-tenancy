@@ -32,22 +32,48 @@ fn mysql() -> MySqlOptions {
         .ssl_mode(SslMode::Disable)
 }
 fn connection(name: &str, report: bool) -> ConnectionConfig {
+    let role = if name == "school75_b_db" {
+        "school75_b"
+    } else {
+        "school75_a"
+    };
     if adapter() == DatabaseAdapter::Postgres {
         let mut options = pg().database(name);
         if report {
-            options = options.username("school75_a").password("fixture-report");
+            options = options.username(role).password("fixture-report");
         }
         return ConnectionConfig::postgres(options);
     }
     let mut options = mysql().database(name);
     if report {
-        options = options.username("school75_a").password("fixture-report");
+        options = options.username(role).password("fixture-report");
     }
     if adapter() == DatabaseAdapter::MySql {
         ConnectionConfig::mysql(options)
     } else {
         ConnectionConfig::mariadb(options)
     }
+}
+#[cfg(test)]
+pub async fn second_report() -> Result<ConnectionConfig> {
+    let db = admin("school75_b_db")?;
+    if adapter() == DatabaseAdapter::Postgres {
+        db.query("GRANT SELECT ON public.records TO school75_b")
+            .unprepared()
+            .await?;
+        db.query("ALTER ROLE school75_b LOGIN PASSWORD 'fixture-report'")
+            .unprepared()
+            .await?;
+    } else {
+        db.query("GRANT SELECT ON school75_b_db.records TO 'school75_b'@'%'")
+            .unprepared()
+            .await?;
+        db.query("ALTER USER 'school75_b'@'%' IDENTIFIED BY 'fixture-report' ACCOUNT UNLOCK")
+            .unprepared()
+            .await?;
+    }
+    db.close().await;
+    Ok(connection("school75_b_db", true))
 }
 pub fn databases() -> [ConnectionConfig; 3] {
     ["school75_central", "school75_a_db", "school75_b_db"].map(|name| connection(name, false))

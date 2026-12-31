@@ -514,7 +514,11 @@ Add public API documentation and tests as resource behavior is introduced.
 
 ### Tenant and domain notifications (CTX-09)
 
-Install `SqliteRegistry::with_observer` once on each trusted writer before sharing it. The callback receives `Stage::Before` for a proposed mutation and `Stage::Committed` via Laravel's outermost transaction after-commit hook. A failed attempt may have a Before event only. Never use Before for an irreversible effect. A generated-ID collision may produce another attempt. Concurrent mutations can deliver committed batches out of database commit order, even on the same registry handle. Laravel returns the connection to the pool before running after-commit callbacks. Delivery is best effort, with no event retry or durable delivery. A crash can lose a committed notification. Do not replay the mutation on listener failure.
+Register native Laravel listeners with `Application::configure().with_events(...)`
+for typed tenant, domain and execution events. See the [tenancy events guide](../docs/EVENTS.md)
+for payloads, dispatch order and listener examples.
+
+For per-writer callbacks, install `SqliteRegistry::with_observer` once on each trusted writer before sharing it. The callback receives `Stage::Before` for a proposed mutation and `Stage::Committed` via Laravel's outermost transaction after-commit hook. A failed attempt may have a Before event only. Never use Before for an irreversible effect. A generated-ID collision may produce another attempt. Concurrent mutations can deliver committed batches out of database commit order, even on the same registry handle. Laravel returns the connection to the pool before running after-commit callbacks. Delivery is best effort, with no event retry or durable delivery. A crash can lose a committed notification. Do not replay the mutation on listener failure.
 
 Tenant events carry the ID, proposed revision and mutation kind, without metadata or credentials. Retirement is the logical delete. Domain events give normalized names and old/new owners with primary flags. Absence on either side denotes creation or deletion. A transfer is one ownership change. Events within a batch follow tenant then lexical domain order, with all Before calls preceding any Committed calls. Unchanged bindings produce no domain events.
 

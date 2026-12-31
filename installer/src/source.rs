@@ -19,12 +19,12 @@ const CONFIG: &str = "
         .with_config(tenancy_config::configure)";
 const MODULE: &str = "
 #[path = \"config/tenancy.rs\"]
-mod tenancy_config;
+pub(crate) mod tenancy_config;
 ";
 
 /// The published models and routes are sibling modules of the managed config
 /// in either supported entry point. Never replace an existing declaration.
-pub fn register_published_modules(source: &str) -> Result<String, &'static str> {
+pub fn register_published_modules(source: &str, models: bool) -> Result<String, &'static str> {
     let file = syn::parse_file(source).map_err(|_| "cannot parse application source")?;
     let newline = if source.contains("\r\n") {
         "\r\n"
@@ -37,6 +37,9 @@ pub fn register_published_modules(source: &str) -> Result<String, &'static str> 
         ("tenancy_domain_model", "models/domain.rs"),
         ("tenant_routes", "routes/tenant.rs"),
     ] {
+        if !models && name != "tenant_routes" {
+            continue;
+        }
         let modules = file
             .items
             .iter()
@@ -83,6 +86,32 @@ pub fn check_published(source: &str, symbol: &str, model: bool) -> Result<(), &'
         );
     }
     Ok(())
+}
+
+pub fn matches_key(source: &str, symbol: &str, key: &str) -> bool {
+    let Ok(file) = syn::parse_file(source) else {
+        return false;
+    };
+    let expected = if symbol == "Tenant" {
+        "TenantModel"
+    } else {
+        "TenantDomain"
+    };
+    let mut keys = file.items.iter().filter_map(|item| {
+        let Item::Impl(i) = item else { return None };
+        let Type::Path(target) = i.self_ty.as_ref() else {
+            return None;
+        };
+        if !target.path.is_ident(symbol) || i.trait_.as_ref()?.1.segments.last()?.ident != expected
+        {
+            return None;
+        }
+        i.items.iter().find_map(|item| match item {
+            syn::ImplItem::Type(t) if t.ident == "Key" => Some(&t.ty),
+            _ => None,
+        })
+    });
+    matches!(keys.next(),Some(Type::Path(ty)) if ty.path.is_ident(key)) && keys.next().is_none()
 }
 
 pub fn check_config(source: &str) -> Result<(), &'static str> {
