@@ -50,7 +50,7 @@ quick() {
 }
 
 revision() {
-    local tree cache export_dir
+    local tree cache
     tree=$(git rev-parse --verify "$1^{tree}")
     mode="$level $*"
     stage="exporting $tree"

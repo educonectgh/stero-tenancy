@@ -381,6 +381,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         let output = success(
             Command::new(&runner)
                 .arg(name)
+                // The unoptimized HTTP and job futures need more than the
+                // default test-thread stack with both server drivers enabled.
+                .env("RUST_MIN_STACK", "8388608")
                 .current_dir(root)
                 .output()
                 .unwrap(),
