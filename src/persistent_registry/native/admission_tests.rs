@@ -658,7 +658,8 @@ async fn server_provisioning(
     admission: &crate::durable::NativeAdmission,
 ) -> laravel::Result<()> {
     use crate::database::{
-        MySqlFlavor, MySqlProvisioner, NativeServer, PostgresProvisioner, ServerAllocation,
+        MySqlFlavor, NativeMySqlProvisioner, NativePostgresProvisioner, NativeServer,
+        ServerAllocation,
         maintenance::{Migration, TenantMigrations},
     };
     use crate::persistent_registry::fleet::NativePool;
@@ -677,7 +678,7 @@ async fn server_provisioning(
     };
     let password = std::env::var("TENANCY_PROVISION_TEST_PASSWORD")?;
     let backend = match engine.as_str() {
-        "postgres" => NativeServer::Postgres(PostgresProvisioner::native(
+        "postgres" => NativeServer::Postgres(NativePostgresProvisioner::native(
             admission,
             PostgresOptions::new()
                 .host("127.0.0.1")
@@ -696,7 +697,7 @@ async fn server_provisioning(
             } else {
                 (MySqlFlavor::MariaDb, "TENANCY_TENANT_MARIA_PORT")
             };
-            NativeServer::MySql(MySqlProvisioner::native(
+            NativeServer::MySql(NativeMySqlProvisioner::native(
                 admission,
                 flavor,
                 MySqlOptions::new()

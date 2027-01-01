@@ -12,13 +12,15 @@ mod mysql;
 #[cfg(feature = "mysql")]
 mod mysql_provisioning;
 #[cfg(feature = "mysql")]
-pub use mysql_provisioning::{MySqlProvisioner, MySqlProvisioningError};
+pub use mysql_provisioning::{MySqlProvisioner, MySqlProvisioningError, NativeMySqlProvisioner};
 #[cfg(feature = "postgres")]
 mod postgres;
 #[cfg(feature = "postgres")]
 mod postgres_provisioning;
 #[cfg(feature = "postgres")]
-pub use postgres_provisioning::{PostgresProvisioner, ProvisioningError};
+pub use postgres_provisioning::{
+    NativePostgresProvisioner, PostgresProvisioner, ProvisioningError,
+};
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 mod server;
 #[cfg(feature = "mysql")]

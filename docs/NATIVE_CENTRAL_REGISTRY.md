@@ -155,8 +155,13 @@ Queue, HTTP and console provider selection remain unchanged.
 
 In matching central scope, open `persistent_registry::fleet::NativePool`
 with the same `NativeAdmission` and either `SqliteFiles::native` or a
-`database::NativeServer` wrapping `PostgresProvisioner::native` or
-`MySqlProvisioner::native`. A server backend binds one immutable allocation.
+`database::NativeServer` wrapping a provisioner created with
+`database::NativePostgresProvisioner::native` or
+`database::NativeMySqlProvisioner::native`. Use those aliases in native type
+annotations under the respective `postgres` and `mysql` features, with or
+without `sqlite`. The generic provisioner types default to `SqliteRegistry`
+when `sqlite` is enabled and require a registry type argument in server-only
+type annotations. A server backend binds one immutable allocation.
 Use a dedicated admin connection and a preconfigured restricted login.
 The host remains responsible for granting application table privileges.
 

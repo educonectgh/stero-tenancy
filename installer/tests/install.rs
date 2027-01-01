@@ -204,6 +204,47 @@ async fn execute(
     }
 }
 
+#[test]
+fn native_provisioner_annotations_compile_with_and_without_sqlite() {
+    let probe = r#"
+use laravel::config::database::DRIVEROptions;
+use stero_tenancy::{
+    TenancyManager,
+    database::{NativeDRIVERProvisioner, DRIVERProvisioner, ServerAllocation},
+    persistent_registry::native::NativeRegistry,
+};
+
+pub fn provisioner(
+    admission: &TenancyManager,
+    admin: DRIVEROptions,
+    allocation: ServerAllocation,
+) -> laravel::Result<NativeDRIVERProvisioner> {
+    let native: NativeDRIVERProvisioner =
+        DRIVERProvisioner::native(admission, FLAVORadmin, "fixture_", "_db", allocation)?;
+    let explicit: DRIVERProvisioner<NativeRegistry> = native;
+    Ok(explicit)
+}
+"#;
+    for (feature, driver, flavor) in [
+        ("postgres", "Postgres", ""),
+        (
+            "mysql",
+            "MySql",
+            "stero_tenancy::database::MySqlFlavor::MySql, ",
+        ),
+    ] {
+        let source = probe.replace("DRIVER", driver).replace("FLAVOR", flavor);
+        for sqlite in ["", r#", "sqlite""#] {
+            let features = format!("\"{feature}\"{sqlite}");
+            let dir = feature_fixture(&features);
+            let root = dir.path();
+            fs::write(root.join("src/lib.rs"), &source).unwrap();
+            cargo(root, &["check", "--offline", "--lib"]);
+            println!("Native provisioner annotations compile with [{features}]");
+        }
+    }
+}
+
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),

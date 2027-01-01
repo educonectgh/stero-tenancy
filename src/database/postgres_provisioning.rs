@@ -10,6 +10,7 @@ use super::{
     server::{valid_host, verified_transport},
     *,
 };
+use crate::persistent_registry::native::NativeRegistry;
 #[cfg(feature = "sqlite")]
 use crate::persistent_registry::{DatabaseOperation, Recorded};
 #[cfg(feature = "sqlite")]
@@ -20,9 +21,10 @@ use std::fmt;
 /// Offline structural administration with an independent PostgreSQL principal.
 /// The operator controls the server, grants outside these databases, login
 /// creation, and any reconciliation after interrupted native operations.
+/// Use [NativePostgresProvisioner] with the native registry.
 pub struct PostgresProvisioner<
     #[cfg(feature = "sqlite")] R = SqliteRegistry,
-    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+    #[cfg(not(feature = "sqlite"))] R,
 > {
     registry: Arc<R>,
     verifier: AuthorityVerifier,
@@ -30,6 +32,9 @@ pub struct PostgresProvisioner<
     targets: HashMap<TenantId, Target>,
     template: String,
 }
+
+/// PostgreSQL provisioner backed by the native registry with or without SQLite.
+pub type NativePostgresProvisioner = PostgresProvisioner<NativeRegistry>;
 
 struct Target {
     name: String,
@@ -121,7 +126,7 @@ impl PostgresProvisioner {
     }
 }
 
-impl PostgresProvisioner<crate::persistent_registry::native::NativeRegistry> {
+impl PostgresProvisioner<NativeRegistry> {
     /// Bind one immutable allocation to the admission store and its verifier.
     pub fn native(
         admission: &NativeAdmission,
@@ -143,10 +148,7 @@ impl PostgresProvisioner<crate::persistent_registry::native::NativeRegistry> {
         )
     }
 
-    pub(super) fn binding(
-        &self,
-        store: &Arc<crate::persistent_registry::native::NativeRegistry>,
-    ) -> laravel::Result<String> {
+    pub(super) fn binding(&self, store: &Arc<NativeRegistry>) -> laravel::Result<String> {
         if !Arc::ptr_eq(store, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }

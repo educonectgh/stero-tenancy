@@ -9,6 +9,7 @@ use super::{
     server::{valid_host, verified_transport},
     *,
 };
+use crate::persistent_registry::native::NativeRegistry;
 #[cfg(feature = "sqlite")]
 use crate::persistent_registry::{DatabaseOperation, Recorded};
 #[cfg(feature = "sqlite")]
@@ -20,9 +21,10 @@ use std::fmt;
 /// separate restricted accounts at '%' before provisioning. Keep accounts
 /// exclusively bound to their allocations and grant access to application
 /// tables individually. The ownership table is reserved for the admin.
+/// Use [NativeMySqlProvisioner] with the native registry.
 pub struct MySqlProvisioner<
     #[cfg(feature = "sqlite")] R = SqliteRegistry,
-    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+    #[cfg(not(feature = "sqlite"))] R,
 > {
     registry: Arc<R>,
     verifier: AuthorityVerifier,
@@ -30,6 +32,9 @@ pub struct MySqlProvisioner<
     admin: MySqlOptions,
     targets: HashMap<TenantId, Target>,
 }
+
+/// MySQL or MariaDB provisioner backed by the native registry with or without SQLite.
+pub type NativeMySqlProvisioner = MySqlProvisioner<NativeRegistry>;
 
 struct Target {
     database: String,
@@ -124,7 +129,7 @@ impl MySqlProvisioner {
     }
 }
 
-impl MySqlProvisioner<crate::persistent_registry::native::NativeRegistry> {
+impl MySqlProvisioner<NativeRegistry> {
     /// Bind one immutable allocation to the admission store and its verifier.
     pub fn native(
         admission: &NativeAdmission,
@@ -148,10 +153,7 @@ impl MySqlProvisioner<crate::persistent_registry::native::NativeRegistry> {
         )
     }
 
-    pub(super) fn binding(
-        &self,
-        store: &Arc<crate::persistent_registry::native::NativeRegistry>,
-    ) -> laravel::Result<String> {
+    pub(super) fn binding(&self, store: &Arc<NativeRegistry>) -> laravel::Result<String> {
         if !Arc::ptr_eq(store, &self.registry) {
             return Err(ScopeError::Conflict.into());
         }

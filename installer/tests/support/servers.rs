@@ -1,7 +1,7 @@
 use super::*;
 use laravel::config::database::{MySqlOptions, PostgresOptions, SslMode};
 use stero_tenancy::database::{
-    MySqlFlavor, MySqlProvisioner, NativeServer, PostgresProvisioner, ServerAllocation,
+    MySqlFlavor, NativeMySqlProvisioner, NativePostgresProvisioner, NativeServer, ServerAllocation,
 };
 
 pub fn adapter() -> DatabaseAdapter {
@@ -120,7 +120,7 @@ pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServ
         allocation_id: Uuid::from_u128(if letter == "a" { 751 } else { 752 }),
     };
     if adapter() == DatabaseAdapter::Postgres {
-        Ok(NativeServer::Postgres(PostgresProvisioner::native(
+        Ok(NativeServer::Postgres(NativePostgresProvisioner::native(
             manager,
             pg(),
             "school75_",
@@ -133,7 +133,7 @@ pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServ
         } else {
             MySqlFlavor::MariaDb
         };
-        Ok(NativeServer::MySql(MySqlProvisioner::native(
+        Ok(NativeServer::MySql(NativeMySqlProvisioner::native(
             manager,
             flavor,
             mysql().database("mysql"),
