@@ -19,7 +19,6 @@ pub const GEN_PATH: &str = "src/generators/tenant_id_generator.rs";
 const RECORD: &str = ".tenancy/installation.json";
 pub const PENDING: &str = ".tenancy/installation.pending.json";
 const REFERENCE: &str = "docs/tenancy/application.md";
-const UPSTREAM: &str = env!("CARGO_PKG_REPOSITORY");
 const TASKS: &[(&str, &str, &str)] = &[
     (
         "core",
@@ -334,11 +333,9 @@ impl Record {
             let id = format!("tenancy-{name}");
             reference.push_str(&format!("- {id} — {description}\n"));
             let help = if name == "feedback" {
-                format!(
-                    "Confirm the installed project's upstream at {UPSTREAM}/issues. After showing the sanitized draft, ask “This behavior appears to be missing. Would you like me to open this GitHub issue for the maintainers?” Wait for an affirmative answer. If declined, continue without posting. If approved, submit only the reviewed draft and return the issue link."
-                )
+                "Ask the developer to provide the upstream issue tracker. If none is available, return the sanitized draft for the developer to share. After confirming the tracker and showing the draft, wait for explicit developer approval before posting. If approved, submit only the reviewed draft and return the issue link."
             } else {
-                "If requested behavior is missing, consult tenancy-feedback. Never post without explicit approval.".into()
+                "If requested behavior is missing, consult tenancy-feedback. Never post without explicit approval."
             };
             let skill = format!(
                 "---\nname: {id}\ndescription: {description}\n---\n\n# {description}\n\nRead {REFERENCE} and check {CONFIG_PATH} first.\n\n{summary}\n\n{body}\n\n{help}\n"

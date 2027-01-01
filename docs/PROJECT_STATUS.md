@@ -13,12 +13,39 @@ Cache and sessions used process memory. Private files used temporary Unix
 directories. Laravel's database queue used the selected server. Guarded
 ID jobs used a test broker with durable server receipts. The installed
 queue still requires SQLite. The installer still enables it when that
-transport is selected. Publication remains disabled.
+transport is selected.
+
+## Resource synchronization events · 2027-01-01
+
+The [event guide](EVENTS.md#resource-synchronization) covers all seven
+synchronization event types, bringing the public event count to 55. The
+five additions report committed attach, detach, soft delete, force delete
+and restore, plus deletion observations at the origin and after destination
+acknowledgment. The shared projection path serves both registries and uses
+Laravel Rust 0.7.0 post-commit dispatch. It keeps the existing two events,
+journal, revision fences, claims and projection callback contract.
+
+SQLite fixtures cover payloads, authorization denial, stale revisions,
+deferred commit failure, manual acknowledgment, queued purge settlement,
+listener failure and duplicate delivery. The [native admission fixture](../src/persistent_registry/native/admission_tests.rs)
+also passed on disposable PostgreSQL 18.7, MySQL 9.7.4.1 and MariaDB 12.3.4
+with Rust 1.100.1. Each server run verified all five event types and their
+payloads through detach, reattach, soft deletion, restoration and purge.
+The server runs checked destination deletion through manual acknowledgment
+and Laravel queue delivery. For queued soft deletion and purge, an independent
+registry connection observed the claim during the apply callback. Inside the
+deletion listener, the claim was gone and the link held the acknowledged
+version. Fresh jobs replaying both versions reached the sync policy without
+reapplying either deletion or emitting a duplicate event. Repeated manual
+acknowledgments also emitted no duplicate events. The queue transport was SQLite.
+The focused runs used `cargo test --offline --locked --features postgres,mysql --lib <filter> -- --ignored`
+with `native_postgres_admission`, `native_mysql_admission` and
+`native_mariadb_admission`.
 
 ## F01–F07 Laravel integrations · 2027-01-01
 
 The [integration guide](LARAVEL_INTEGRATIONS.md) covers the opt-in Laravel
-Rust 0.7.0 APIs. The [event guide](EVENTS.md) now covers 50 events. The
+Rust 0.7.0 APIs. At PR #82 the event guide covered 50 events. The
 native V5 registry and legacy SQLite registry share the projection operations.
 Existing storage formats, receipt settlement and recovery requirements remain.
 
@@ -88,6 +115,17 @@ archive. The packaged API docs built locally with all features and warnings
 denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
+
+On 2027-01-01, a local Alpha 1 archive from `df31ee1` plus the pending
+native recovery change passed the locked all-feature, all-target check on
+Rust 1.99.0. The installer suite's SQLite `consumer::laravel_scaffold` test
+passed on Rust 1.100.1 against both the checkout and the extracted package,
+with the test harness supplied separately for the archive run. The pinned
+Laravel Rust 0.7.0 scaffold enrolled two tenants, returned the authorized
+tenant's report and rejected the same operation for the other tenant.
+The focused `native_sqlite_admission` recovery test also passed on Rust
+1.100.1. Full verification still requires a committed candidate and working
+rootless Podman.
 
 ### Interactive installer
 

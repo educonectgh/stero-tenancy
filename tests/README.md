@@ -14,6 +14,25 @@ Use the smallest sufficient check during development. Avoid repeating checks unl
 
 Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
 
+Full uses rsync to refresh a stable export of the selected Git tree and jq to
+locate the compiled native test harness. The stable export
+preserves Cargo's build cache across runs while removing files outside the
+selected tree from the export.
+Disposable application and SQLite files use the system temporary directory
+or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
+
+Full has a fifteen-minute wall-clock limit. It stops the checks after 14 minutes and
+50 seconds, with the remaining time reserved for cleanup. A timed-out run
+fails the release gate. Prepare the caches below before starting Full.
+Full uses Cargo offline, including when generating temporary fixture lockfiles.
+Full checks that the library and installer compile with preview SQLite support
+on the minimum supported Rust 1.99.0 toolchain. All behavioral tests use
+Rust 1.100.1. The default test run covers both `sqlite` and `native-schema`
+because `sqlite` enables `native-schema`.
+Generated installer applications use a separate Cargo target directory from
+the test harness. Full uses separate caches for the concurrent PostgreSQL and
+MySQL-family stages.
+
 ```sh
 rustup toolchain install 1.99.0
 rustup toolchain install 1.100.1 --component rustfmt,clippy

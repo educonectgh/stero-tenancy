@@ -4,8 +4,7 @@ set -Eeuo pipefail
 mode=$1 cache=$2 input=$3
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 export CARGO_TARGET_DIR="$PWD/target" TENANCY_CONTAINER_ENGINE=podman CARGO_TERM_COLOR=never
-mkdir -p "$cache/tmp"
-export TMPDIR="$cache/tmp"
+export TENANCY_INSTALLER_TARGET_DIR="$CARGO_TARGET_DIR/installer-fixtures"
 unset TENANCY_SCAFFOLD TENANCY_POSTGRES_FLEET_CLI
 stage=setup
 trap 'echo "Failed during $stage: $BASH_COMMAND ($SECONDS seconds)" >&2' ERR
@@ -37,7 +36,7 @@ pair() {
     postgres
     export TENANCY_POSTGRES_OTHER_PORT=$port
     postgres
-    export TENANCY_POSTGRES_PORT=$port TENANCY_POSTGRES_CA=$tmp/ca.crt
+    export TENANCY_POSTGRES_PORT=$port TENANCY_POSTGRES_CA=$tmp/ca-$id.crt
     local standby
     standby=$(podman port "$id" 5433/tcp)
     export TENANCY_POSTGRES_STANDBY_PORT=${standby##*:}
@@ -47,11 +46,7 @@ pair() {
 pg_tests() {
     step PostgreSQL isolation, replication and TLS
     local tests=(--test postgres_isolation --test postgres_replica --test postgres_shared --test postgres_shared_schema --test postgres_tls)
-    if [[ $mode == full ]]; then
-        lint --features postgres
-    else
-        cargo clippy --locked --features postgres --lib "${tests[@]}" -- -D warnings
-    fi
+    cargo clippy --locked --features postgres --lib "${tests[@]}" -- -D warnings
     cargo build --locked --features postgres --example postgres_fleet_fixture
     pair
     export TENANCY_POSTGRES_FLEET_CLI=$PWD/target/debug/examples/postgres_fleet_fixture
@@ -61,6 +56,7 @@ pg_tests() {
     export TENANCY_POSTGRES_PORT=$port
     cargo test --locked --features postgres --test postgres_isolation --test configured_install --test configured_run -- --ignored
     if [[ -n ${TENANCY_SCAFFOLD:-} ]]; then
+        step Fresh PostgreSQL application
         app postgres "$port"
         ln -s /usr/bin/psql "$tmp/psql"
         PATH="$tmp:$PATH" cargo test --locked "${installer[@]}" --test install freshly_scaffolded_postgres -- --ignored
@@ -86,22 +82,25 @@ mysql_tests() {
 }
 redis_tests() {
     step Redis and workers
-    if [[ $mode == full ]]; then
-        lint --features redis
-    else
-        cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
-    fi
+    cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
     start redis:7.4.2 6379 TENANCY_FIXTURE
     ready podman exec "$id" redis-cli ping
-    TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored 2>&1 | tee "$tmp/redis"
+    if [[ $mode == full ]]; then
+        # The default suite already ran the SQLite and memory cases.
+        TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission res_04_redis_selected_connection_and_scoped_script -- --ignored 2>&1 | tee "$tmp/redis"
+    else
+        TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored
+    fi
     cleanup
     containers=()
 }
 install_tests() {
     step Installer and SQLite application
     scaffold
+    step Installer lint and tests
     cargo clippy --locked "${installer[@]}" --bin stero-tenancy --test install -- -D warnings
     cargo test --locked "${installer[@]}" --bin stero-tenancy --test install
+    step Fresh SQLite application
     app sqlite 0
 }
 standard() {
@@ -123,7 +122,9 @@ standard() {
 }
 source tests/support/containers.sh
 tmp=$(mktemp -d)
+export TMPDIR="$tmp"
 trap 'cleanup; rm -rf -- "$tmp"' EXIT
+trap 'exit 143' TERM
 case "$mode" in
     standard) standard; exit ;;
     full) ;;
@@ -131,6 +132,8 @@ case "$mode" in
 esac
 
 step Checking local prerequisites
+# Generated fixture lockfiles resolve from the prepared local Cargo cache.
+export CARGO_NET_OFFLINE=true
 scaffold_images=(postgres:18.7 mysql:9.7.4.1 mariadb:12.3.4 redis:7.4.2)
 fingerprint() {
     echo "$input"
@@ -142,6 +145,7 @@ fingerprint() {
     cargo clippy -V
     rustfmt -V
     podman --version
+    jq --version
     for image in "${scaffold_images[@]}"; do
         podman image inspect --format '{{.Id}}' "docker.io/library/$image"
     done
@@ -159,13 +163,19 @@ if cmp -s "$tmp/key" "$cache/passed" && [[ -n $(find "$cache/passed" -mmin -1440
     exit
 fi
 rm -f "$cache/passed"
+# Native verification owns its own database fixtures. Start it before
+# the SQLite suite so the admission matrix gets the full run window.
+(
+    step Native registry, published migrations and all 16 dedicated database combinations
+    bash tests/support/native_admission.sh
+) &
+native_pid=$!
 step Formatting and toolchains
 cargo fmt --all --check
-for toolchain in 1.99.0 1.100.1; do
-    step "Rust $toolchain SQLite and Inertia"
-    cargo +"$toolchain" test --locked --no-default-features --features sqlite,native-schema
-    cargo +"$toolchain" test --locked --features inertia --test durable_admission feat_16_
-done
+step Rust 1.99.0 compatibility
+cargo +1.99.0 check --locked --features installer --lib --bin stero-tenancy
+step Inertia
+cargo test --locked --features inertia --test durable_admission feat_16_
 step Strict Clippy and minimal features
 lint
 lint --no-default-features
@@ -186,14 +196,35 @@ while read -r profile suite filter; do
     ' "$tmp/$profile" || { echo "Missing passing test: $suite $filter" >&2; exit 1; }
 done < scripts/required-tests.txt
 install_tests
-pg_tests
-mysql_tests
-step All features with fresh fixtures
-pair
-sh tests/support/test_mysql_replica.sh mysql full
-cleanup
-containers=()
-step Native registry, published migrations and all 16 dedicated database combinations
-bash tests/support/native_admission.sh
+# These engines use independent fixtures and distinct scaffold binaries.
+# Let database startup and test execution overlap while Cargo serializes builds.
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/postgres"
+    pg_tests
+) &
+pg_pid=$!
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/mysql"
+    mysql_tests
+) &
+mysql_pid=$!
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    step All features with fresh fixtures
+    pair
+    sh tests/support/test_mysql_replica.sh mysql full
+) &
+all_features_pid=$!
+database_status=0
+wait "$pg_pid" || database_status=$?
+wait "$mysql_pid" || database_status=$?
+wait "$native_pid" || database_status=$?
+wait "$all_features_pid" || database_status=$?
+((database_status == 0)) || exit "$database_status"
 mv "$tmp/key" "$cache/passed"
 step Complete

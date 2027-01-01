@@ -32,6 +32,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
+trap 'exit 143' TERM
 "$engine" network create "$network" >/dev/null
 "$engine" run -d --name "$writer" --network "$network" --network-alias writer \
     -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD=fixture-admin -e MARIADB_ROOT_PASSWORD=fixture-admin \
@@ -131,8 +132,7 @@ if [ "${2:-}" = full ]; then
     exit 0
 fi
 cargo test --locked --features mysql --test mysql_isolation --test mysql_replica -- --nocapture
-cargo test --locked --features mysql --test configured_install configured_mysql_install -- --ignored
-cargo test --locked --features mysql --test configured_run configured_mysql_reports -- --ignored
+cargo test --locked --features mysql --test configured_install --test configured_run configured_mysql_ -- --ignored
 if [ -n "${TENANCY_SCAFFOLD:-}" ]; then
     TENANCY_DRIVER=$flavor TENANCY_PORT=$TENANCY_MYSQL_PORT cargo test --locked \
         --features installer --test install laravel_scaffold -- --ignored

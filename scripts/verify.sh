@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export RUSTUP_TOOLCHAIN=1.100.1
 mode=${1:-}
+if [[ $mode == full ]]; then
+    # Include lock acquisition and source export in the budget. Reserve the
+    # last ten seconds for fixture cleanup before forcing termination.
+    exec timeout --kill-after=10s 890s bash "$0" full-timed "${2:-HEAD}"
+fi
 stage=$mode
 scratch=$(mktemp -d)
 finish() {
@@ -16,6 +21,7 @@ finish() {
     fi
 }
 trap finish EXIT
+trap 'exit 143' TERM
 
 check_files() {
     while IFS= read -r -d '' path; do
@@ -53,10 +59,18 @@ revision() {
     # Serialize access to the installer fixtures' shared target/debug binaries.
     exec 9>"$cache/lock"
     flock 9
-    source=$(mktemp -d "$cache/source.XXXXXXXX")
-    trap 'status=$?; rm -rf -- "$source"; finish "$status"; exit "$status"' EXIT
-    git archive "$tree" | tar -x -C "$source"
-    ln -s "$PWD/target" "$source/target"
+    export_dir=$(mktemp -d "$cache/source.XXXXXXXX")
+    trap 'status=$?; rm -rf -- "$export_dir"; finish "$status"; exit "$status"' EXIT
+    git archive "$tree" | tar -x -C "$export_dir"
+    source=$export_dir
+    if [[ $level == full ]]; then
+        # Keep Cargo's source paths and unchanged mtimes stable across runs.
+        # Refresh from Git and discard files left by an earlier run.
+        source=$cache/full-source
+        mkdir -p "$source"
+        rsync -rlpc --delete --exclude=/target -- "$export_dir/" "$source/"
+    fi
+    ln -sfnT "$PWD/target" "$source/target"
     stage="$level for $tree"
     (
         unset $(git rev-parse --local-env-vars)
@@ -69,8 +83,8 @@ revision() {
             check_files worktree
             bash scripts/ci.sh standard "$cache" "$scratch/paths"
         fi
-    ) </dev/null
-    rm -rf -- "$source"
+    ) </dev/null 9>&-
+    rm -rf -- "$export_dir"
     trap finish EXIT
     exec 9>&-
 }
@@ -83,7 +97,7 @@ case $mode in
         check_files worktree
         bash scripts/ci.sh standard "$PWD/target/verify" "$scratch/paths"
         ;;
-    full) level=full; revision "${2:-HEAD}" ;;
+    full-timed) level=full; revision "${2:-HEAD}" ;;
     range)
         level=range
         mode="range $2 $3"

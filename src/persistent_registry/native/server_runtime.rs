@@ -435,24 +435,22 @@ pub(super) async fn native_jobs(
         .push(Selection::new(Facility::Queue, "tenant"));
     let provider =
         ConfiguredTenancyProvider::default().installed_services(|| Ok(Default::default()));
-    let unsupported = Application::configure()
+    let app = Application::configure()
         .replace_env(Env::default())
         .with_providers(move |p| {
             p.add(provider);
         })
         .with_config(move |c, _| {
-            c.queue.add_connection(
-                "tenant",
-                laravel::config::queue::ConnectionConfig::custom("tenant").queue("tenant"),
-            );
             c.set(settings);
         })
-        .try_create();
-    // Laravel validates the named driver before the provider's boot hook.
-    let Err(laravel::foundation::StartupError::Queue(reason)) = unsupported else {
-        panic!("expected Laravel to reject the unregistered SQLite transport");
-    };
-    assert!(reason.contains("driver `tenant`, which isn't registered"));
+        .try_create()?;
+    let error = app.boot().await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains(
+            "tenancy extension registration failed; check the selected provider implementation and protected settings"
+        ),
+        "{error:#}"
+    );
 
     let worker = dedicated(config, "lab_worker")?;
     let policy = Arc::new(JobPolicy {
