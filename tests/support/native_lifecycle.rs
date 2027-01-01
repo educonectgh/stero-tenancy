@@ -1,14 +1,40 @@
 //! Shared disposable server and SQLite exercises. The caller owns provisioning.
 use laravel::{Application, Result, config::Env, db::Connection, testing::MakesConsoleRequests};
+use std::sync::{Arc, Mutex};
+use stero_tenancy::events::{DatabaseMigrated, DatabaseTarget, MigratingDatabase};
 use stero_tenancy::{durable::console::FleetConsole, provider::TenancyConsoleProvider};
+
+type Observations = Arc<Mutex<Vec<(bool, String, DatabaseTarget)>>>;
 
 laravel::db::migrations!(pub fn files = "tests/fixtures/tenant");
 
 laravel::db::migrations!(pub fn interrupted = "tests/fixtures/tenant_failure");
 
-pub fn application(service: FleetConsole) -> Application {
+pub fn application(service: FleetConsole, log: Observations) -> Application {
     Application::configure()
         .replace_env(Env::default())
+        .with_events(move |events, _| {
+            use laravel::event::Event;
+            let before = log.clone();
+            events.listen(move |event: Event<MigratingDatabase>| {
+                let before = before.clone();
+                async move {
+                    before.lock().unwrap().push((
+                        false,
+                        event.tenant.as_str().into(),
+                        event.target,
+                    ));
+                }
+            });
+            events.listen_at_dispatch(move |event: Event<DatabaseMigrated>| {
+                let log = log.clone();
+                async move {
+                    log.lock()
+                        .unwrap()
+                        .push((true, event.tenant.as_str().into(), event.target));
+                }
+            });
+        })
         .with_providers(|providers| {
             providers.add(TenancyConsoleProvider::default());
         })
@@ -22,7 +48,8 @@ pub async fn exercise(
     service: FleetConsole,
     connect: impl Fn(&str) -> Result<Connection>,
 ) -> Result<()> {
-    let app = application(service);
+    let log = Observations::default();
+    let app = application(service, log.clone());
     let inspect = async |name: &str, applied: bool| -> Result<()> {
         let db = connect(name)?;
         assert_eq!(db.schema().has_table("classrooms").await?, applied);
@@ -62,6 +89,7 @@ pub async fn exercise(
         .assert_successful()
         .assert_output_contains("a 1 changes");
     inspect("a", false).await?;
+    assert!(log.lock().unwrap().is_empty());
     app.command("tenancy:migrate --tenant a")
         .await
         .assert_successful()
@@ -78,6 +106,18 @@ pub async fn exercise(
     inspect("a", true).await?;
     inspect("b", false).await?;
     inspect("central", false).await?;
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(_, id, target)| id == "a"
+        && matches!(
+            target,
+            DatabaseTarget::Registered {
+                revision: 1,
+                operation_id: Some(_)
+            }
+        )));
+    assert_eq!(seen[1], (true, "a".into(), seen[0].2));
+    assert_eq!(seen.iter().filter(|entry| entry.0).count(), 1);
     Ok(())
 }
 
@@ -101,7 +141,8 @@ pub async fn exercise_server(
     .await?;
     let mut migrations = files();
     migrations.add(interrupted());
-    let app = application(service(migrations)?);
+    let log = Observations::default();
+    let app = application(service(migrations)?, log.clone());
     let a: TenantId = "a".parse()?;
     let receipts =
         async || run_central(issuer.grant_central()?, registry.database_events(&a)).await?;
@@ -114,6 +155,14 @@ pub async fn exercise_server(
         .await
         .assert_failed();
     assert_eq!(receipts().await?, events);
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        [false]
+    );
     for name in ["fleet55_a_db", "fleet55_b_db", "fleet55_central"] {
         let db = connect(name)?;
         let selected = name == "fleet55_a_db";

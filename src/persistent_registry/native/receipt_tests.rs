@@ -152,26 +152,81 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await??;
 
     run_central(a.grant_central()?, async {
+        use crate::{
+            database::maintenance::{Change, Report},
+            events::{DatabaseMigrated, DatabaseTarget, MigratingDatabase},
+        };
+        use laravel::{Application, config::Env, event::Event};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let reject = Arc::new(AtomicBool::new(true));
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_events({
+                let log = log.clone();
+                move |events, _| {
+                    let before = log.clone();
+                    events.listen(move |event: Event<MigratingDatabase>| {
+                        let before = before.clone();
+                        let reject = reject.clone();
+                        async move {
+                            before.lock().unwrap().push((false, event.target));
+                            if reject.swap(false, Ordering::SeqCst) {
+                                return Err(std::io::Error::other("veto").into());
+                            }
+                            Ok::<_, laravel::Error>(())
+                        }
+                    });
+                    events.listen_at_dispatch(move |event: Event<DatabaseMigrated>| {
+                        let log = log.clone();
+                        async move {
+                            log.lock().unwrap().push((true, event.target));
+                            Err::<(), laravel::Error>(std::io::Error::other("after commit").into())
+                        }
+                    });
+                }
+            })
+            .create();
+        let target = DatabaseTarget::Registered {
+            revision: record.revision().number(),
+            operation_id: Some(first_id),
+        };
+        app.scope(async || {
+            let perform = async |apply: bool| {
+                registry
+                    .record_effect(
+                        record.revision(),
+                        first_id,
+                        DatabaseOperation::Migrate,
+                        async {
+                            assert!(apply, "rejected or completed operation was polled");
+                            Ok(Report {
+                                tenant: tenant.clone(),
+                                applied: true,
+                                changes: vec![Change::Migrate("sample")],
+                            })
+                        },
+                    )
+                    .await
+            };
+            assert!(perform(false).await.is_err());
+            assert!(registry.database_events(&tenant).await?.is_empty());
+            assert!(matches!(perform(true).await?, Recorded::Completed(_)));
+            assert_eq!(perform(false).await?, Recorded::AlreadyCompleted);
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
         assert_eq!(
-            registry
-                .record_trusted_database_operation(
-                    record.revision(),
-                    first_id,
-                    DatabaseOperation::Migrate,
-                    async { Ok(7) }
-                )
-                .await?,
-            Recorded::Completed(7)
+            *log.lock().unwrap(),
+            [(false, target), (false, target), (true, target)]
         );
-        let replay = registry
-            .record_trusted_database_operation(
-                record.revision(),
-                first_id,
-                DatabaseOperation::Migrate,
-                async { Ok(99) },
-            )
-            .await?;
-        assert_eq!(replay, Recorded::AlreadyCompleted);
+        assert_eq!(
+            registry.database_events(&tenant).await?[0].outcome,
+            DatabaseOutcome::Succeeded
+        );
         let (db, _) = super::super::connect(&config, &[])?;
         db.query("UPDATE tenancy_native_receipts SET revision=2")
             .update()

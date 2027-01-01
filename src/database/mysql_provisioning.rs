@@ -316,7 +316,12 @@ impl MySqlProvisioner {
             self.registry.verifier().require_central()?;
             let plan = Plan::new(migrations, seeders, operation, mode)?;
             let _exclusive = self.registry.lock_stopped_workers()?;
-            self.maintain_locked(expected, &plan, None).await
+            let report = self.maintain_locked(expected, &plan, None).await?;
+            drop(_exclusive);
+            events::DatabaseChange::registered(expected, None, operation.into())
+                .confirmed(&report)
+                .await;
+            Ok(report)
         }
         .await;
         attempt.finish(result)
@@ -385,12 +390,14 @@ impl MySqlProvisioner {
         operation_id: Option<Uuid>,
     ) -> laravel::Result<Report> {
         self.registry
-            .while_drained(
-                expected,
-                true,
-                operation_id,
-                self.maintain_admitted(expected, plan),
-            )
+            .while_drained(expected, true, operation_id, async {
+                if operation_id.is_none() && plan.mode != Mode::Preview {
+                    events::DatabaseChange::registered(expected, None, plan.operation.into())
+                        .before()
+                        .await?;
+                }
+                self.maintain_admitted(expected, plan).await
+            })
             .await
     }
 
@@ -600,7 +607,17 @@ impl MySqlProvisioner {
 
     async fn run(&self, expected: &RegistryRevision, create: bool) -> laravel::Result<()> {
         let _exclusive = self.registry.lock_stopped_workers()?;
-        self.run_locked(expected, create, None).await
+        self.run_locked(expected, create, None).await?;
+        drop(_exclusive);
+        let operation = if create {
+            DatabaseOperation::Create
+        } else {
+            DatabaseOperation::Delete
+        };
+        events::DatabaseChange::registered(expected, None, operation)
+            .confirmed(&())
+            .await;
+        Ok(())
     }
 
     async fn run_locked(
@@ -618,6 +635,16 @@ impl MySqlProvisioner {
         let result = self
             .registry
             .while_drained(expected, create, operation_id, async {
+                if operation_id.is_none() {
+                    let operation = if create {
+                        DatabaseOperation::Create
+                    } else {
+                        DatabaseOperation::Delete
+                    };
+                    events::DatabaseChange::registered(expected, None, operation)
+                        .before()
+                        .await?;
+                }
                 self.verify_flavor(&connection).await?;
                 self.registry.verifier().require_central()?;
                 if create {

@@ -174,6 +174,23 @@ async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
 #[tokio::test]
 async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
     use stero_tenancy::database::maintenance::{Migration, Operation::*};
+    use stero_tenancy::events::{DatabaseMigrated, MigratingDatabase};
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proposals = log.clone();
+    let confirmations = log.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<MigratingDatabase>| {
+                let log = proposals.clone();
+                async move { log.lock().unwrap().push(("before", event.tenant.clone())) }
+            });
+            events.listen(move |event: Event<DatabaseMigrated>| {
+                let log = confirmations.clone();
+                async move { log.lock().unwrap().push(("after", event.tenant.clone())) }
+            });
+        })
+        .create();
     let fixture = Fixture::new().await;
     let node = &fixture.first;
     let catalog = node.catalog(&fixture.mappings).await;
@@ -211,19 +228,39 @@ async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
                     .is_err()
             );
         }
-        let stopped = catalog
-            .preview_fleet(ids, &steps, Migrate)
-            .await?
-            .confirm(1, Stop, |_, _| true)
+        let stopped = app
+            .scope(async || {
+                catalog
+                    .preview_fleet(ids, &steps, Migrate)
+                    .await?
+                    .confirm(1, Stop, |_, _| true)
+                    .await
+            })
             .await?;
         assert!(matches!(stopped[1].1, Skipped));
-        let result = catalog
-            .preview_fleet(ids, &steps, Migrate)
-            .await?
-            .confirm(2, Continue, |_, _| true)
+        assert_eq!(
+            std::mem::take(&mut *log.lock().unwrap()),
+            [("before", ids[0].clone())]
+        );
+        let result = app
+            .scope(async || {
+                catalog
+                    .preview_fleet(ids, &steps, Migrate)
+                    .await?
+                    .confirm(2, Continue, |_, _| true)
+                    .await
+            })
             .await?;
         assert!(matches!(result[0].1, Failed));
         assert!(matches!(result[1].1, Completed(_)));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                ("before", ids[0].clone()),
+                ("before", ids[1].clone()),
+                ("after", ids[1].clone()),
+            ]
+        );
         blocker.query("DROP TABLE extra").statement().await?;
         let retry = catalog
             .preview_fleet(&ids[..1], &steps, Migrate)

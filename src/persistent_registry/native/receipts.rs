@@ -274,6 +274,38 @@ impl NativeRegistry {
         operation: DatabaseOperation,
         effect: impl Future<Output = laravel::Result<T>>,
     ) -> laravel::Result<Recorded<T>> {
+        self.record_attempt(expected, id, operation, effect, false)
+            .await
+    }
+
+    // The public generic receipt API accepts arbitrary application values.
+    // Only a typed adapter has evidence of which physical change occurred.
+    pub(crate) async fn record_effect<T: crate::database::events::Effect>(
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        operation: DatabaseOperation,
+        effect: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<Recorded<T>> {
+        let result = self
+            .record_attempt(expected, id, operation, effect, true)
+            .await;
+        if let Ok(Recorded::Completed(value)) = &result {
+            crate::database::events::DatabaseChange::registered(expected, Some(id), operation)
+                .confirmed(value)
+                .await;
+        }
+        result
+    }
+
+    async fn record_attempt<T>(
+        &self,
+        expected: &RegistryRevision,
+        id: Uuid,
+        operation: DatabaseOperation,
+        effect: impl Future<Output = laravel::Result<T>>,
+        notify: bool,
+    ) -> laravel::Result<Recorded<T>> {
         let action = match operation {
             DatabaseOperation::Create => Action::DatabaseProvision,
             DatabaseOperation::Delete => Action::DatabaseDelete,
@@ -282,7 +314,10 @@ impl NativeRegistry {
         let attempt = self
             .authority
             .attempt(action, Some(expected.tenant_id()), None);
-        attempt.finish(self.try_record(expected, id, operation, effect).await)
+        attempt.finish(
+            self.try_record(expected, id, operation, effect, notify)
+                .await,
+        )
     }
 
     async fn try_record<T>(
@@ -291,6 +326,7 @@ impl NativeRegistry {
         id: Uuid,
         operation: DatabaseOperation,
         effect: impl Future<Output = laravel::Result<T>>,
+        notify: bool,
     ) -> laravel::Result<Recorded<T>> {
         self.require_receipts()?;
         self.check_revision(expected)?;
@@ -317,6 +353,9 @@ impl NativeRegistry {
             }
             self.require_drained(tx,expected).await?;
             self.require_no_unresolved_receipt(tx,&row).await?;
+            if notify {
+                crate::database::events::DatabaseChange::registered(expected, Some(id), operation).before().await?;
+            }
             tx.query(match tx.driver() {
                 Driver::Postgres => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES($1,$2,$3,$4,$5,0,0)",
                 _ => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES(?,?,?,?,?,0,0)",

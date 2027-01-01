@@ -45,51 +45,54 @@ impl SqliteRegistry {
     ) -> Result<RegistryRecord> {
         self.verify_store_revision(expected)?;
         let id = expected.tenant_id();
-        self.transact(async |tx| {
-            let row = self.read_record(tx, id).await?.ok_or_else(stale)?;
-            if !row.is_active() || row.revision() != expected {
-                return Err(stale());
-            }
-            if enabled(tx, id).await? == on {
-                return Ok(row);
-            }
-            let changed = tx
-                .query(
-                    "UPDATE tenancy_registry SET revision=revision+1
+        let record = self
+            .transact(async |tx| {
+                let row = self.read_record(tx, id).await?.ok_or_else(stale)?;
+                if !row.is_active() || row.revision() != expected {
+                    return Err(stale());
+                }
+                if enabled(tx, id).await? == on {
+                    return Ok(row);
+                }
+                let changed = tx
+                    .query(
+                        "UPDATE tenancy_registry SET revision=revision+1
                 WHERE identity=? AND active=1 AND revision=? AND revision<9223372036854775807",
+                    )
+                    .bind(id.canonical_bytes())
+                    .bind(expected.number())
+                    .statement()
+                    .await?;
+                if changed.rows_affected() != 1 {
+                    return Err(stale());
+                }
+                tx.query(
+                    "INSERT INTO tenancy_maintenance(identity,enabled) VALUES(?,?)
+                ON CONFLICT(identity) DO UPDATE SET enabled=excluded.enabled",
                 )
                 .bind(id.canonical_bytes())
-                .bind(expected.number())
+                .bind(i64::from(on))
                 .statement()
                 .await?;
-            if changed.rows_affected() != 1 {
-                return Err(stale());
-            }
-            tx.query(
-                "INSERT INTO tenancy_maintenance(identity,enabled) VALUES(?,?)
-                ON CONFLICT(identity) DO UPDATE SET enabled=excluded.enabled",
-            )
-            .bind(id.canonical_bytes())
-            .bind(i64::from(on))
-            .statement()
-            .await?;
-            tx.query("DELETE FROM tenancy_exceptions WHERE identity=?")
-                .bind(id.canonical_bytes())
-                .delete()
+                tx.query("DELETE FROM tenancy_exceptions WHERE identity=?")
+                    .bind(id.canonical_bytes())
+                    .delete()
+                    .await?;
+                emit(
+                    tx,
+                    id,
+                    if on {
+                        EventKind::MaintenanceOn
+                    } else {
+                        EventKind::MaintenanceOff
+                    },
+                )
                 .await?;
-            emit(
-                tx,
-                id,
-                if on {
-                    EventKind::MaintenanceOn
-                } else {
-                    EventKind::MaintenanceOff
-                },
-            )
+                self.read_record(tx, id).await?.ok_or_else(stale)
+            })
             .await?;
-            self.read_record(tx, id).await?.ok_or_else(stale)
-        })
-        .await
+        maintenance_changed(expected, &record, on).await;
+        Ok(record)
     }
 
     /// Issue a short-lived bearer exception. Never log or include it in a URL.

@@ -145,7 +145,17 @@ impl TenantMutation {
     }
 }
 
-async fn dispatch_committed(event: impl Send + Sync + 'static) {
+pub(crate) async fn proposal(event: impl Send + Sync + 'static) -> laravel::Result<()> {
+    if Context::current().is_some() {
+        event::dispatch(event).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn dispatch_committed(event: impl Send + Sync + 'static) {
+    if Context::current().is_none() {
+        return;
+    }
     // Keep listener errors and panics from turning a successful commit into a write error.
     let result = laravel::task::spawn(event::dispatch(event)).await;
     if let Err(error) = result

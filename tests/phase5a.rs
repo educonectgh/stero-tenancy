@@ -320,7 +320,7 @@ central_test!(
                 vec![seed],
                 vec![],
             );
-            let app = native_lifecycle::application(fleet);
+            let app = native_lifecycle::application(fleet, Default::default());
             let result = app.command("tenancy:seed --tenant a").await;
             if revoke {
                 result.assert_failed();
@@ -1363,6 +1363,264 @@ central_test!(res_08_links_reject_foreign_targets_and_clean_only_a, f, {
     f.pool.set_link(&a, false).await?;
     assert!(!link.is_symlink());
     assert!(root.join(hex_id(&b)).join("objects").is_dir());
+});
+
+central_test!(
+    ctx_12_laravel_activation_veto_replay_and_mandatory_cleanup,
+    f,
+    {
+        use laravel::event::Event;
+        use stero_tenancy::events::*;
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reject = Arc::new(AtomicBool::new(true));
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_events({
+                let log = log.clone();
+                let reject = reject.clone();
+                move |events, _| {
+                    macro_rules! observe {
+                ($($kind:ident),+) => {$({
+                    let log = log.clone();
+                    events.listen(move |_: Event<$kind>| {
+                        let log = log.clone();
+                        async move { log.lock().unwrap().push(stringify!($kind)); }
+                    });
+                })+};
+            }
+                    observe!(
+                        CreatingPendingTenant,
+                        PendingTenantCreated,
+                        PullingPendingTenant,
+                        PendingTenantPulled,
+                        SavingTenant,
+                        CreatingTenant,
+                        TenantCreated,
+                        TenantSaved,
+                        SavingDomain,
+                        CreatingDomain,
+                        DomainCreated,
+                        DomainSaved,
+                        CreatingDatabase,
+                        DatabaseCreated,
+                        DeletingDatabase,
+                        DatabaseDeleted,
+                        TenantMaintenanceModeEnabled,
+                        TenantMaintenanceModeDisabled,
+                        CreatingStorageSymlink,
+                        StorageSymlinkCreated,
+                        RemovingStorageSymlink,
+                        StorageSymlinkRemoved
+                    );
+                    events.listen(move |event: Event<CreatingDomain>| {
+                        let reject = reject.clone();
+                        async move {
+                            assert_eq!(event.name, "ada.example.test");
+                            assert!(event.before.is_none());
+                            assert!(event.after.as_ref().unwrap().primary);
+                            if reject.swap(false, Ordering::SeqCst) {
+                                return Err(std::io::Error::other("reject activation").into());
+                            }
+                            Ok::<_, laravel::Error>(())
+                        }
+                    });
+                    events.listen(async |_: Event<RemovingStorageSymlink>| -> Result<()> {
+                        Err(std::io::Error::other("cleanup must continue").into())
+                    });
+                    events.listen(async |_: Event<DomainCreated>| -> Result<()> {
+                        Err(std::io::Error::other("already committed").into())
+                    });
+                }
+            })
+            .create();
+        let take = || std::mem::take(&mut *log.lock().unwrap());
+        app.scope(async || {
+            let id = f.pool.prepare().await?.unwrap();
+            assert_eq!(
+                take(),
+                [
+                    "CreatingPendingTenant",
+                    "CreatingDatabase",
+                    "DatabaseCreated",
+                    "PendingTenantCreated"
+                ]
+            );
+            let mut request = signup("ada");
+            request.domain = Some("ADA.example.test".into());
+            assert!(f.pool.claim(&request).await.is_err());
+            assert!(f.registry.get(&id).await?.is_none());
+            assert!(f.pool.resolve("ada").await?.is_none());
+            assert_eq!(
+                take(),
+                [
+                    "PullingPendingTenant",
+                    "SavingTenant",
+                    "CreatingTenant",
+                    "SavingDomain",
+                    "CreatingDomain"
+                ]
+            );
+            let active_row = active(f.pool.claim(&request).await?);
+            assert_eq!(active_row.tenant_id(), &id);
+            assert_eq!(
+                take(),
+                [
+                    "PullingPendingTenant",
+                    "SavingTenant",
+                    "CreatingTenant",
+                    "SavingDomain",
+                    "CreatingDomain",
+                    "TenantCreated",
+                    "TenantSaved",
+                    "DomainCreated",
+                    "DomainSaved",
+                    "PendingTenantPulled"
+                ]
+            );
+            assert_eq!(active(f.pool.claim(&request).await?), active_row);
+            assert!(take().is_empty());
+            let down = f
+                .registry
+                .set_maintenance(active_row.revision(), true)
+                .await?;
+            f.registry.set_maintenance(down.revision(), true).await?;
+            let up = f.registry.set_maintenance(down.revision(), false).await?;
+            assert_eq!(
+                take(),
+                [
+                    "TenantMaintenanceModeEnabled",
+                    "TenantMaintenanceModeDisabled"
+                ]
+            );
+            f.pool.set_link(&id, true).await?;
+            f.pool.set_link(&id, true).await?;
+            assert_eq!(take(), ["CreatingStorageSymlink", "StorageSymlinkCreated"]);
+            let retired = f.registry.retire(up.revision()).await?;
+            assert!(take().is_empty());
+            f.pool
+                .purge_retired(retired.revision(), Purge::Preview)
+                .await?;
+            assert!(take().is_empty());
+            for _ in 0..2 {
+                f.pool
+                    .purge_retired(retired.revision(), Purge::Confirm)
+                    .await?;
+            }
+            assert_eq!(
+                take(),
+                [
+                    "DeletingDatabase",
+                    "RemovingStorageSymlink",
+                    "StorageSymlinkRemoved",
+                    "DatabaseDeleted"
+                ]
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+);
+
+central_test!(ctx_11_confirmed_maintenance_events_match_receipts, f, {
+    use laravel::event::Event;
+    use stero_tenancy::{
+        database::maintenance::{Migration, Mode, Operation, Seeder},
+        events::*,
+    };
+    let a = f.register("a").await?;
+    let b = f.register("b").await?;
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let veto = Arc::new(AtomicBool::new(true));
+    let app = Application::configure().replace_env(Env::default()).with_events({
+        let log = log.clone();
+        move |events, _| {
+            events.listen(move |_: Event<MigratingDatabase>| {
+                let veto = veto.clone();
+                async move {
+                    if veto.swap(false, Ordering::SeqCst) {
+                        return Err(std::io::Error::other("veto").into());
+                    }
+                    Ok::<_, laravel::Error>(())
+                }
+            });
+            macro_rules! observe {
+                ($($kind:ident),+) => {$({
+                    let log = log.clone();
+                    events.listen_at_dispatch(move |event: Event<$kind>| {
+                        let log = log.clone();
+                        async move { log.lock().unwrap().push((stringify!($kind), event.tenant.clone(), event.target)); }
+                    });
+                })+};
+            }
+            observe!(DatabaseMigrated, DatabaseSeeded, DatabaseRolledBack);
+        }
+    }).create();
+    let steps = [Migration {
+        name: "school_records",
+        up: |tx| {
+            Box::pin(async move {
+                tx.query("CREATE TABLE records(id INTEGER)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+        down: |tx| {
+            Box::pin(async move {
+                tx.query("DROP TABLE records").statement().await?;
+                Ok(())
+            })
+        },
+    }];
+    let seeds = [Seeder {
+        name: "first",
+        run: |tx| {
+            Box::pin(async move {
+                tx.query("INSERT INTO records VALUES(1)")
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+        },
+    }];
+    let apply = async |operation, mode| {
+        f.pool
+            .maintain_allocation(a.tenant_id(), false, &steps, &seeds, operation, mode)
+            .await
+    };
+    app.scope(async || {
+        apply(Operation::Migrate, Mode::Preview).await?;
+        assert!(apply(Operation::Migrate, Mode::Apply).await.is_err());
+        assert!(f.registry.database_events(a.tenant_id()).await?.is_empty());
+        for operation in [Operation::Migrate, Operation::Seed] {
+            assert_eq!(apply(operation, Mode::Apply).await?.changes.len(), 1);
+            assert!(apply(operation, Mode::Apply).await?.changes.is_empty());
+        }
+        apply(Operation::RollbackLast, Mode::ConfirmDestructive).await?;
+        let receipts = f.registry.database_events(a.tenant_id()).await?;
+        assert_eq!(receipts.len(), 5);
+        assert!(f.registry.database_events(b.tenant_id()).await?.is_empty());
+        let expected = |kind, i: usize| {
+            (
+                kind,
+                a.tenant_id().clone(),
+                DatabaseTarget::Registered {
+                    revision: a.revision().number(),
+                    operation_id: Some(receipts[i].operation_id),
+                },
+            )
+        };
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                expected("DatabaseMigrated", 0),
+                expected("DatabaseSeeded", 2),
+                expected("DatabaseRolledBack", 4)
+            ]
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
 });
 
 central_test!(ctx_12_only_committed_transitions_are_reported, f, {

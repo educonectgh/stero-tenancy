@@ -38,7 +38,7 @@ pub use database_events::{
     ReviewedOutcome,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-mod lifecycle;
+pub(crate) mod lifecycle;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod recovery;
 #[cfg(feature = "sqlite")]

@@ -302,14 +302,18 @@ macro_rules! schema_api {
                 let mut apply=Plan::new(steps,&[],Operation::Migrate,mode)?;
                 apply.schema=Some(task);
                 apply.reviewed=Some(&report.changes);
-                super::maintenance::recorded_fleet(
+                let (id, result) = super::maintenance::recorded_fleet(
                     &self.registry, &[expected], crate::persistent_registry::DatabaseOperation::Migrate,
                     async |tx, receipts| {
                         let result = self.maintain_admitted(expected,&apply).await.map(Ok);
                         super::maintenance::record_transaction_result(tx, receipts[0], &result).await?;
-                        result
+                        Ok((receipts[0], result?))
                     }
-                ).await?
+                ).await?;
+                drop(_guard);
+                let report = result?;
+                super::events::DatabaseChange::registered(expected, Some(id), crate::persistent_registry::DatabaseOperation::Migrate).confirmed(&report).await;
+                Ok(report)
             }.await;
             attempt.finish(result)
         }

@@ -1,5 +1,29 @@
 # Project status
 
+## D01–D10 database and Fleet events · 2027-01-01
+
+The [event guide](EVENTS.md) now covers 48 events. The provider stubs for
+[Stancl v3.10.1](https://github.com/archtechx/tenancy/blob/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526/assets/TenancyServiceProvider.stub.php)
+and [pinned v4](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/assets/TenancyServiceProvider.stub.php)
+both list five database completions. The v4 stub also lists two maintenance
+notifications and eight pending tenant and storage link events. Stero adds
+five vetoable database proposals using Laravel Rust 0.7.0. Existing down
+steps can report rollback. The native file migrator remains forward-only.
+
+Fleet activation publishes the tenant and normalized domain together.
+Typed adapters confirm changes after successful settlement. Raw application
+futures retain their existing receipt contract. Notifications are best
+effort. Recovery still relies on the protected registry, receipts and
+resource journals.
+
+Focused Rust 1.100.1 tests exercised SQLite and disposable PostgreSQL,
+MySQL and MariaDB servers. Coverage includes native registry receipts,
+maintenance, admission, pending publication and physical tenant migrations.
+The [SQLite pool tests](../tests/phase5a.rs) cover domain veto and retry,
+replay, link cleanup and listener failures. [Batch tests](../tests/durable_admission/phase5b.rs)
+cover skipped, failed and completed targets and cancellation with pending
+receipts. Full verification and release approval remain separate.
+
 ## Stero Tenancy 0.1.0-alpha.1 preparation · 2026-12-31
 
 One private `stero-tenancy` package provides the library (`stero_tenancy`)
@@ -150,10 +174,10 @@ Standalone execution continues without Laravel listeners.
 
 ### E16 event documentation and examples
 
-The developer guide documents all 28 public events, their payloads and
+At E16 the developer guide documented 28 public events, their payloads and
 dispatch order, listener failure behavior, and registration with Laravel
-Rust. It includes the logical deletion pair and identifies fleet domain
-activation as a separate path that still lacks dispatch. [Events guide](EVENTS.md)
+Rust. The Fleet domain activation gap identified at E16 is addressed in
+D01–D10 above. [Events guide](EVENTS.md)
 
 On Rust 1.100.1, the registration doctest passed once with default features
 and once with no default features. All 10 event integration tests passed.

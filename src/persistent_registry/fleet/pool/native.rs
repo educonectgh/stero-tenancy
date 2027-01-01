@@ -4,7 +4,7 @@ use crate::{
     audit::Action,
     durable::NativeAdmission,
     persistent_registry::{
-        DatabaseOperation, Recorded,
+        Recorded,
         native::{NativePending, NativePendingState as Stage, NativeRegistry},
     },
     scope::within_central,
@@ -112,14 +112,14 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         ready: &NativePending,
         profile: &TenantMetadata,
     ) -> Result<RegistryRecord> {
-        self.claim_with(ready, profile, async { Ok(()) }).await
+        self.claim_with(ready, profile, async { Ok(None) }).await
     }
 
     async fn claim_with(
         &self,
         ready: &NativePending,
         profile: &TenantMetadata,
-        initialize: impl Future<Output = Result<()>>,
+        initialize: impl Future<Output = Result<Option<Report>>>,
     ) -> Result<RegistryRecord> {
         self.check(ready)?;
         let id = ready.tenant_id();
@@ -137,7 +137,16 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
                     initialize.await
                 })
                 .await?;
+                let (result, report) = match result {
+                    Ok(report) => (Ok(()), report),
+                    Err(error) => (Err(error), None),
+                };
                 self.settle(&pending, result, Stage::Published).await?;
+                if let Some(report) = report {
+                    DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate)
+                        .confirmed(&report)
+                        .await;
+                }
                 registry
                     .get(id)
                     .await?
@@ -188,6 +197,9 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
                 registry
                     .advance_pending(&cleaning, Stage::Cleaned, None)
                     .await?;
+                DatabaseChange::allocation(id, cleaning.revision(), DatabaseOperation::Delete)
+                    .confirmed(&())
+                    .await;
                 Ok(())
             }
             .await,
@@ -240,7 +252,7 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         let id = expected.tenant_id();
         self.published(id).await?;
         self.registry()
-            .record_trusted_database_operation(
+            .record_effect(
                 expected,
                 operation,
                 DatabaseOperation::Migrate,
@@ -259,7 +271,7 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         let id = retired.tenant_id();
         self.published(id).await?;
         self.registry()
-            .record_trusted_database_operation(
+            .record_effect(
                 retired,
                 operation,
                 DatabaseOperation::Delete,
@@ -283,8 +295,10 @@ impl NativePool<'_, crate::database::NativeServer> {
         let steps = migrations.for_target(self.admission.issuer(), id)?;
         let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
         self.claim_with(ready, profile, async {
-            self.backend.maintain(id, &plan).await?;
-            Ok(())
+            DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate)
+                .before()
+                .await?;
+            self.backend.maintain(id, &plan).await.map(Some)
         })
         .await
     }

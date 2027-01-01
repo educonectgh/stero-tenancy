@@ -1,4 +1,7 @@
 use super::*;
+use crate::events::{
+    CreatingStorageSymlink, RemovingStorageSymlink, StorageSymlinkCreated, StorageSymlinkRemoved,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purge {
@@ -230,6 +233,24 @@ impl<P: Provisioner> Pool<P> {
                 Err(stale())
             };
         }
+        if self.disk.link_present(id)? != on {
+            let tenant = id.clone();
+            let version = row.version;
+            if on {
+                self.disk.check_slot(id)?;
+                lifecycle::proposal(CreatingStorageSymlink { tenant, version }).await?;
+            } else {
+                let removing = RemovingStorageSymlink { tenant, version };
+                if row.stage == "purging" {
+                    // Mandatory cleanup has already been authorized and reserved.
+                    // Report listener failures without interrupting the purge.
+                    lifecycle::dispatch_committed(removing).await;
+                } else {
+                    lifecycle::proposal(removing).await?;
+                }
+            }
+            self.registry.verifier().require_central()?;
+        }
         self.disk.set_link(id, on)?;
         self.record_link(tx, row, on).await
     }
@@ -248,11 +269,26 @@ impl<P: Provisioner> Pool<P> {
         } else {
             EventKind::Unlinked
         };
-        if row.stage == "purging" {
-            emit(tx, &row.id()?, event).await
+        let tenant = row.id()?;
+        let version = if row.stage == "purging" {
+            emit(tx, &tenant, event).await?;
+            row.version
         } else {
-            transition(tx, row, &row.stage, event).await
-        }
+            transition(tx, row, &row.stage, event).await?;
+            row.version
+                .checked_add(1)
+                .ok_or(RegistryError::RevisionExhausted)?
+        };
+        // The same path confirms a recovered intent after a journal failure.
+        tx.after_commit(move || async move {
+            if on {
+                lifecycle::dispatch_committed(StorageSymlinkCreated { tenant, version }).await;
+            } else {
+                lifecycle::dispatch_committed(StorageSymlinkRemoved { tenant, version }).await;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Only unassigned resources can be selected for age-based removal.
@@ -280,11 +316,22 @@ impl<P: Provisioner> Pool<P> {
                         {
                             return Err(stale());
                         }
+                        DatabaseChange::allocation(
+                            &item.id,
+                            row.version,
+                            DatabaseOperation::Delete,
+                        )
+                        .before()
+                        .await?;
                         transition(tx, &row, "purging", EventKind::Purging).await?;
                         slot(tx, &self.config.name, &item.id).await
                     })
                     .await?;
                 self.destroy(row).await?;
+                drop(_guard);
+                DatabaseChange::allocation(&item.id, item.version, DatabaseOperation::Delete)
+                    .confirmed(&())
+                    .await;
             }
             selected.push(item.id);
         }
@@ -329,12 +376,19 @@ impl<P: Provisioner> Pool<P> {
                 if mode == Purge::Preview {
                     return Ok(None);
                 }
+                DatabaseChange::registered(expected, None, DatabaseOperation::Delete)
+                    .before()
+                    .await?;
                 transition(tx, &row, "purging", EventKind::Purging).await?;
                 Ok(Some(slot(tx, &self.config.name, id).await?))
             })
             .await?;
         if let Some(row) = row {
             self.destroy(row).await?;
+            drop(_guard);
+            DatabaseChange::registered(expected, None, DatabaseOperation::Delete)
+                .confirmed(&())
+                .await;
         }
         Ok(())
     }

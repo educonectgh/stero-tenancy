@@ -6,6 +6,16 @@ use crate::{
     audit::Action,
     persistent_registry::{RegistryError, RegistryRecord, RegistryRevision, TenantMetadata},
 };
+use crate::{
+    database::events::DatabaseChange,
+    events::{
+        CreatingPendingTenant, PendingTenantCreated, PendingTenantPulled, PullingPendingTenant,
+    },
+    persistent_registry::{
+        DatabaseOperation,
+        lifecycle::{self, dispatch_committed, proposal},
+    },
+};
 use laravel::{
     db::{Driver, FromRow, Transaction},
     str::Uuid,
@@ -369,11 +379,23 @@ impl NativeRegistry {
         if expected.store != self.store {
             return Err(RegistryError::ForeignStore.into());
         }
-        self.transact(true, async |tx| {
+        let id = expected.tenant_id();
+        let version = expected.revision();
+        let actual = self.transact(true, async |tx| {
             let row = self.pending_by_id(tx, expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
             if &row != expected || self.read(tx,row.tenant_id()).await?.is_some() { return Err(RegistryError::StaleRevision.into()); }
             let metadata = profile.unwrap_or(&row.metadata);
             let next = row.revision.checked_add(1).ok_or(RegistryError::RevisionExhausted)?;
+            match state {
+                Preparing => {
+                    proposal(CreatingPendingTenant { tenant: id.clone(), version }).await?;
+                    DatabaseChange::allocation(id, next, DatabaseOperation::Create).before().await?;
+                }
+                Personalizing => proposal(PullingPendingTenant { tenant: id.clone(), version }).await?,
+                Published => lifecycle::creating(id).await?,
+                Cleaning => DatabaseChange::allocation(id, next, DatabaseOperation::Delete).before().await?,
+                _ => {}
+            }
             let updated = tx.query(match tx.driver() {
                 Driver::Postgres => "UPDATE tenancy_native_pending SET revision=$1,stage=$2,profile=$3 WHERE identity_hash=$4 AND revision=$5 AND stage=$6",
                 _ => "UPDATE tenancy_native_pending SET revision=?,stage=?,profile=? WHERE identity_hash=? AND revision=? AND stage=?",
@@ -389,7 +411,24 @@ impl NativeRegistry {
             let actual = self.pending_by_id(tx, expected.tenant_id()).await?.ok_or(RegistryError::CorruptRecord)?;
             if actual != expected { return Err(RegistryError::CorruptRecord.into()); }
             Ok(actual)
-        }).await
+        }).await?;
+        // The external journal and the SQL transition are both confirmed here.
+        let tenant = id.clone();
+        let version = actual.revision();
+        match state {
+            Ready => {
+                DatabaseChange::allocation(id, expected.revision(), DatabaseOperation::Create)
+                    .confirmed(&())
+                    .await;
+                dispatch_committed(PendingTenantCreated { tenant, version }).await;
+            }
+            Published => {
+                lifecycle::created(tenant.clone()).await;
+                dispatch_committed(PendingTenantPulled { tenant, version }).await;
+            }
+            _ => {}
+        }
+        Ok(actual)
     }
 
     pub(super) async fn maintenance_enabled(
@@ -441,7 +480,9 @@ impl NativeRegistry {
             Some(expected.tenant_id()),
             None,
         );
-        attempt.finish(self.try_set_maintenance(expected, on).await)
+        let record = attempt.finish(self.try_set_maintenance(expected, on).await)?;
+        crate::persistent_registry::fleet::maintenance_changed(expected, &record, on).await;
+        Ok(record)
     }
 
     async fn try_set_maintenance(

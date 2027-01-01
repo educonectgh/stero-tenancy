@@ -14,6 +14,25 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use std::{future::Future, sync::Arc};
 
+pub(super) async fn maintenance_changed(
+    expected: &RegistryRevision,
+    row: &RegistryRecord,
+    on: bool,
+) {
+    use super::lifecycle::dispatch_committed;
+    use crate::events::{TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled};
+    if row.revision() == expected {
+        return;
+    }
+    let tenant = row.tenant_id().clone();
+    let revision = row.revision().number();
+    if on {
+        dispatch_committed(TenantMaintenanceModeEnabled { tenant, revision }).await;
+    } else {
+        dispatch_committed(TenantMaintenanceModeDisabled { tenant, revision }).await;
+    }
+}
+
 #[cfg(feature = "sqlite")]
 mod maintenance;
 #[cfg(feature = "sqlite")]

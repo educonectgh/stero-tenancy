@@ -383,6 +383,61 @@ async fn provisioning(
     issuer.activate(&id)?;
     let second: TenantId = "second-pool".parse()?;
     issuer.activate(&second)?;
+    use crate::events::*;
+    use laravel::event::Event;
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let host = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_events({
+            let observed = observed.clone();
+            move |events, _| {
+                macro_rules! watch {
+                    ($($kind:ident),+) => {$({
+                        let log = observed.clone();
+                        events.listen(move |event: Event<$kind>| {
+                            let log = log.clone();
+                            async move {
+                                log.lock().unwrap().push((stringify!($kind), event.tenant.clone()));
+                            }
+                        });
+                    })+};
+                }
+                watch!(
+                    CreatingPendingTenant,
+                    PendingTenantCreated,
+                    CreatingDatabase,
+                    DatabaseCreated,
+                    PullingPendingTenant,
+                    PendingTenantPulled,
+                    SavingTenant,
+                    CreatingTenant,
+                    TenantCreated,
+                    TenantSaved,
+                    DeletingDatabase,
+                    DatabaseDeleted
+                );
+                let log = observed.clone();
+                events.listen(move |_: Event<DomainCreated>| {
+                    let log = log.clone();
+                    async move {
+                        log.lock()
+                            .unwrap()
+                            .push(("unexpected domain", "unexpected".parse().unwrap()));
+                    }
+                });
+            }
+        })
+        .create();
+    let check = |expected: &[&'static str]| {
+        let actual = std::mem::take(&mut *observed.lock().unwrap());
+        assert_eq!(
+            actual,
+            expected
+                .iter()
+                .map(|&name| (name, id.clone()))
+                .collect::<Vec<_>>()
+        );
+    };
     let reopen = async || -> laravel::Result<NativeAdmission> {
         let store = StoreFormat::Admission
             .open(protection, &issuer.verifier(), config, &[])
@@ -401,8 +456,9 @@ async fn provisioning(
                     fail: false,
                 })?,
             )?;
-            let ready = pool.replenish(&id, request).await?;
-            assert!(pool.replenish(&id, request).await? == ready);
+            let ready = host.scope(async || pool.replenish(&id, request).await).await?;
+            assert!(host.scope(async || pool.replenish(&id, request).await).await? == ready);
+            check(&["CreatingPendingTenant", "CreatingDatabase", "DatabaseCreated", "PendingTenantCreated"]);
             assert!(admission.observe(&id).await.is_err());
             assert!(pool.catalog(&id).await.is_err());
             let idle = pool
@@ -452,12 +508,9 @@ async fn provisioning(
         assert!(initial.get(pending.tenant_id()).await?.is_none());
         let slots = pool.ready().await?;
         assert_eq!(slots.len(), 1);
-        let row = pool.claim(&slots[0], &TenantMetadata::default()).await?;
-        assert!(
-            pool.claim(&slots[0], &TenantMetadata::default())
-                .await
-                .is_err()
-        );
+        let row = host.scope(async || pool.claim(&slots[0], &TenantMetadata::default()).await).await?;
+        assert!(host.scope(async || pool.claim(&slots[0], &TenantMetadata::default()).await).await.is_err());
+        check(&["PullingPendingTenant", "SavingTenant", "CreatingTenant", "TenantCreated", "TenantSaved", "PendingTenantPulled"]);
         assert!(pool.prune(&slots[0]).await.is_err());
         admission.observe(&id).await?;
         drop(pool.catalog(&id).await?);
@@ -630,13 +683,16 @@ async fn provisioning(
         );
         let retired = initial.retire(active.revision()).await?;
         assert_eq!(
-            pool.delete_retired(retired.revision(), deletion).await?,
+            host.scope(async || pool.delete_retired(retired.revision(), deletion).await)
+                .await?,
             Recorded::Completed(())
         );
         assert_eq!(
-            pool.delete_retired(retired.revision(), deletion).await?,
+            host.scope(async || pool.delete_retired(retired.revision(), deletion).await)
+                .await?,
             Recorded::AlreadyCompleted
         );
+        check(&["DeletingDatabase", "DatabaseDeleted"]);
         assert_eq!(root.read_dir()?.count(), 1);
         assert!(
             !reopen()

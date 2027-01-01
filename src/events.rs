@@ -48,17 +48,21 @@
 //! # }
 //! ```
 
+mod database;
 mod domain;
+mod fleet;
 mod tenancy;
 
 use laravel::event::Event;
 
 use crate::TenantId;
 
+pub use database::*;
 pub use domain::{
     CreatingDomain, DeletingDomain, DomainCreated, DomainDeleted, DomainSaved, DomainUpdated,
     SavingDomain, UpdatingDomain,
 };
+pub use fleet::*;
 pub use tenancy::{
     BootstrappingTenancy, EndingTenancy, InitializingTenancy, RevertedToCentralContext,
     RevertingToCentralContext, TenancyBootstrapped, TenancyEnded, TenancyInitialized,
