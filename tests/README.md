@@ -17,6 +17,8 @@ Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL,
 Full has a ten-minute wall-clock limit. It stops the checks after 9 minutes and
 50 seconds, with the remaining time reserved for cleanup. A timed-out run
 fails the release gate. Prepare the caches below before starting Full.
+Full checks that the library and installer compile with all features on the
+minimum supported Rust 1.99.0 toolchain. All behavioral tests use Rust 1.100.1.
 
 ```sh
 rustup toolchain install 1.99.0
