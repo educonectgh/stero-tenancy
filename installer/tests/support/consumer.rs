@@ -461,7 +461,11 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         .filter(|id| id.starts_with("key:"))
         .collect();
     assert_eq!(ids.len(), 2);
-    assert!(!run(&["tenancy:migrate", "--all"]).status.success());
+    let implicit = run(&["tenancy:migrate"]);
+    let explicit = run(&["tenancy:migrate", "--all"]);
+    assert!(!explicit.status.success());
+    assert_eq!(implicit.status.code(), explicit.status.code());
+    assert_eq!(implicit.stderr, explicit.stderr);
     assert!(
         !run(&["tenancy:fresh", "--tenant", ids[0], "--preview"])
             .status

@@ -751,6 +751,12 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
             providers.add(stero_tenancy::provider::TenancyConsoleProvider::default());
         })
         .create();
+    let implicit = app.command("tenancy:migrate --preview").await;
+    let explicit = app.command("tenancy:migrate --all --preview").await;
+    implicit.assert_successful();
+    explicit.assert_successful();
+    assert_eq!(implicit.output(), explicit.output());
+    app.command("tenancy:migrate").await.assert_successful();
     app.command("tenancy:migrate --all")
         .await
         .assert_successful();
