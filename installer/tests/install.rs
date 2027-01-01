@@ -405,23 +405,26 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(install(root));
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
 
+    cargo(root, &["build", "--locked"]);
+    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/debug")
+        .join(format!(
+            "tenancy-install-fixture{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+    let runner = root.join(built.file_name().unwrap());
+    fs::copy(built, &runner).unwrap();
     let run = |mode: &str, command: &str| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args(["run", "--locked", "--"])
-            .args(command.split_whitespace())
+        let mut app = Command::new(&runner);
+        app.args(command.split_whitespace())
             .current_dir(root)
-            .env(
-                "CARGO_TARGET_DIR",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
-            )
             .env("INSTALL_FIXTURE_MODE", mode)
             .env("DB_CONNECTION", "postgres")
             .env_remove("DATABASE_URL");
         if mode != "missing" {
-            cargo.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
+            app.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
         }
-        cargo.output().unwrap()
+        app.output().unwrap()
     };
     let exists = |database: &str| {
         sql(
