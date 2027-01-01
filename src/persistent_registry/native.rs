@@ -583,12 +583,35 @@ impl NativeRegistry {
         super::recovery::register_worker(&self.protection.worker_guard(&self.store)?, &self.store)
     }
 
-    fn lock_stopped_workers(&self) -> laravel::Result<std::fs::File> {
+    pub(super) fn lock_stopped_workers(&self) -> laravel::Result<std::fs::File> {
         self.admission_verifier()?.require_central()?;
         super::recovery::lock_stopped_workers(
             &self.protection.worker_guard(&self.store)?,
             &self.store,
         )
+    }
+
+    // Recovery accepts a current active or retired observation, not the
+    // potentially stale revision stored in the unresolved delivery.
+    pub(super) async fn require_sync_review_target(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &RegistryRevision,
+        reviewing: bool,
+    ) -> laravel::Result<()> {
+        self.check_revision(expected)?;
+        let row = self
+            .read(tx, expected.tenant_id())
+            .await?
+            .ok_or(RegistryError::StaleRevision)?;
+        if row.revision() != expected {
+            return Err(RegistryError::StaleRevision.into());
+        }
+        if reviewing {
+            self.require_drained(tx, expected).await?;
+            self.require_no_unresolved_receipt(tx, &row).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn store_id(&self) -> &str {

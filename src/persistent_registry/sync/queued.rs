@@ -108,16 +108,17 @@ where
 }
 
 impl Projections<'_> {
-    async fn claim_sync(
+    pub(in crate::persistent_registry) async fn claim_sync(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
         version: i64,
     ) -> Result<Option<Delivery>> {
         self.require_central()?;
-        #[cfg(feature = "sqlite")]
-        if let Self::Legacy(store) = self {
-            store.register_worker()?;
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => store.register_worker()?,
+            Self::Native(store) => store.register_worker()?,
         }
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
@@ -177,18 +178,18 @@ impl Projections<'_> {
             .await;
     }
 }
-#[cfg(feature = "sqlite")]
-impl SqliteRegistry {
-    /// Inspect an unresolved delivery using the current registry observation.
-    pub async fn sync_claim(
+impl Projections<'_> {
+    pub(super) async fn sync_claim(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
     ) -> Result<Option<SyncClaim>> {
-        self.verify_store_revision(target)?;
         self.transact(async |tx| {
-            self.require_sync_review_target(tx, target).await?;
-            tx.query("SELECT revision,version FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?")
+            self.require_sync_review_target(tx, target, false).await?;
+            tx.query(match tx.driver() {
+                Driver::Postgres => "SELECT revision,version FROM tenancy_sync_claims WHERE kind=$1 AND global_id=$2 AND identity=$3",
+                _ => "SELECT revision,version FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?",
+            })
                 .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
                 .select_one_as::<SyncClaim>().await
         }).await
@@ -197,17 +198,21 @@ impl SqliteRegistry {
     /// Release a quarantined delivery only after all workers stop and an
     /// authorized operator reconciles the actual destination state.
     /// Pass the current registry observation and the exact recorded claim.
-    pub async fn review_sync_claim(
+    pub(super) async fn review_sync_claim(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
         claim: SyncClaim,
         evidence: NonZeroU32,
     ) -> Result<()> {
-        self.verify_store_revision(target)?;
-        let _guard = self.lock_stopped_workers()?;
+        self.require_central()?;
+        let _guard = match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => store.lock_stopped_workers()?,
+            Self::Native(store) => store.lock_stopped_workers()?,
+        };
         self.transact(async |tx| {
-            self.require_sync_review_target(tx, target).await?;
+            self.require_sync_review_target(tx, target, true).await?;
             remove_claim(tx, key, target, claim).await?;
             journal(tx, key, target, claim.version, "reviewed", Some(evidence)).await
         })
@@ -218,13 +223,28 @@ impl SqliteRegistry {
         &self,
         tx: &mut Transaction<'_>,
         target: &RegistryRevision,
+        reviewing: bool,
     ) -> Result<()> {
-        if !self
-            .read_record(tx, target.tenant_id())
-            .await?
-            .is_some_and(|record| record.revision() == target)
-        {
-            return Err(ScopeError::Conflict.into());
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => {
+                store.verify_store_revision(target)?;
+                let record = store
+                    .read_record(tx, target.tenant_id())
+                    .await?
+                    .filter(|record| record.revision() == target)
+                    .ok_or(ScopeError::Conflict)?;
+                if reviewing {
+                    store
+                        .check_drained(tx, target, record.is_active(), None)
+                        .await?;
+                }
+            }
+            Self::Native(store) => {
+                store
+                    .require_sync_review_target(tx, target, reviewing)
+                    .await?;
+            }
         }
         Ok(())
     }

@@ -2,10 +2,23 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 impl Store {
-    /// Register with Laravel's cache drivers. Each operation resolves the
-    /// current durable revision. Raw package values use a different namespace.
-    pub fn laravel_cache(&self) -> impl laravel::cache::Store + Clone + use<> {
-        LaravelCache(Cache {
+    /// A typed, guarded cache sharing Laravel's JSON encoding and the existing
+    /// `laravel-cache` namespace. Every read (including misses) and write
+    /// crosses the current durable execution boundary.
+    ///
+    /// Laravel Rust 0.7's repository can serve memoized reads before calling
+    /// its store. This handle deliberately cannot be registered as a native
+    /// cache driver until the framework offers a per-access authorization hook.
+    ///
+    /// ```compile_fail
+    /// use stero_tenancy::resources::Store;
+    /// fn register<S: laravel::cache::Store>(_store: S) {}
+    /// fn unsafe_registration(store: &Store) {
+    ///     register(store.tenant_cache());
+    /// }
+    /// ```
+    pub fn tenant_cache(&self) -> TenantCache {
+        TenantCache(Cache {
             class: "laravel-cache",
             ..self.cache()
         })
@@ -13,33 +26,83 @@ impl Store {
 }
 
 #[derive(Clone)]
-struct LaravelCache(Cache);
+pub struct TenantCache(Cache);
 
 // Laravel keys include punctuation, prefixes and generated lock names.
 fn key(name: &str) -> String {
     hex(&Sha256::digest(name.as_bytes()))
 }
 
-impl laravel::cache::Store for LaravelCache {
-    async fn get(&self, name: &str) -> laravel::Result<Option<String>> {
-        self.0.get(&key(name)).await
+impl TenantCache {
+    pub async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> laravel::Result<Option<T>> {
+        self.0
+            .get(&key(name))
+            .await?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(Into::into)
     }
 
-    async fn put(&self, name: &str, value: String, ttl: Duration) -> laravel::Result<()> {
-        self.0.put(&key(name), &value, None, ttl).await
+    pub async fn get_many<T: serde::de::DeserializeOwned>(
+        &self,
+        names: &[&str],
+    ) -> laravel::Result<Vec<Option<T>>> {
+        if names.len() > 128 {
+            return Err(denied());
+        }
+        let keys: Vec<_> = names.iter().map(|name| key(name)).collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        self.0
+            .get_many(&keys)
+            .await?
+            .into_iter()
+            .map(|value| {
+                value
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(Into::into)
+            })
+            .collect()
     }
 
-    async fn add(&self, name: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
+    pub async fn has(&self, name: &str) -> laravel::Result<bool> {
+        Ok(self.0.get(&key(name)).await?.is_some())
+    }
+
+    pub async fn put<T: Serialize>(
+        &self,
+        name: &str,
+        value: T,
+        ttl: Duration,
+    ) -> laravel::Result<()> {
+        self.0
+            .put(&key(name), &serde_json::to_string(&value)?, None, ttl)
+            .await
+    }
+
+    pub async fn add<T: Serialize>(
+        &self,
+        name: &str,
+        value: T,
+        ttl: Duration,
+    ) -> laravel::Result<bool> {
         self.compare_and_swap(name, None, value, ttl).await
     }
 
-    async fn compare_and_swap(
+    pub async fn compare_and_swap<T: Serialize>(
         &self,
         name: &str,
-        current: Option<&str>,
-        new: String,
+        current: Option<&T>,
+        new: T,
         ttl: Duration,
     ) -> laravel::Result<bool> {
+        let new = serde_json::to_string(&new)?;
+        let current = current.map(serde_json::to_string).transpose()?;
         if new.len() > 8192 {
             return Err(denied());
         }
@@ -47,7 +110,7 @@ impl laravel::cache::Store for LaravelCache {
         let until = expires(ttl)?;
         self.0
             .edit(|s| {
-                if s.entries.get(&key).map(|e| e.value.as_str()) != current {
+                if s.entries.get(&key).map(|e| e.value.as_str()) != current.as_deref() {
                     return Ok(false);
                 }
                 s.entries.insert(
@@ -63,7 +126,7 @@ impl laravel::cache::Store for LaravelCache {
             .await
     }
 
-    async fn increment(&self, name: &str, by: i64) -> laravel::Result<Option<i64>> {
+    pub async fn increment(&self, name: &str, by: i64) -> laravel::Result<Option<i64>> {
         let key = key(name);
         self.0
             .edit(|s| {
@@ -81,7 +144,7 @@ impl laravel::cache::Store for LaravelCache {
             .await
     }
 
-    async fn touch(&self, name: &str, ttl: Duration) -> laravel::Result<bool> {
+    pub async fn touch(&self, name: &str, ttl: Duration) -> laravel::Result<bool> {
         let key = key(name);
         self.0
             .edit(|s| {
@@ -94,22 +157,27 @@ impl laravel::cache::Store for LaravelCache {
             .await
     }
 
-    async fn forget(&self, name: &str) -> laravel::Result<bool> {
+    pub async fn forget(&self, name: &str) -> laravel::Result<bool> {
         self.0.delete(&key(name)).await
     }
 
-    async fn flush(&self) -> laravel::Result<()> {
+    pub async fn flush(&self) -> laravel::Result<()> {
         self.0.clear(None).await
     }
 
-    async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> laravel::Result<bool> {
+    pub async fn acquire_lock(
+        &self,
+        name: &str,
+        owner: &str,
+        ttl: Duration,
+    ) -> laravel::Result<bool> {
         if owner.is_empty() || owner.len() > 512 {
             return Err(denied());
         }
         self.0.acquire(&key(name), owner, ttl).await
     }
 
-    async fn release_lock(&self, name: &str, owner: &str) -> laravel::Result<bool> {
+    pub async fn release_lock(&self, name: &str, owner: &str) -> laravel::Result<bool> {
         self.0
             .unlock(&Lock {
                 name: key(name),
@@ -118,7 +186,12 @@ impl laravel::cache::Store for LaravelCache {
             .await
     }
 
-    async fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> laravel::Result<bool> {
+    pub async fn refresh_lock(
+        &self,
+        name: &str,
+        owner: &str,
+        ttl: Duration,
+    ) -> laravel::Result<bool> {
         let key = key(name);
         self.0
             .edit(|s| {
@@ -132,7 +205,7 @@ impl laravel::cache::Store for LaravelCache {
             .await
     }
 
-    async fn lock_owner(&self, name: &str) -> laravel::Result<Option<String>> {
+    pub async fn lock_owner(&self, name: &str) -> laravel::Result<Option<String>> {
         let key = key(name);
         self.0
             .edit(|s| Ok(s.locks.get(&key).map(|(owner, _)| owner.clone())))
