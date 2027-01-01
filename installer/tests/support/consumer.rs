@@ -315,6 +315,29 @@ fn exercise(root: &Path, server: bool) {
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
+    success(run(&[
+        "tenancy:make-migration",
+        "create_students_table",
+        "--model",
+    ]));
+    assert!(root.join("src/models/student.rs").is_file());
+    let tenant = root.join("database/migrations/tenant");
+    let migration = fs::read_dir(&tenant)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.to_string_lossy()
+                .ends_with("_create_students_table.rs")
+        })
+        .unwrap();
+    assert!(
+        !root
+            .join("database/migrations")
+            .join(migration.file_name().unwrap())
+            .exists()
+    );
+    // Keep the existing school migration counts independent of this generator check.
+    fs::remove_file(migration).unwrap();
     let unavailable = run(&["tenancy:migrate", "--all"]);
     assert!(!unavailable.status.success());
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
