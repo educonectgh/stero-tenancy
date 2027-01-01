@@ -38,7 +38,7 @@ const TASKS: &[(&str, &str, &str)] = &[
     (
         "migrations",
         "Write Laravel Rust migrations",
-        "Keep the six central migrations under database/migrations/ separate from database/migrations/tenant/. Verify registration and both histories. Preview tenant operations first. Prefer forward corrections. Never reset a store to hide a conflict.",
+        "Keep the three central migrations under database/migrations/ separate from the configured tenant directory (database/migrations/tenant/ by default). Verify registration and both histories. Preview tenant operations first. Prefer forward corrections. Never reset a store to hide a conflict.",
     ),
     (
         "identification",
@@ -322,7 +322,7 @@ impl Record {
             p.deletion
         );
         let mut reference = format!(
-            "# Application tenancy\n\nLaravel Rust {LARAVEL_RUST_VERSION} · installer {} · template 1\n\n{summary}\n\nUse the application's pinned Laravel Rust APIs, conventions and extension points wherever they meet the requirement. Add a custom implementation only for a verified capability gap or a concrete requirement Laravel cannot meet.\n\nVerify {CONFIG_PATH}, {PROVIDER_PATH} and {SETUP_PATH} before changing behavior. Phase 7 allows fresh protected V5 enrollment on one trusted Linux host. Keep all six central migrations separate from tenant migrations. Never edit tenancy_meta.\n\n",
+            "# Application tenancy\n\nLaravel Rust {LARAVEL_RUST_VERSION} · installer {} · template 1\n\n{summary}\n\nUse the application's pinned Laravel Rust APIs, conventions and extension points wherever they meet the requirement. Add a custom implementation only for a verified capability gap or a concrete requirement Laravel cannot meet.\n\nVerify {CONFIG_PATH}, {PROVIDER_PATH} and {SETUP_PATH} before changing behavior. Phase 7 allows fresh protected V5 enrollment on one trusted Linux host. Keep the three central migrations separate from tenant migrations. Never edit tenancy_meta.\n\n",
             env!("CARGO_PKG_VERSION")
         );
         if !p.factory.is_empty() {

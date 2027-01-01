@@ -21,6 +21,8 @@ use wizard::Wizard;
 const LARAVEL_RUST_VERSION: &str = env!("LARAVEL_RUST_VERSION");
 const CONFIG: &str = include_str!("../../templates/tenancy.rs");
 const PROVIDER: &str = include_str!("../../templates/tenant_service_provider.rs");
+const RESERVED_MIGRATION_DIRS: &[&str] =
+    &["database/tenancy_migrations", "database/tenant_migrations"];
 const PUBLISH: &[(&str, &str, &str, bool)] = &[
     (
         "src/models/tenant.rs",
@@ -40,43 +42,47 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         "routes",
         false,
     ),
+];
+
+type Publication = (&'static str, &'static str, &'static str, bool);
+const CENTRAL: &[Publication] = &[
     (
         "database/migrations/0001_create_tenants.rs",
-        include_str!("../../templates/create_tenants.rs"),
+        include_str!("../../templates/central_tenants.rs"),
         "migrate",
         false,
     ),
     (
         "database/migrations/0002_create_domains.rs",
-        include_str!("../../templates/create_domains.rs"),
+        include_str!("../../templates/central_domains.rs"),
         "migrate",
         false,
     ),
     (
-        "database/migrations/0003_create_native_leases.rs",
-        include_str!("../../templates/create_native_leases.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0004_create_native_fleet.rs",
-        include_str!("../../templates/create_native_fleet.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0005_create_native_receipts.rs",
-        include_str!("../../templates/create_native_receipts.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0006_create_native_runtime.rs",
-        include_str!("../../templates/create_native_runtime.rs"),
+        "database/migrations/0003_create_tenancy.rs",
+        concat!(
+            include_str!("../../templates/central_internals.rs"),
+            "\nmod leases {\n",
+            include_str!("../../templates/create_native_leases.rs"),
+            "\n}\n",
+            "mod fleet {\n",
+            include_str!("../../templates/create_native_fleet.rs"),
+            "\n}\n",
+            "mod receipts {\n",
+            include_str!("../../templates/create_native_receipts.rs"),
+            "\n}\n",
+            "mod runtime {\n",
+            include_str!("../../templates/create_native_runtime.rs"),
+            "\n}\n",
+        ),
         "migrate",
         false,
     ),
 ];
+
+fn same_source(a: &str, b: &str) -> bool {
+    matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
+}
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -248,8 +254,32 @@ fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(Pat
     Ok((path, present))
 }
 
+fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<()> {
+    // Exact migration identities from the pinned Laravel Rust scaffold.
+    const USERS: &str = "0001_01_01_000000_create_users_table.rs";
+    const SESSIONS: &str = "0001_01_01_000001_create_sessions_table.rs";
+    let Some(users) = read(root, &format!("database/migrations/{USERS}"))? else {
+        return Ok(());
+    };
+    let sessions = read(root, &format!("database/migrations/{SESSIONS}"))?;
+    for (name, source) in [(USERS, Some(users)), (SESSIONS, sessions)] {
+        let Some(source) = source else { continue };
+        let path = format!("{destination}/{name}");
+        match read(root, &path)? {
+            Some(existing) if existing != source => {
+                return Err(fail(&format!(
+                    "{path}: auth migration conflict. Preserve tenant edits and review the central source."
+                )));
+            }
+            Some(_) => (),
+            None => files.put(&path, None, source),
+        }
+    }
+    Ok(())
+}
+
 fn check_migration_layout(root: &Path) -> io::Result<()> {
-    for relative in ["database/tenancy_migrations", "database/tenant_migrations"] {
+    for &relative in RESERVED_MIGRATION_DIRS {
         let (path, present) = checked_path(root, relative, true)?;
         if present {
             return Err(at(
@@ -347,7 +377,6 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         && args.extension.is_empty();
     let adapter = check_manifest(&root, existing || plain && pending.is_none())?;
     check_migration_layout(&root)?;
-    let tenant_dir = checked_path(&root, "database/migrations/tenant", true)?;
     let (entry, function) = if read(&root, "src/app.rs")?.is_some() {
         ("src/app.rs", "configure")
     } else {
@@ -364,6 +393,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         source::check_provider(s).map_err(|e| at(Path::new(PROVIDER_PATH), e))?;
     }
     let discovery = Discovery::inspect(&root)?;
+    let tenant_dir = checked_path(&root, &discovery.tenant_path, true)?;
     if args.guided && !interactive {
         return Err(fail("Guided mode needs a terminal"));
     }
@@ -459,6 +489,9 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         };
         let mut files = Changes::default();
+        if discovery.copy_auth {
+            copy_auth(&root, &discovery.tenant_path, &mut files)?;
+        }
         let mut recovery = Changes::default();
         let mut completion = Changes::default();
         let manifest = read(&root, "Cargo.toml")?.ok_or_else(|| fail("Missing Cargo.toml"))?;
@@ -513,15 +546,13 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         }
         let models = choice.as_ref().is_none_or(|p| p.tenant_model.is_empty());
         let updated = source::register_published_modules(&registered, models).map_err(fail)?;
-        for &(path, template, symbol, model) in PUBLISH {
+        for &(path, template, symbol, model) in PUBLISH.iter().chain(CENTRAL) {
             if model && !models {
                 continue;
             }
             if let Some(s) = read(&root, path)? {
                 if symbol == "migrate" {
-                    let a = s.parse::<proc_macro2::TokenStream>();
-                    let b = template.parse::<proc_macro2::TokenStream>();
-                    if !matches!((a,b),(Ok(x),Ok(y)) if x.to_string()==y.to_string()) {
+                    if !same_source(&s, template) {
                         return Err(fail(&format!(
                             "{path}: existing migration differs from the current template. Review migration history and schema before continuing."
                         )));
@@ -619,7 +650,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         files.show();
         completion.show();
         if !tenant_dir.1 {
-            println!("  Create     database/migrations/tenant/")
+            println!("  Create     {}/", discovery.tenant_path)
         }
         if args.dry_run {
             return Ok(());
@@ -641,8 +672,8 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         }
         recovery.apply(&root)?;
-        if files.0.first().is_some_and(|f| f.0 == "Cargo.toml") {
-            let change = files.0.remove(0);
+        if let Some(index) = files.0.iter().position(|(path, _, _)| path == "Cargo.toml") {
+            let change = files.0.remove(index);
             let updated = change.2.clone();
             Changes(vec![change]).apply(&root)?;
             let result = Command::new("cargo")
@@ -697,7 +728,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             );
         }
         println!(
-            "Review six central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
+            "Review the central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
         );
         return Ok(());
     }

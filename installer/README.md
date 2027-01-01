@@ -12,8 +12,8 @@ reconcile the files and each tenant's migration history before publishing.
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, six native central schema
-templates in `database/migrations/`, and an empty
+`src/models/domain.rs`, `src/routes/tenant.rs`, three native central schema
+templates in `database/migrations/`, and a
 `database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. With the
 standard Laravel Rust `migrations!` registration, ordinary `migrate` discovers
@@ -208,6 +208,14 @@ target application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
 
+The installer copies the pinned Laravel Rust scaffold's users migration and
+its sessions migration when present.
+The central originals stay in place. Set `TENANCY_COPY_AUTH=false` in .env for
+central-only authentication. Set `TENANCY_MIGRATIONS_PATH=database/schools` for
+a different destination and use that same literal in your tenant migrations!
+registration. Publication stops on edited copies. Review each database history
+before changing paths or introducing auth migrations to existing tenants.
+
 ## Enable tenant migrations
 
 In the generated TenantServiceProvider, chain
@@ -271,7 +279,11 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-After the six central migrations, use the existing [protected administrative
+The installer publishes tenants, domains and tenancy internals in that order.
+Use a fresh central database for this alpha layout. Preserve existing files
+and databases for separate review before changing an applied layout.
+
+After the central migrations, use the existing [protected administrative
 procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
 on a fresh, isolated central database. The operator verifies the complete
 target inventory, provisions protected storage outside the database and
