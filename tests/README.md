@@ -1,5 +1,13 @@
 # Package tests
 
+Use `stero_tenancy::database::testing::TenantTest::refresh` in a Tokio test with
+the SQLite feature. Pass tenant IDs and an async callback that runs your Laravel
+transaction migrations and factories. Use `app.as_tenant(&id, async |db| { ... })`
+to exercise the guarded connection. Each refresh creates private in-memory databases.
+See [the student example](tenant_testing.rs). Run the timed workload with
+`cargo test --test tenant_testing -- --ignored`. Keep server tests for driver-specific
+behavior, provisioning and authorization.
+
 ## Local verification and Git workflow
 
 Run `npm ci` in each clone. Confirm `git config --local core.hooksPath` prints `.husky/_`. Use Conventional Commits such as `fix(scope): reject stale leases`, including for merges and amendments. Husky adds `[skip ci]` when missing.

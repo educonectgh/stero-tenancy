@@ -5,6 +5,8 @@ pub mod maintenance;
 mod model;
 mod projection;
 mod search;
+#[cfg(feature = "sqlite")]
+pub mod testing;
 pub use search::SearchIndex;
 pub mod provisioning;
 pub use model::LoadedModel;
