@@ -934,6 +934,29 @@ async fn exercise_admission(
         let first = registry
             .replace_domains(first.revision(), &["school.test"])
             .await?;
+        let key = laravel::crypt::Encrypter::new([51; 32], laravel::crypt::Cipher::Aes256Gcm)?;
+        let signed = registry
+            .temporary_url(
+                first.revision(),
+                "/records",
+                &key,
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        registry
+            .verify_url(first.revision(), "/records", &key, &signed)
+            .await?;
+        assert!(
+            registry
+                .verify_url(
+                    first.revision(),
+                    "/records",
+                    &key,
+                    &signed.replace("school.test", "other.test")
+                )
+                .await
+                .is_err()
+        );
         registry.create(&two, &TenantMetadata::default()).await?;
         let peer = Arc::new(
             StoreFormat::Admission
@@ -1036,9 +1059,108 @@ async fn exercise_admission(
         Ok::<_, laravel::Error>((stores, admission.monitor()?))
     })
     .await??;
+    {
+        use crate::resources::{Identity, Membership, Sessions};
+        use laravel::{
+            axum::{body::Body, http},
+            crypt::{Cipher, Encrypter},
+            http::Request,
+        };
+        struct Member;
+        impl Membership for Member {
+            async fn allows(
+                &self,
+                _: &Request,
+                tenant: &TenantId,
+                identity: &Identity,
+            ) -> laravel::Result<bool> {
+                Ok(crate::current_tenant()? == *tenant
+                    && matches!(identity, Identity::Local { user: 7 }))
+            }
+        }
+        let sessions = run_central(issuer.grant_central()?, async {
+            Sessions::new(
+                stores[0].clone(),
+                Encrypter::new([21; 32], Cipher::Aes256Gcm)?,
+                "__Host-school",
+                "web",
+                None,
+                std::time::Duration::from_secs(300),
+            )
+        })
+        .await??;
+        let cookie = run_durable_tenant(
+            grant(&one).await?,
+            sessions.issue(Identity::Local { user: 7 }),
+        )
+        .await?;
+        let request = || Request::from_http(http::Request::new(Body::empty()));
+        run_durable_tenant(grant(&two).await?, async {
+            assert!(
+                sessions
+                    .authenticate(&cookie, &request(), &Member)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?;
+        run_durable_tenant(grant(&one).await?, async {
+            let (_, rotated) = sessions.authenticate(&cookie, &request(), &Member).await?;
+            assert!(
+                sessions
+                    .authenticate(&cookie, &request(), &Member)
+                    .await
+                    .is_err()
+            );
+            sessions.end(&rotated).await?;
+            assert!(
+                sessions
+                    .authenticate(&rotated, &request(), &Member)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?;
+    }
     for (id, first_visit) in [(&one, true), (&two, true), (&one, false)] {
+        use laravel::cache::Store as _;
+        assert!(stores[0].laravel_cache().flush().await.is_err());
         run_durable_tenant(grant(id).await?, async {
+            let manifest =
+                serde_json::json!({"app":{"file":"assets/app-12345678.js","isEntry":true}});
+            assert!(peer.current_url("/records").await.is_err());
+            if id == &one {
+                assert_eq!(
+                    registry.current_vite_asset(&manifest, "app").await?,
+                    "https://school.test/build/assets/app-12345678.js"
+                );
+                assert!(registry.current_url("//other.test").await.is_err());
+            } else {
+                assert!(registry.current_vite_asset(&manifest, "app").await.is_err());
+            }
             for store in &stores {
+                let native = store.laravel_cache();
+                let ttl = std::time::Duration::from_secs(300);
+                assert_eq!(native.add("key:1", "1".into(), ttl).await?, first_visit);
+                assert_eq!(
+                    native.increment("key:1", 1).await?,
+                    Some(if first_visit { 2 } else { 3 })
+                );
+                assert!(
+                    !native
+                        .compare_and_swap("key:1", Some("1"), "0".into(), ttl)
+                        .await?
+                );
+                assert!(native.acquire_lock("lock", "owner", ttl).await?);
+                if id == &two {
+                    native.flush().await?;
+                    assert!(native.get("key:1").await?.is_none());
+                }
+                assert!(!native.release_lock("lock", "wrong").await?);
+                assert!(native.refresh_lock("lock", "owner", ttl).await?);
+                assert!(native.release_lock("lock", "owner").await?);
                 let cache = store.cache();
                 assert_eq!(
                     cache.get("same").await?.as_deref(),
@@ -1813,12 +1935,52 @@ async fn runtime(
     ];
     let provider = provider.ingress(|| Membership, |v| Pipeline::new(v.clone(), vec![]));
     let db = root.path().join("worker.sqlite");
+    let facts = Arc::new(Mutex::new(Vec::new()));
     let app = Application::configure()
         .replace_env(Env::default())
+        .with_events({
+            use crate::events::{SyncedResourceSaved, SyncedResourceSavedInForeignDatabase};
+            use laravel::event::Event;
+            let local = facts.clone();
+            let foreign = facts.clone();
+            move |events, _| {
+                events.listen(move |event: Event<SyncedResourceSaved>| {
+                    let local = local.clone();
+                    async move {
+                        local.lock().unwrap().push((
+                            event.action,
+                            event.global_id,
+                            event.version,
+                            event.source.clone(),
+                        ));
+                    }
+                });
+                events.listen(move |event: Event<SyncedResourceSavedInForeignDatabase>| {
+                    let foreign = foreign.clone();
+                    async move {
+                        foreign.lock().unwrap().push((
+                            "ack",
+                            event.global_id,
+                            event.version,
+                            Some(event.tenant.clone()),
+                        ));
+                    }
+                });
+            }
+        })
+        .with_services(|services| {
+            services.cache().extend("tenant", |app, _| async move {
+                Ok(app.resolve::<Store>().await?.laravel_cache())
+            });
+        })
         .with_providers(move |p| {
             p.add(provider);
         })
         .with_config(move |c, _| {
+            c.cache.add_store(
+                "tenant",
+                laravel::config::cache::StoreConfig::custom("tenant"),
+            );
             c.set(settings);
             c.database.default = "worker".into();
             c.database.connections.insert(
@@ -1843,7 +2005,19 @@ async fn runtime(
                         let disk = laravel::resolve::<Arc<crate::resources::Disk>>()
                             .await
                             .unwrap();
-                        disk.put("request", &b"data"[..]).await.unwrap();
+                        disk.put_contents("request", "data").await.unwrap();
+                        assert_eq!(
+                            disk.get_with_limit("request", 4).await.unwrap().as_ref(),
+                            b"data"
+                        );
+                        let repository = laravel::cache::store("tenant").unwrap();
+                        repository
+                            .put("school:7", 42, Duration::from_secs(60))
+                            .await
+                            .unwrap();
+                        assert_eq!(repository.get::<i64>("school:7").await.unwrap(), Some(42));
+                        repository.flush().await.unwrap();
+                        assert!(!repository.has("school:7").await.unwrap());
                         let cache = laravel::resolve::<Store>().await.unwrap().cache();
                         let db = laravel::resolve::<crate::provider::ConfiguredTenantConnection>()
                             .await
@@ -1972,6 +2146,14 @@ async fn runtime(
         .await
         .assert_successful();
     assert_eq!(*projected.lock().unwrap(), vec![(id.clone(), 2)]);
+    assert_eq!(
+        *facts.lock().unwrap(),
+        vec![
+            ("create", 42, 1, None),
+            ("attach", 42, 2, None),
+            ("ack", 42, 2, Some(id.clone())),
+        ]
+    );
     assert_eq!(central_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(*calls.lock().unwrap(), vec![id.clone(); 4]);
     use crate::lifecycle::Event::{Ended, Ending, Failed, Initializing, Ready};

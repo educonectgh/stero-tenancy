@@ -1,7 +1,8 @@
 # Stero Tenancy handoff
 
-Updated 2027-01-01 for D01–D10. The [events guide](EVENTS.md) covers
-48 public events. Database and Fleet changes are pending owner review.
+Updated 2027-01-01 for F01–F07. The [events guide](EVENTS.md) covers
+50 public events. See [Laravel integrations](LARAVEL_INTEGRATIONS.md)
+for registration, boundaries and local checks.
 
 ## How to continue with the owner
 
@@ -12,7 +13,7 @@ Updated 2027-01-01 for D01–D10. The [events guide](EVENTS.md) covers
 
 ## Current state
 
-The D01–D10 work builds on `d7d43bd`. Check `git status -sb` before editing.
+The F work builds on PR #81 at `9fecea0`. Check `git status -sb` before editing.
 
 | Work | Outcome |
 |---|---|
@@ -21,6 +22,7 @@ The D01–D10 work builds on `d7d43bd`. Check `git status -sb` before editing.
 | E12–E15 | Initialization and teardown cover direct and durable execution. Bootstrap events are pipeline-only. Owner reported focused tests, strict Clippy, formatting and diff checks passed on Rust 1.100.1. |
 | E16 | Developer guide covers all 28 public events, including `DeletingTenant` and `TenantDeleted` on registry retirement. The registration doctest runs without a database driver. |
 | D01–D10 | Added 20 database and Fleet events. Activation now uses the registry tenant and domain sequence. See [project status](PROJECT_STATUS.md) for verification boundaries. |
+| F01–F07 | Queue middleware, Laravel cache store, session request guard, private uploads, route and Vite resolution, two sync events and four-driver checks. Pending owner review. |
 
 Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and the pinned v4 snapshot supply behavioral references. Preserve Rust ownership, explicit authorization, revision fencing, lease settlement, synchronous cleanup and quarantine. Event payloads never grant access. Keep existing observers and durable receipts. Avoid a second dispatcher or ORM.
 
@@ -31,6 +33,9 @@ Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and th
 
 ## Next planned work
 
-Review D01–D10 before selecting the first F task. Preserve [durable receipts](../src/persistent_registry/database_events.rs), the [activation sequence](../src/persistent_registry/fleet/pool.rs) and mandatory cleanup. F tasks cover queues, cache, sessions, storage, URLs and resource synchronization. These remain planned.
+Review PR #81 first, then review F01–F07 against its merged result. Preserve
+[durable receipts](../src/persistent_registry/database_events.rs), the
+[activation sequence](../src/persistent_registry/fleet/pool.rs) and mandatory
+cleanup. Keep publication disabled and Full verification manual.
 
 Use [source responsibilities](../src/README.md), [verification guide](../tests/README.md), [research baseline](research/README.md) and [specification](../SPEC.md) for details. The conventions audit predates these changes. Current code and dated verification evidence take precedence over its recommendations.

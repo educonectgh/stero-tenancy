@@ -173,16 +173,7 @@ impl Disk {
         {
             return Err(denied());
         }
-        let bytes = self
-            .with_dir(|dir| {
-                let mut bytes = Vec::new();
-                open(dir, name)?.take(4_194_305).read_to_end(&mut bytes)?;
-                if bytes.len() > 4_194_304 {
-                    return Err(denied());
-                }
-                Ok(bytes)
-            })
-            .await?;
+        let bytes = self.get_with_limit(name, 4_194_304).await?;
         Ok(laravel::http::Response::from_http(
             laravel::axum::response::IntoResponse::into_response((
                 [
@@ -340,6 +331,59 @@ impl Disk {
         })
         .await
     }
+    /// Accept the same owned or borrowed inputs as Laravel storage.
+    pub async fn put_contents(
+        &self,
+        name: &str,
+        contents: impl laravel::storage::Contents,
+    ) -> laravel::Result<()> {
+        self.put(name, contents.into_bytes().as_ref()).await
+    }
+
+    /// Store a validated Laravel upload under an application-selected name.
+    /// Never follow a client filename or publish a truncated replacement.
+    pub async fn put_file_as(
+        &self,
+        name: &str,
+        upload: &laravel::http::UploadedFile,
+        limit: u64,
+    ) -> laravel::Result<()> {
+        filename(name)?;
+        if upload.size() > limit {
+            return Err(denied());
+        }
+        self.with_dir(|dir| {
+            write_atomic(dir, name, |file| {
+                let mut input = File::open(upload.path())?.take(upload.size().saturating_add(1));
+                if std::io::copy(&mut input, file)? != upload.size() {
+                    return Err(denied());
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// Read inside the pinned directory while the operation lease is live.
+    pub async fn get_with_limit(
+        &self,
+        name: &str,
+        limit: u64,
+    ) -> laravel::Result<laravel::storage::Bytes> {
+        filename(name)?;
+        self.with_dir(|dir| {
+            let mut bytes = Vec::new();
+            let count = open(dir, name)?
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if count as u64 > limit {
+                return Err(denied());
+            }
+            Ok(bytes.into())
+        })
+        .await
+    }
+
     pub async fn put(&self, name: &str, mut input: impl Read) -> laravel::Result<()> {
         filename(name)?;
         self.with_dir(|dir| {

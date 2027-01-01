@@ -10,6 +10,84 @@ const SCHEMA: Schema = Schema {
 fn field(key: &str, value: &str) -> Fields {
     [(key.into(), value.into())].into()
 }
+
+#[tokio::test]
+async fn notifications_follow_commit_and_skip_denial_replay_and_echo() -> laravel::Result<()> {
+    use laravel::{Application, config::Env, event::Event};
+    use std::sync::{Arc, Mutex};
+    use stero_tenancy::events::{SyncedResourceSaved, SyncedResourceSavedInForeignDatabase};
+    let dir = tempfile::tempdir()?;
+    let issuer = Authority::new();
+    let (r, a, _) = setup(&dir.path().join("registry"), &issuer).await;
+    let a = a.revision();
+    let key = GlobalId::new("profile", 42)?;
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let local = facts.clone();
+            let foreign = facts.clone();
+            move |events, _| {
+                events.listen(move |event: Event<SyncedResourceSaved>| {
+                    let local = local.clone();
+                    async move {
+                        local.lock().unwrap().push((
+                            event.action,
+                            event.version,
+                            event.source.clone(),
+                        ));
+                        Err::<(), laravel::Error>(
+                            std::io::Error::other("synthetic listener error").into(),
+                        )
+                    }
+                });
+                events.listen(move |event: Event<SyncedResourceSavedInForeignDatabase>| {
+                    let foreign = foreign.clone();
+                    async move {
+                        foreign.lock().unwrap().push((
+                            "ack",
+                            event.version,
+                            Some(event.tenant.clone()),
+                        ));
+                    }
+                });
+            }
+        })
+        .create();
+    app.scope(async || {
+        run_central(issuer.grant_central()?, async {
+            r.install_sync().await?;
+            let create = || command(key, 0, None, Create(field("name", "A")));
+            assert!(r.propagate(&SCHEMA, create(), |_| false).await.is_err());
+            r.propagate(&SCHEMA, create(), |_| true).await?;
+            assert!(r.propagate(&SCHEMA, create(), |_| true).await.is_err());
+            r.propagate(&SCHEMA, command(key, 1, None, Attach(a, 7)), |_| true)
+                .await?;
+            r.acknowledge_sync(key, a, 2).await?;
+            assert!(r.acknowledge_sync(key, a, 2).await.is_err());
+            r.propagate(
+                &SCHEMA,
+                command(key, 2, Some(a), Update(field("name", "B"))),
+                |_| true,
+            )
+            .await?;
+            assert!(r.pending_sync(key, a, 3).await?.is_none());
+            Ok::<_, laravel::Error>(())
+        })
+        .await?
+    })
+    .await?;
+    assert_eq!(
+        *facts.lock().unwrap(),
+        vec![
+            ("create", 1, None),
+            ("attach", 2, None),
+            ("ack", 2, Some(a.tenant_id().clone())),
+            ("update", 3, Some(a.tenant_id().clone())),
+        ]
+    );
+    Ok(())
+}
 fn command<'a>(
     key: GlobalId,
     expected: i64,

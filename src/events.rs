@@ -159,3 +159,25 @@ pub struct TenantDeleted {
     pub tenant: TenantId,
     pub revision: i64,
 }
+
+/// A local mutation committed to the synchronization journal. A missing
+/// source indicates a central mutation. Contains no projected attributes.
+#[derive(Event)]
+pub struct SyncedResourceSaved {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub action: &'static str,
+    pub source: Option<TenantId>,
+}
+
+/// A destination acknowledged a version. Observation only, never a command
+/// to propagate the same mutation back to its source.
+#[derive(Event)]
+pub struct SyncedResourceSavedInForeignDatabase {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub tenant: TenantId,
+    pub revision: i64,
+}

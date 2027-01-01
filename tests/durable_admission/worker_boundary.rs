@@ -363,6 +363,12 @@ async fn standalone_queue_api_guards_reservations_and_replays_across_workers() -
         let mut forged: Value = serde_json::from_str(&tenant_payload)?;
         forged["data"]["sealed"] = json!("tampered");
         pending.push_front((forged.to_string(), 0));
+        // A real sealed member does not authorize broker-supplied callbacks.
+        for field in ["chain", "batch"] {
+            let mut embedded: Value = serde_json::from_str(&tenant_payload)?;
+            embedded[field] = json!({"job": NativeModelJob::NAME});
+            pending.push_front((embedded.to_string(), 0));
+        }
         // Raw broker injection bypasses the guarded push.
         let mut native: Value = serde_json::from_str(&tenant_payload)?;
         native["job"] = json!(NativeModelJob::NAME);
@@ -437,6 +443,7 @@ async fn standalone_queue_api_guards_reservations_and_replays_across_workers() -
     })?;
     let worker = protected_app(&db, Arc::new(consumer), transport.clone());
     drain_queue(&worker).await;
+    assert_eq!(current_tenant(), Err(ScopeError::Missing));
     {
         let calls = calls.lock().unwrap();
         assert_eq!(

@@ -79,6 +79,7 @@ where
                                 .await;
                             return Err(TerminalHandlerError.into());
                         }
+                        notify_applied(key, &owner, version).await;
                         Ok(())
                     }
                     Ok(Err(_)) => {

@@ -19,7 +19,7 @@ use std::{
 use laravel::{
     container::Inject,
     crypt::Encrypter,
-    queue::{Attempt, Driver, JobId, Queueable, dispatch, job},
+    queue::{Attempt, Driver, JobId, Middleware, Next, Queueable, dispatch, job},
 };
 use serde::{Deserialize, Serialize};
 
@@ -676,13 +676,35 @@ struct EnvelopeJob {
     receipt: String,
 }
 
-#[job(name = "rust-tenancy.id-only.v1", tries = 2)]
-impl EnvelopeJob {
-    async fn handle(self, attempt: &Attempt, queue: Inject<Arc<IdQueue>>) -> laravel::Result<()> {
+/// Laravel job middleware for ID-only jobs. Reject inherited tenant or
+/// central scope and check again after the attempt, including handler errors.
+/// This grants no authority. Laravel restores models before middleware and
+/// runs failure hooks and workflow callbacks separately. Keep model data off
+/// the wire and independently admit each handler and callback.
+pub struct CleanWorker;
+
+impl Middleware for CleanWorker {
+    async fn handle(self, attempt: &Attempt, next: Next) -> laravel::Result<()> {
         if crate::current_tenant() != Err(ScopeError::Missing) {
             attempt.fail(rejected());
             return Ok(());
         }
+        let outcome = next.run().await;
+        if crate::current_tenant() != Err(ScopeError::Missing) {
+            attempt.fail(rejected());
+            return Ok(());
+        }
+        outcome
+    }
+}
+
+#[job(name = "rust-tenancy.id-only.v1", tries = 2)]
+impl EnvelopeJob {
+    fn middleware(&self) -> CleanWorker {
+        CleanWorker
+    }
+
+    async fn handle(self, attempt: &Attempt, queue: Inject<Arc<IdQueue>>) -> laravel::Result<()> {
         match queue.execute(self, attempt.id(), attempt.number()).await {
             Ok(outcome) => outcome,
             Err(_) => {

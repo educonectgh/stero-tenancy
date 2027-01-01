@@ -179,6 +179,40 @@ impl NativeRegistry {
         .await?
     }
 
+    pub(crate) async fn execution_domains(
+        &self,
+        owner: &TenantSnapshot,
+        lease: &Lease,
+    ) -> laravel::Result<Vec<String>> {
+        lease.owner.require_current()?;
+        self.lease_transaction(owner, lease.revision(), async |tx| {
+            self.checked_execution(tx, lease, false).await?;
+            self.names(tx, lease.revision().tenant_id()).await
+        })
+        .await
+    }
+
+    async fn checked_execution(
+        &self,
+        tx: &mut Transaction<'_>,
+        lease: &Lease,
+        settled: bool,
+    ) -> laravel::Result<RegistryRecord> {
+        let current = self.active_for_lease(tx, lease.revision()).await?;
+        let rows = self.lease_rows(tx, current.revision()).await?;
+        if lease.kind() != 0 || !rows.iter().any(|row| row.matches(lease)) {
+            return Err(RegistryError::InvalidLease.into());
+        }
+        if settled
+            && rows
+                .iter()
+                .any(|row| row.kind == 1 && row.parent == lease.id)
+        {
+            return Err(RegistryError::DrainPending.into());
+        }
+        Ok(current)
+    }
+
     async fn lease_rows(
         &self,
         tx: &mut Transaction<'_>,
@@ -325,19 +359,7 @@ impl AdmissionStore for NativeRegistry {
     ) -> laravel::Result<RegistryRecord> {
         lease.owner.require_current()?;
         self.lease_transaction(owner, lease.revision(), async |tx| {
-            let current = self.active_for_lease(tx, lease.revision()).await?;
-            let rows = self.lease_rows(tx, current.revision()).await?;
-            if lease.kind() != 0 || !rows.iter().any(|row| row.matches(lease)) {
-                return Err(RegistryError::InvalidLease.into());
-            }
-            if settled
-                && rows
-                    .iter()
-                    .any(|row| row.kind == 1 && row.parent == lease.id)
-            {
-                return Err(RegistryError::DrainPending.into());
-            }
-            Ok(current)
+            self.checked_execution(tx, lease, settled).await
         })
         .await
     }

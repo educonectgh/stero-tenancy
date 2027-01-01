@@ -10,6 +10,93 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use subtle::ConstantTimeEq;
 
+/// Request-only principal. Laravel's user ID includes the store, guard,
+/// tenant and revision so equal local IDs cannot alias across tenants.
+#[derive(Clone)]
+pub struct SessionUser {
+    identity: Identity,
+    store: String,
+    guard: String,
+    tenant: TenantId,
+    revision: i64,
+}
+
+impl SessionUser {
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    pub fn tenant(&self) -> &TenantId {
+        &self.tenant
+    }
+}
+
+impl laravel::auth::Authenticatable for SessionUser {
+    type Id = (String, String, Vec<u8>, i64, Identity);
+    fn auth_id(&self) -> Self::Id {
+        (
+            self.store.clone(),
+            self.guard.clone(),
+            self.tenant.canonical_bytes(),
+            self.revision,
+            self.identity.clone(),
+        )
+    }
+    fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+        None
+    }
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct Verified {
+    sessions: std::sync::Weak<Sessions>,
+    execution: std::sync::Weak<crate::durable::DurableExecution>,
+    stamp: Arc<Stamp>,
+    control: SessionControl,
+}
+
+/// Resolve with Authenticate::via after the matching SessionGuard. A plain
+/// Identity extension or an application session never proves tenant access.
+#[derive(Clone)]
+pub struct TenantSessionGuard(Arc<Sessions>);
+
+impl laravel::auth::RequestGuard for TenantSessionGuard {
+    type User = SessionUser;
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<SessionUser>> {
+        let Some(proof) = request.extension::<Verified>() else {
+            return Ok(None);
+        };
+        if !proof.sessions.ptr_eq(&Arc::downgrade(&self.0))
+            || !proof
+                .execution
+                .ptr_eq(&Arc::downgrade(&current_durable()?.ok_or_else(denied)?))
+            || proof.control.0.load(Ordering::Acquire)
+            || request.extension::<Identity>() != Some(&proof.stamp.identity)
+        {
+            return Err(denied());
+        }
+        let stamp = &proof.stamp;
+        self.0.require_stamp_scope(stamp).await?;
+        self.0
+            .store
+            .read("session", |active: Active| {
+                if stamp.until <= clock()? || active.get(&stamp.nonce) != Some(&stamp.until) {
+                    return Err(denied());
+                }
+                Ok(Some(SessionUser {
+                    identity: stamp.identity.clone(),
+                    store: stamp.store.clone(),
+                    guard: stamp.guard.clone(),
+                    tenant: crate::current_tenant()?,
+                    revision: stamp.revision,
+                }))
+            })
+            .await
+    }
+}
+
 /// Expose only to the authenticated frontend, for its X-CSRF-TOKEN header.
 #[derive(Clone)]
 pub struct CsrfToken(String);
@@ -80,6 +167,10 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    pub fn request_guard(self: &Arc<Self>) -> TenantSessionGuard {
+        TenantSessionGuard(self.clone())
+    }
+
     pub fn new(
         store: Store,
         key: Encrypter,
@@ -213,8 +304,8 @@ impl Sessions {
         request: &Request,
         policy: &impl Membership,
     ) -> laravel::Result<(Identity, String)> {
-        let (identity, cookie, _) = self.rotate(self.open(cookie)?, request, policy).await?;
-        Ok((identity, cookie))
+        let (stamp, cookie) = self.rotate(self.open(cookie)?, request, policy).await?;
+        Ok((stamp.identity, cookie))
     }
 
     async fn rotate(
@@ -222,12 +313,14 @@ impl Sessions {
         mut s: Stamp,
         request: &Request,
         policy: &impl Membership,
-    ) -> laravel::Result<(Identity, String, Option<CsrfToken>)> {
+    ) -> laravel::Result<(Stamp, String)> {
         let old = std::mem::replace(&mut s.nonce, nonce()?);
         self.change(&s, Some(&old), true).await?;
         let tenant = crate::current_tenant()?;
-        if !policy.allows(request, &tenant, &s.identity).await? {
+        let decision = policy.allows(request, &tenant, &s.identity).await;
+        if !matches!(decision, Ok(true)) {
             self.change(&s, Some(&s.nonce), false).await?;
+            decision?;
             return Err(denied());
         }
         scoped(self.store.registry(), async |_| Ok(())).await?;
@@ -235,7 +328,7 @@ impl Sessions {
             return Err(denied());
         }
         let next = self.key.encrypt(&s)?;
-        Ok((s.identity, next, s.csrf.map(CsrfToken)))
+        Ok((s, next))
     }
 
     pub fn middleware<P: Membership>(self: Arc<Self>, policy: P) -> SessionGuard<P> {
@@ -273,10 +366,14 @@ impl<P: Membership> SessionGuard<P> {
         found.ok_or_else(denied)
     }
 
-    async fn authorize(
-        &self,
-        request: &Request,
-    ) -> Result<(Identity, String, Option<CsrfToken>), AuthenticationError> {
+    async fn authorize(&self, request: &Request) -> Result<(Stamp, String), AuthenticationError> {
+        if request.extension::<Identity>().is_some()
+            || request.extension::<CsrfToken>().is_some()
+            || request.extension::<SessionControl>().is_some()
+            || request.extension::<Verified>().is_some()
+        {
+            return Err(AuthenticationError::Session);
+        }
         let mut stamp = self
             .cookie(request)
             .and_then(|value| self.sessions.open(value))
@@ -315,18 +412,21 @@ impl<P: Membership> SessionGuard<P> {
 impl<P: Membership> Middleware for SessionGuard<P> {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let mut response = match self.authorize(&request).await {
-            Ok((identity, token, csrf))
-                if request.extension::<Identity>().is_none()
-                    && request.extension::<CsrfToken>().is_none() =>
-            {
+            Ok((stamp, token)) => {
                 let control = SessionControl::default();
                 request.extensions_mut().insert(control.clone());
-                request.extensions_mut().insert(identity);
+                request.extensions_mut().insert(stamp.identity.clone());
                 if self.csrf
-                    && let Some(csrf) = csrf
+                    && let Some(csrf) = &stamp.csrf
                 {
-                    request.extensions_mut().insert(csrf);
+                    request.extensions_mut().insert(CsrfToken(csrf.clone()));
                 }
+                request.extensions_mut().insert(Verified {
+                    sessions: Arc::downgrade(&self.sessions),
+                    execution: Arc::downgrade(&current_durable()?.ok_or_else(denied)?),
+                    stamp: Arc::new(stamp),
+                    control: control.clone(),
+                });
                 let mut response = next.run(request).await;
                 let value = if control.0.load(Ordering::Acquire) {
                     self.sessions.end(&token).await?;
