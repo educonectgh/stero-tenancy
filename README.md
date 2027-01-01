@@ -9,6 +9,11 @@ application on one trusted Linux host. Use synthetic data. This preview does
 not cover production migrations, existing registries or multi-host deployments.
 APIs and storage formats may change.
 
+Application migrations may add nullable columns or columns with insert-safe defaults
+to `tenants` and `domains`. Leave required fields, constraints and internal tables
+unchanged. Domain labels follow the hostname through reorder and transfer.
+Deleting a domain deletes its application data. Avoid storing tenant secrets there.
+
 ## How access works
 
 A domain or tenant ID identifies a candidate tenant. Your application decides

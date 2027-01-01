@@ -262,27 +262,41 @@ async fn require_shape(
     expected: &[(&str, usize)],
 ) -> laravel::Result<()> {
     let columns = tx.schema().columns(table).await?;
-    if columns.len() != expected.len()
-        || columns.iter().zip(expected).any(|(col, &(name, size))| {
-            let kind = match (tx.driver(), size) {
-                (Driver::Sqlite, 0) => "integer".to_owned(),
-                (Driver::MariaDb, 0) => "bigint(20)".to_owned(),
-                (_, 0) => "bigint".to_owned(),
-                (Driver::MySql | Driver::MariaDb, 1) => "longtext".to_owned(),
-                (_, 1) => "text".to_owned(),
-                (Driver::Sqlite, _) => "varchar".to_owned(),
-                (Driver::Postgres, n) => format!("character varying({n})"),
-                (_, n) => format!("varchar({n})"),
-            };
-            col.name != name
-                || col.nullable
-                || col.auto_increment
-                || !col.type_name.eq_ignore_ascii_case(&kind)
-                || col
-                    .default
-                    .as_ref()
-                    .is_some_and(|value| name != "domain_order" || value.trim_matches('\'') != "0")
-        })
+    let extensible = matches!(table, "tenants" | "domains");
+    let mut required = Vec::new();
+    for column in &columns {
+        if expected.iter().any(|(name, _)| column.name == *name) {
+            required.push(column);
+        } else if !extensible
+            || column.auto_increment
+            || (!column.nullable && column.default.is_none())
+        {
+            return Err(RegistryError::InvalidStore.into());
+        }
+    }
+    if required.len() != expected.len()
+        || required
+            .into_iter()
+            .zip(expected)
+            .any(|(col, &(name, size))| {
+                let kind = match (tx.driver(), size) {
+                    (Driver::Sqlite, 0) => "integer".to_owned(),
+                    (Driver::MariaDb, 0) => "bigint(20)".to_owned(),
+                    (_, 0) => "bigint".to_owned(),
+                    (Driver::MySql | Driver::MariaDb, 1) => "longtext".to_owned(),
+                    (_, 1) => "text".to_owned(),
+                    (Driver::Sqlite, _) => "varchar".to_owned(),
+                    (Driver::Postgres, n) => format!("character varying({n})"),
+                    (_, n) => format!("varchar({n})"),
+                };
+                col.name != name
+                    || col.nullable
+                    || col.auto_increment
+                    || !col.type_name.eq_ignore_ascii_case(&kind)
+                    || col.default.as_ref().is_some_and(|value| {
+                        name != "domain_order" || value.trim_matches('\'') != "0"
+                    })
+            })
     {
         return Err(RegistryError::InvalidStore.into());
     }
@@ -1404,6 +1418,57 @@ impl NativeRegistry {
         Ok(domains)
     }
 
+    // Reserve negative positions while reordering. A retained domain keeps its
+    // row (including application data), even when transferred to a new owner.
+    async fn reconcile_domains(
+        &self,
+        tx: &mut Transaction<'_>,
+        changes: &[(&TenantId, &[String], &[String])],
+    ) -> laravel::Result<()> {
+        for &(id, old, _) in changes {
+            if old.is_empty() {
+                continue;
+            }
+            tx.query(match tx.driver() {
+                Driver::Postgres => {
+                    "UPDATE domains SET domain_order = -1 - domain_order WHERE identity_hash = $1"
+                }
+                _ => "UPDATE domains SET domain_order = -1 - domain_order WHERE identity_hash = ?",
+            })
+            .bind(key(id))
+            .update()
+            .await?;
+        }
+        for &(id, _, names) in changes {
+            for (index, name) in names.iter().enumerate() {
+                let order = i64::try_from(index).map_err(|_| RegistryError::InvalidDomain)?;
+                if let Some((owner, _, _)) = changes.iter().find(|(_, old, _)| old.contains(name)) {
+                    let changed = tx.query(match tx.driver() {
+                        Driver::Postgres => "UPDATE domains SET identity_hash = $1, domain_order = $2 WHERE domain = $3 AND identity_hash = $4 AND domain_order < 0",
+                        _ => "UPDATE domains SET identity_hash = ?, domain_order = ? WHERE domain = ? AND identity_hash = ? AND domain_order < 0",
+                    }).bind(key(id)).bind(order).bind(name.as_str()).bind(key(owner)).update().await?;
+                    if changed != 1 {
+                        return Err(RegistryError::CorruptRecord.into());
+                    }
+                } else {
+                    self.insert_domain(tx, id, name, order).await?;
+                }
+            }
+        }
+        for &(id, _, _) in changes {
+            tx.query(match tx.driver() {
+                Driver::Postgres => {
+                    "DELETE FROM domains WHERE identity_hash = $1 AND domain_order < 0"
+                }
+                _ => "DELETE FROM domains WHERE identity_hash = ? AND domain_order < 0",
+            })
+            .bind(key(id))
+            .delete()
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn write_names(
         &self,
         tx: &mut Transaction<'_>,
@@ -1411,30 +1476,47 @@ impl NativeRegistry {
         names: &[String],
     ) -> laravel::Result<()> {
         for (index, name) in names.iter().enumerate() {
-            if tx
-                .query(match tx.driver() {
-                    Driver::Postgres => "SELECT COUNT(*) FROM domains WHERE domain = $1",
-                    _ => "SELECT COUNT(*) FROM domains WHERE domain = ?",
-                })
-                .bind(name.as_str())
-                .scalar::<i64>()
-                .await?
-                != Some(0)
-            {
-                return Err(RegistryError::DomainConflict.into());
-            }
-            tx.query(match tx.driver() {
-                Driver::Postgres => {
-                    "INSERT INTO domains(domain, identity_hash, domain_order) VALUES ($1, $2, $3)"
-                }
-                _ => "INSERT INTO domains(domain, identity_hash, domain_order) VALUES (?, ?, ?)",
-            })
-            .bind(name.as_str())
-            .bind(key(id))
-            .bind(i64::try_from(index).map_err(|_| RegistryError::InvalidDomain)?)
-            .statement()
+            self.insert_domain(
+                tx,
+                id,
+                name,
+                i64::try_from(index).map_err(|_| RegistryError::InvalidDomain)?,
+            )
             .await?;
         }
+        Ok(())
+    }
+
+    async fn insert_domain(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &TenantId,
+        name: &str,
+        order: i64,
+    ) -> laravel::Result<()> {
+        if tx
+            .query(match tx.driver() {
+                Driver::Postgres => "SELECT COUNT(*) FROM domains WHERE domain = $1",
+                _ => "SELECT COUNT(*) FROM domains WHERE domain = ?",
+            })
+            .bind(name)
+            .scalar::<i64>()
+            .await?
+            != Some(0)
+        {
+            return Err(RegistryError::DomainConflict.into());
+        }
+        tx.query(match tx.driver() {
+            Driver::Postgres => {
+                "INSERT INTO domains(domain, identity_hash, domain_order) VALUES ($1, $2, $3)"
+            }
+            _ => "INSERT INTO domains(domain, identity_hash, domain_order) VALUES (?, ?, ?)",
+        })
+        .bind(name)
+        .bind(key(id))
+        .bind(order)
+        .statement()
+        .await?;
         Ok(())
     }
 
@@ -1485,8 +1567,8 @@ impl NativeRegistry {
             let old = self.names(tx, tenant).await?;
             let events = lifecycle::diff(&[(tenant, &old, &names)]);
             lifecycle::prepare(self.observer.as_ref(), tx, &events).await?;
-            self.clear_domains(tx, expected.tenant_id()).await?;
-            self.write_names(tx, expected.tenant_id(), &names).await?;
+            self.reconcile_domains(tx, &[(tenant, &old, &names)])
+                .await?;
             let record = self.change(tx, expected, None, false).await?;
             Ok((record, events))
         })
@@ -1569,10 +1651,14 @@ impl NativeRegistry {
                 (target.tenant_id(), &previous_to, &to),
             ]);
             lifecycle::prepare(self.observer.as_ref(), tx, &events).await?;
-            self.clear_domains(tx, source.tenant_id()).await?;
-            self.clear_domains(tx, target.tenant_id()).await?;
-            self.write_names(tx, source.tenant_id(), &from).await?;
-            self.write_names(tx, target.tenant_id(), &to).await?;
+            self.reconcile_domains(
+                tx,
+                &[
+                    (source.tenant_id(), &previous_from, &from),
+                    (target.tenant_id(), &previous_to, &to),
+                ],
+            )
+            .await?;
             let left = self.change(tx, source, None, false).await?;
             let right = self.change(tx, target, None, false).await?;
             Ok(((left, right), events))
