@@ -391,8 +391,12 @@ impl NativeRegistry {
                     proposal(CreatingPendingTenant { tenant: id.clone(), version }).await?;
                     DatabaseChange::allocation(id, next, DatabaseOperation::Create).before().await?;
                 }
-                Personalizing => proposal(PullingPendingTenant { tenant: id.clone(), version }).await?,
-                Published => lifecycle::creating(id).await?,
+                Personalizing => {
+                    proposal(PullingPendingTenant { tenant: id.clone(), version }).await?;
+                    // Veto the checked claim before committing its reservation or
+                    // touching storage. Interrupted physical work stays fenced.
+                    lifecycle::creating(id).await?;
+                }
                 Cleaning => DatabaseChange::allocation(id, next, DatabaseOperation::Delete).before().await?,
                 _ => {}
             }

@@ -416,6 +416,16 @@ async fn provisioning(
                     DeletingDatabase,
                     DatabaseDeleted
                 );
+                let reject = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                events.listen(move |_: Event<CreatingTenant>| {
+                    let reject = reject.clone();
+                    async move {
+                        if reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return Err(std::io::Error::other("reject first claim").into());
+                        }
+                        Ok::<_, laravel::Error>(())
+                    }
+                });
                 let log = observed.clone();
                 events.listen(move |_: Event<DomainCreated>| {
                     let log = log.clone();
@@ -508,6 +518,15 @@ async fn provisioning(
         assert!(initial.get(pending.tenant_id()).await?.is_none());
         let slots = pool.ready().await?;
         assert_eq!(slots.len(), 1);
+        // A definite rejection leaves the original Ready version retryable.
+        // The interrupted slot above must remain quarantined throughout.
+        let error = host.scope(async || pool.claim(&slots[0], &TenantMetadata::default()).await)
+            .await.unwrap_err();
+        assert_eq!(error.to_string(), "reject first claim");
+        check(&["PullingPendingTenant", "SavingTenant", "CreatingTenant"]);
+        assert!(initial.get(&id).await?.is_none());
+        assert!(admission.observe(&id).await.is_err());
+        assert!(pool.ready().await? == slots);
         let row = host.scope(async || pool.claim(&slots[0], &TenantMetadata::default()).await).await?;
         assert!(host.scope(async || pool.claim(&slots[0], &TenantMetadata::default()).await).await.is_err());
         check(&["PullingPendingTenant", "SavingTenant", "CreatingTenant", "TenantCreated", "TenantSaved", "PendingTenantPulled"]);
@@ -693,6 +712,25 @@ async fn provisioning(
             Recorded::AlreadyCompleted
         );
         check(&["DeletingDatabase", "DatabaseDeleted"]);
+        // A distinct authorized request can find the allocation already gone.
+        // Settle and replay its receipt without a second deletion notification.
+        let absent = "018f0000-0000-7000-8000-000000000110".parse()?;
+        for expected in [Recorded::Completed(()), Recorded::AlreadyCompleted] {
+            assert_eq!(
+                host.scope(async || pool.delete_retired(retired.revision(), absent).await)
+                    .await?,
+                expected
+            );
+        }
+        check(&["DeletingDatabase"]);
+        assert!(
+            initial
+                .database_events(&id)
+                .await?
+                .iter()
+                .any(|event| event.operation_id == absent
+                    && event.outcome == DatabaseOutcome::Succeeded)
+        );
         assert_eq!(root.read_dir()?.count(), 1);
         assert!(
             !reopen()
@@ -770,6 +808,26 @@ async fn server_provisioning(
         _ => return Err(RegistryError::InvalidStore.into()),
     };
     let pool = NativePool::open(admission, backend)?;
+    use crate::events::{DatabaseDeleted, SavingTenant};
+    use laravel::event::Event;
+    let deleted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let host = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_events({
+            let deleted = deleted.clone();
+            move |events, _| {
+                events.listen(async |_: Event<SavingTenant>| {
+                    Err::<(), laravel::Error>(std::io::Error::other("reject server claim").into())
+                });
+                events.listen(move |event: Event<DatabaseDeleted>| {
+                    let deleted = deleted.clone();
+                    async move {
+                        deleted.lock().unwrap().push(event.tenant.clone());
+                    }
+                });
+            }
+        })
+        .create();
     let slot = pool
         .replenish(&id, "018f0000-0000-7000-8000-000000000111".parse()?)
         .await?;
@@ -791,6 +849,16 @@ async fn server_provisioning(
             })
         },
     }]);
+    let rejection = host
+        .scope(async || {
+            pool.claim_migrated(&slot, &TenantMetadata::default(), &steps)
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(rejection.to_string(), "reject server claim");
+    assert!(pool.ready().await? == [slot.clone()]);
+    assert!(admission.observe(&id).await.is_err());
     let row = pool
         .claim_migrated(&slot, &TenantMetadata::default(), &steps)
         .await?;
@@ -805,14 +873,14 @@ async fn server_provisioning(
     );
     let retired = admission.registry().retire(row.revision()).await?;
     let delete = "018f0000-0000-7000-8000-000000000113".parse()?;
-    assert_eq!(
-        pool.delete_retired(retired.revision(), delete).await?,
-        Recorded::Completed(())
-    );
-    assert_eq!(
-        pool.delete_retired(retired.revision(), delete).await?,
-        Recorded::AlreadyCompleted
-    );
+    for expected in [Recorded::Completed(()), Recorded::AlreadyCompleted] {
+        assert_eq!(
+            host.scope(async || pool.delete_retired(retired.revision(), delete).await)
+                .await?,
+            expected
+        );
+    }
+    assert_eq!(*deleted.lock().unwrap(), [id]);
     Ok(())
 }
 

@@ -189,16 +189,16 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         attempt.finish(
             async {
                 let cleaning = registry.advance_pending(row, Stage::Cleaning, None).await?;
-                within_central(
+                let outcome = within_central(
                     registry.admission_verifier()?,
-                    self.backend.destroy(Removal(id)),
+                    destroy_database(&self.backend, id),
                 )
                 .await??;
                 registry
                     .advance_pending(&cleaning, Stage::Cleaned, None)
                     .await?;
                 DatabaseChange::allocation(id, cleaning.revision(), DatabaseOperation::Delete)
-                    .confirmed(&())
+                    .confirmed(&outcome)
                     .await;
                 Ok(())
             }
@@ -270,14 +270,19 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
     ) -> Result<Recorded<()>> {
         let id = retired.tenant_id();
         self.published(id).await?;
-        self.registry()
+        let result = self
+            .registry()
             .record_effect(
                 retired,
                 operation,
                 DatabaseOperation::Delete,
-                self.backend.destroy(Removal(id)),
+                destroy_database(&self.backend, id),
             )
-            .await
+            .await?;
+        Ok(match result {
+            Recorded::Completed(_) => Recorded::Completed(()),
+            Recorded::AlreadyCompleted => Recorded::AlreadyCompleted,
+        })
     }
 }
 

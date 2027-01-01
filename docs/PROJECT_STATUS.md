@@ -24,6 +24,12 @@ replay, link cleanup and listener failures. [Batch tests](../tests/durable_admis
 cover skipped, failed and completed targets and cancellation with pending
 receipts. Full verification and release approval remain separate.
 
+PR #81 review regressions cover recovery of a pending migration without
+duplicating creation history, retry after a native tenant veto and cleanup
+of an absent database. The Fleet removal permit records physical deletion
+separately from successful receipt settlement. Interrupted work retains
+the existing recovery requirements.
+
 ## Stero Tenancy 0.1.0-alpha.1 preparation · 2026-12-31
 
 One private `stero-tenancy` package provides the library (`stero_tenancy`)

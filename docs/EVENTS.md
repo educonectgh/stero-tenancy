@@ -162,6 +162,11 @@ require an applied report with matching changes for that tenant.
   cannot rewrite a receipt. Application-defined futures passed to
   `record_trusted_database_operation` retain receipt-only behavior because
   their return values provide no typed evidence of physical changes.
+- Fleet cleanup can succeed when an allocation is already absent. A
+  `DeletingDatabase` proposal can therefore settle without `DatabaseDeleted`.
+  Custom Fleet provisioners should call `permit.confirm_deleted()` in
+  `Provisioner::destroy` only after removing the owned database. The pool
+  waits for successful settlement before notifying listeners.
 
 ## Fleet operations
 
@@ -177,8 +182,14 @@ require an applied report with matching changes for that tenant.
 Maintenance events carry the tenant ID and committed registry `revision`.
 Repeated requests for the same state are silent. Pending and link events
 carry the tenant ID and slot `version` at the observed stage. Readiness
-confirms preparation. Publication confirms a pull. A failed claim can
-leave prepared resources for a fenced retry or explicit recovery.
+confirms preparation. Recovery of a previously prepared slot skips creation
+notifications. Publication confirms a pull.
+
+For a native claim, `PullingPendingTenant`, `SavingTenant` and
+`CreatingTenant` run before personalization. A veto leaves the same ready
+version available for retry. An interruption during personalization still
+requires offline reconciliation. Tenant and pull confirmations wait for
+publication.
 
 Link notifications apply to the pool that manages filesystem links.
 An ordinary proposal can reject a change. During mandatory purge a removal

@@ -524,6 +524,60 @@ central_test!(
                 .any(|event| event.outcome == DatabaseOutcome::Pending)
         );
         assert!(!f.pool.migration_targets(true).await?.contains(&ready));
+
+        use laravel::event::Event;
+        use stero_tenancy::events::{
+            CreatingDatabase, CreatingPendingTenant, DatabaseCreated, PendingTenantCreated,
+            PendingTenantPulled, PullingPendingTenant,
+        };
+        let replayed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_events({
+                let replayed = replayed.clone();
+                move |events, _| {
+                    macro_rules! watch {
+                    ($($kind:ident),+) => {$({
+                        let log = replayed.clone();
+                        events.listen(move |_: Event<$kind>| {
+                            let log = log.clone();
+                            async move { log.lock().unwrap().push(stringify!($kind)); }
+                        });
+                    })+};
+                }
+                    watch!(
+                        CreatingDatabase,
+                        DatabaseCreated,
+                        CreatingPendingTenant,
+                        PendingTenantCreated,
+                        PullingPendingTenant,
+                        PendingTenantPulled
+                    );
+                }
+            })
+            .create();
+        let version = f.pool.allocation_version(&ready).await?;
+        f.pool.recover_interrupted(&ready, version, 1).await?;
+        app.scope(async || f.pool.retry_prepare(&ready).await)
+            .await?;
+        assert!(replayed.lock().unwrap().is_empty());
+        assert!(f.pool.migration_targets(true).await?.contains(&ready));
+        assert_eq!(
+            f.registry
+                .lifecycle_events(0)
+                .await?
+                .iter()
+                .filter(|event| event.tenant == ready && event.kind == EventKind::StorageCreated)
+                .count(),
+            1
+        );
+        assert!(
+            f.registry
+                .database_events(&active)
+                .await?
+                .iter()
+                .any(|event| event.outcome == DatabaseOutcome::Pending)
+        );
     }
 );
 
@@ -992,6 +1046,57 @@ central_test!(ten_13_cutoff_filters_migrations_and_safe_prune, f, {
     );
     assert!(f.pool.prune(i64::MAX, Purge::Confirm).await?.is_empty());
     assert_eq!(f.pool.resolve("a").await?.unwrap(), a);
+});
+
+central_test!(ten_13_prune_only_reports_physical_database_deletion, f, {
+    use laravel::event::Event;
+    use stero_tenancy::events::{CreatingDatabase, DatabaseDeleted};
+    let deleted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let log = deleted.clone();
+            move |events, _| {
+                events.listen(async |_: Event<CreatingDatabase>| {
+                    Err::<(), laravel::Error>(std::io::Error::other("deny provisioning").into())
+                });
+                events.listen(move |event: Event<DatabaseDeleted>| {
+                    let log = log.clone();
+                    async move {
+                        log.lock().unwrap().push(event.tenant.clone());
+                    }
+                });
+            }
+        })
+        .create();
+    assert!(app.scope(async || f.pool.prepare().await).await.is_err());
+    assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 0);
+    let vetoed = f.pool.pending(Some(PendingState::Failed), i64::MAX).await?;
+    assert_eq!(vetoed.len(), 1);
+    // A seed failure, unlike a veto, leaves an owned file to remove.
+    f.template.fail_seed.store(true, Ordering::SeqCst);
+    assert!(f.pool.prepare().await.is_err());
+    assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 1);
+    let pruned = app
+        .scope(async || f.pool.prune(i64::MAX, Purge::Confirm).await)
+        .await?;
+    assert_eq!(pruned.len(), 2);
+    assert!(pruned.contains(&vetoed[0].id));
+    let seeded = pruned.into_iter().find(|id| id != &vetoed[0].id).unwrap();
+    assert_eq!(*deleted.lock().unwrap(), [seeded]);
+    let history = f.registry.lifecycle_events(0).await?;
+    assert!(!history.iter().any(|event| event.tenant == vetoed[0].id
+        && matches!(
+            event.kind,
+            EventKind::StorageCreated | EventKind::StorageDeleted
+        )));
+    assert!(
+        history
+            .iter()
+            .any(|event| event.tenant == vetoed[0].id && event.kind == EventKind::Purged)
+    );
+    assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 0);
+    assert!(f.pool.pending(None, i64::MAX).await?.is_empty());
 });
 
 central_test!(ten_13_failed_seed_can_be_pruned, f, {

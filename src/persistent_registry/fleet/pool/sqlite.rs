@@ -232,6 +232,7 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
         if path.try_exists()? {
             self.apply(id, None, None).await?;
             fs::remove_file(self.file(id)?)?;
+            permit.confirm_deleted();
         }
         Ok(())
     }

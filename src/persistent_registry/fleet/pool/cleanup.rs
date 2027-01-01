@@ -327,10 +327,10 @@ impl<P: Provisioner> Pool<P> {
                         slot(tx, &self.config.name, &item.id).await
                     })
                     .await?;
-                self.destroy(row).await?;
+                let outcome = self.destroy(row).await?;
                 drop(_guard);
                 DatabaseChange::allocation(&item.id, item.version, DatabaseOperation::Delete)
-                    .confirmed(&())
+                    .confirmed(&outcome)
                     .await;
             }
             selected.push(item.id);
@@ -384,18 +384,18 @@ impl<P: Provisioner> Pool<P> {
             })
             .await?;
         if let Some(row) = row {
-            self.destroy(row).await?;
+            let outcome = self.destroy(row).await?;
             drop(_guard);
             DatabaseChange::registered(expected, None, DatabaseOperation::Delete)
-                .confirmed(&())
+                .confirmed(&outcome)
                 .await;
         }
         Ok(())
     }
 
-    async fn destroy(&self, row: Slot) -> Result<()> {
+    async fn destroy(&self, row: Slot) -> Result<RemovalOutcome> {
         let id = row.id()?;
-        let outcome: Result<()> = async {
+        let outcome: Result<RemovalOutcome> = async {
             self.registry
                 .transact(async |tx| self.prepare_link(tx, &row, &id, false).await)
                 .await?;
@@ -405,14 +405,20 @@ impl<P: Provisioner> Pool<P> {
                     self.apply_link(tx, &current, &id, false).await
                 })
                 .await?;
-            self.backend.destroy(Removal(&id)).await?;
+            let removed = destroy_database(&self.backend, &id).await?;
             self.disk.delete_slot(&id)?;
-            Ok(())
+            Ok(removed)
         }
         .await;
         self.registry.transact(async |tx|{
-            if outcome.is_err(){return transition(tx,&row,"blocked",EventKind::Failed).await}
-            emit(tx,&id,EventKind::StorageDeleted).await?;
+            let Ok(effect) = &outcome else {
+                return transition(tx, &row, "blocked", EventKind::Failed).await;
+            };
+            // A vetoed reservation has no storage lifecycle to close. A
+            // recovered purge can still finish an earlier StorageCreated.
+            if effect.deleted || row.storage_created(tx).await? {
+                emit(tx,&id,EventKind::StorageDeleted).await?;
+            }
             transition(tx,&row,"purged",EventKind::Purged).await?;
             tx.query("UPDATE tenancy_slots SET external=NULL,domain=NULL,profile='{}',link=0 WHERE identity=?")
                 .bind(&row.identity).statement().await?;
