@@ -235,6 +235,17 @@ impl NativeProtection {
         proven_serial: i64,
     ) -> laravel::Result<()> {
         crate::within_central(authority, async {
+            // Match lease and receipt recovery: take the worker guard before
+            // waiting for the journal, then recheck the incident under that lock.
+            let _exclusive = if reviewed.version == super::ADMISSION_VERSION {
+                reviewed.validate()?;
+                Some(super::super::recovery::lock_stopped_workers(
+                    &self.worker_guard(&reviewed.store_id)?,
+                    &reviewed.store_id,
+                )?)
+            } else {
+                None
+            };
             let mut slot = self.lock().await?;
             if slot.state.as_ref() != Some(reviewed)
                 || reviewed.target != target(owner)?

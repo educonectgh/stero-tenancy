@@ -301,9 +301,7 @@ fn exercise(root: &Path, server: bool) {
     let build = || {
         cargo(root, &["build", "--locked"]);
         let bin = fixture_name(root);
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/debug")
-            .join(bin);
+        let path = super::fixture_target().join("debug").join(bin);
         fs::copy(path, root.join("artisan")).unwrap();
     };
     let run = |args: &[&str]| {
@@ -381,6 +379,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         let output = success(
             Command::new(&runner)
                 .arg(name)
+                // The unoptimized HTTP and job futures need more than the
+                // default test-thread stack with both server drivers enabled.
+                .env("RUST_MIN_STACK", "8388608")
                 .current_dir(root)
                 .output()
                 .unwrap(),

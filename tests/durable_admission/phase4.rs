@@ -116,6 +116,24 @@ async fn guarded_typed_cache_reauthorizes_after_tenant_switch_and_rotation() -> 
             cache.put("profile", "A", TTL).await?;
             assert_eq!(cache.get::<String>("profile").await?.as_deref(), Some("A"));
             assert_eq!(cache.get::<String>("absent").await?, None);
+            #[derive(serde::Serialize)]
+            struct Profile {
+                z: i64,
+                a: i64,
+            }
+            cache.put("object", Profile { z: 1, a: 2 }, TTL).await?;
+            let observed = cache
+                .get::<std::collections::BTreeMap<String, i64>>("object")
+                .await?
+                .unwrap();
+            let mut updated = observed.clone();
+            updated.insert("a".into(), 3);
+            assert!(
+                cache
+                    .compare_and_swap("object", Some(&observed), updated.clone(), TTL)
+                    .await?
+            );
+            assert_eq!(cache.get("object").await?, Some(updated));
             Ok(())
         })
         .await?;

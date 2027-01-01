@@ -283,12 +283,17 @@ fn cargo(root: &Path, args: &[&str]) -> String {
     success(cargo_output(root, args))
 }
 
+fn fixture_target() -> std::path::PathBuf {
+    std::env::var_os("TENANCY_INSTALLER_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
+}
+
 fn cargo_output(root: &Path, args: &[&str]) -> Output {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     Command::new(env!("CARGO"))
         .args(args)
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_TARGET_DIR", fixture_target())
         .output()
         .unwrap()
 }
@@ -405,23 +410,24 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(install(root));
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
 
+    cargo(root, &["build", "--locked"]);
+    let built = fixture_target().join("debug").join(format!(
+        "tenancy-install-fixture{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let runner = root.join(built.file_name().unwrap());
+    fs::copy(built, &runner).unwrap();
     let run = |mode: &str, command: &str| {
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args(["run", "--locked", "--"])
-            .args(command.split_whitespace())
+        let mut app = Command::new(&runner);
+        app.args(command.split_whitespace())
             .current_dir(root)
-            .env(
-                "CARGO_TARGET_DIR",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
-            )
             .env("INSTALL_FIXTURE_MODE", mode)
             .env("DB_CONNECTION", "postgres")
             .env_remove("DATABASE_URL");
         if mode != "missing" {
-            cargo.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
+            app.env("DATABASE_URL", format!("postgres://postgres:fixture-admin@127.0.0.1:{port}/scaffold56_central?sslmode=disable"));
         }
-        cargo.output().unwrap()
+        app.output().unwrap()
     };
     let exists = |database: &str| {
         sql(
@@ -749,10 +755,7 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
     let output = Command::new(env!("CARGO"))
         .args(["run", "--locked", "--", "list"])
         .current_dir(root)
-        .env(
-            "CARGO_TARGET_DIR",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
-        )
+        .env("CARGO_TARGET_DIR", fixture_target())
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -939,13 +942,13 @@ fn published(engine: &str) {
     let root = dir.path();
     let manifest = root.join("Cargo.toml");
     let features = match engine {
-        "sqlite" => "",
+        "sqlite" => "default = [\"sqlite\"]",
         "postgres" => "default = [\"postgres\"]",
         "mysql" | "mariadb" => "default = [\"mysql\"]",
         _ => unreachable!(),
     };
     let mut source = fs::read_to_string(&manifest).unwrap();
-    source.push_str(&format!("\n[features]\n{features}\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
+    source.push_str(&format!("\n[features]\n{features}\nsqlite = [\"stero-tenancy/sqlite\"]\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
     fs::write(manifest, source).unwrap();
     for _ in 0..2 {
         success(install(root));

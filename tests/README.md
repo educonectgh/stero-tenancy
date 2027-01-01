@@ -14,6 +14,25 @@ Use the smallest sufficient check during development. Avoid repeating checks unl
 
 Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
 
+Full uses rsync to refresh a stable export of the selected Git tree and jq to
+locate the compiled native test harness. The stable export
+preserves Cargo's build cache across runs while removing files outside the
+selected tree from the export.
+Disposable application and SQLite files use the system temporary directory
+or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
+
+Full has a fifteen-minute wall-clock limit. It stops the checks after 14 minutes and
+50 seconds, with the remaining time reserved for cleanup. A timed-out run
+fails the release gate. Prepare the caches below before starting Full.
+Full uses Cargo offline, including when generating temporary fixture lockfiles.
+Full checks that the library and installer compile with preview SQLite support
+on the minimum supported Rust 1.99.0 toolchain. All behavioral tests use
+Rust 1.100.1. The default test run covers both `sqlite` and `native-schema`
+because `sqlite` enables `native-schema`.
+Generated installer applications use a separate Cargo target directory from
+the test harness. Full uses separate caches for the concurrent PostgreSQL and
+MySQL-family stages.
+
 ```sh
 rustup toolchain install 1.99.0
 rustup toolchain install 1.100.1 --component rustfmt,clippy
@@ -24,6 +43,44 @@ cargo fetch --locked
 ```
 
 Full covers the package and installer, dedicated and shared databases, replication, TLS, Redis, recovery, migrations, fresh applications and examples. Fixtures use disposable loopback services. [Required filters](../scripts/required-tests.txt) retain historical phase coverage.
+
+## Server-only runtime acceptance
+
+Run from the package root after caching the crates and the relevant Podman
+image. Each command starts one disposable loopback server, checks the locked
+test dependency graph and runs exactly one ignored admission test. A missing
+test, wrong dialect, extra driver or failed child process fails the run.
+
+```sh
+bash tests/support/server_runtime.sh postgres
+bash tests/support/server_runtime.sh mysql
+bash tests/support/server_runtime.sh mariadb
+cargo test --locked --no-default-features --features sqlite --lib --test durable_admission --test domains
+```
+
+The three server runs disable defaults. PostgreSQL selects `postgres`.
+MySQL and MariaDB select `mysql` and use separate typed connections.
+The [shared admission test](../src/persistent_registry/native/admission_tests.rs)
+keeps the registry and its recovery journal together across child processes.
+The [server-only checks](../src/persistent_registry/native/server_runtime.rs)
+run inside that same test.
+
+| Case | Required evidence |
+|---|---|
+| R01 | Staged V5 migrations, restricted writer, protected registry and reopen |
+| R02 | Dedicated tenant logins, overlapping IDs, duplicate and central binding rejection, authorized reports |
+| R03 | Revision-scoped memory cache, conditional writes, locks and isolated flush |
+| R04 | Live membership, Laravel request guard, cookie rotation, replay denial, revocation and logout |
+| R05 | CSRF-protected multipart uploads, private directories, server-chosen names and bounded reads |
+| R06 | Host and revision checks for signed URLs, scoped Vite assets |
+| R07 | Database worker retry and callback authorization, guarded ID replay and post-commit sync events |
+| R08 | Physical migrations, receipt replay, maintenance, cancellation, process exit and reviewed recovery |
+
+Laravel's database worker uses a dedicated database on the selected engine.
+The guarded ID tests use a process-local test broker and the real V5 replay
+tables. Selecting the installed SQLite transport in a server-only build
+must fail. Keep the separate combined matrix in `native_admission.sh` for
+cross-driver, Redis and SQLite transport coverage.
 
 ## Isolated Cargo feature checks
 

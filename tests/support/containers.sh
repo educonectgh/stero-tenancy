@@ -2,10 +2,11 @@
 containers=()
 cleanup() {
     for container in "${containers[@]}"; do
-        podman rm -fv "$container" >/dev/null || true
+        podman rm -fv --time 0 "$container" >/dev/null || true
     done
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
 start() {
     local image=$1 port_number=$2 password="$3=${4:-lab_root}"
     shift 3

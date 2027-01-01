@@ -102,7 +102,7 @@ impl TenantCache {
         ttl: Duration,
     ) -> laravel::Result<bool> {
         let new = serde_json::to_string(&new)?;
-        let current = current.map(serde_json::to_string).transpose()?;
+        let current = current.map(serde_json::to_value).transpose()?;
         if new.len() > 8192 {
             return Err(denied());
         }
@@ -110,7 +110,12 @@ impl TenantCache {
         let until = expires(ttl)?;
         self.0
             .edit(|s| {
-                if s.entries.get(&key).map(|e| e.value.as_str()) != current.as_deref() {
+                let stored = s
+                    .entries
+                    .get(&key)
+                    .map(|entry| serde_json::from_str::<serde_json::Value>(&entry.value))
+                    .transpose()?;
+                if stored != current {
                     return Ok(false);
                 }
                 s.entries.insert(

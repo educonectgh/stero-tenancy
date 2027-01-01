@@ -4,7 +4,13 @@
 use super::RegistryRevision;
 #[cfg(feature = "sqlite")]
 use super::SqliteRegistry;
+use super::lifecycle::dispatch_committed;
 use crate::durable::RegistryHandle;
+use crate::events::{
+    CentralResourceAttachedToTenant, CentralResourceDetachedFromTenant, SyncMasterDeleted,
+    SyncMasterRestored, SyncedResourceDeleted, SyncedResourceSaved,
+    SyncedResourceSavedInForeignDatabase,
+};
 use crate::{ScopeError, TenantId};
 use laravel::{
     Result,
@@ -56,7 +62,7 @@ impl GlobalId {
 
 pub type Fields = BTreeMap<String, String>;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalId {
     kind: &'static str,
     key: u128,
@@ -149,6 +155,16 @@ pub struct Delivery {
     pub state: String,
     pub source: Option<TenantId>,
     pub action: String,
+}
+
+impl Delivery {
+    fn deletion_force(&self) -> Option<bool> {
+        match self.state.as_str() {
+            "deleted" => Some(false),
+            "purged" | "detached" => Some(true),
+            _ => None,
+        }
+    }
 }
 
 async fn links(tx: &mut Transaction<'_>, key: GlobalId) -> Result<Vec<Link>> {
@@ -256,7 +272,7 @@ macro_rules! sync_operations {
                 &self,
                 key: GlobalId,
                 target: &RegistryRevision,
-                claim: SyncClaim,
+                claim: &SyncClaim,
                 evidence: std::num::NonZeroU32,
             ) -> Result<()> {
                 Projections::$variant(self)
@@ -332,6 +348,12 @@ impl Projections<'_> {
         mutation: Mutation<'_>,
         permit: impl FnOnce(&Mutation<'_>) -> bool,
     ) -> Result<i64> {
+        let target = match &mutation.change {
+            Change::Attach(target, _) | Change::Detach(target) => Some(*target),
+            _ => None,
+        };
+        let source = mutation.source;
+        let key = mutation.key;
         let event = self.transact(async |tx|{
             if !permit(&mutation){return Err(ScopeError::Conflict.into())}
             let Mutation{key,expected,source,change}=mutation;
@@ -414,13 +436,60 @@ impl Projections<'_> {
             })
                     .bind(version).bind(key.kind).bind(bytes).bind(origin).update().await?;
             }
-            Ok(crate::events::SyncedResourceSaved {
+            Ok(SyncedResourceSaved {
                 kind: key.kind, global_id: key.key, version, action,
                 source: source.map(|rev| rev.tenant_id().clone()),
             })
         }).await?;
         let version = event.version;
-        super::lifecycle::dispatch_committed(event).await;
+        let action = event.action;
+        dispatch_committed(event).await;
+        let GlobalId {
+            kind,
+            key: global_id,
+        } = key;
+        match (action, target) {
+            ("attach", Some(target)) => {
+                dispatch_committed(CentralResourceAttachedToTenant {
+                    kind,
+                    global_id,
+                    version,
+                    tenant: target.tenant_id().clone(),
+                    revision: target.number(),
+                })
+                .await;
+            }
+            ("detach", Some(target)) => {
+                dispatch_committed(CentralResourceDetachedFromTenant {
+                    kind,
+                    global_id,
+                    version,
+                    tenant: target.tenant_id().clone(),
+                    revision: target.number(),
+                })
+                .await;
+            }
+            ("delete" | "purge", _) => {
+                let force = action == "purge";
+                dispatch_committed(SyncMasterDeleted {
+                    kind,
+                    global_id,
+                    version,
+                    force,
+                })
+                .await;
+                notify_deleted(key, source, version, force).await;
+            }
+            ("restore", _) => {
+                dispatch_committed(SyncMasterRestored {
+                    kind,
+                    global_id,
+                    version,
+                })
+                .await;
+            }
+            _ => {}
+        }
         Ok(version)
     }
 
@@ -558,30 +627,55 @@ impl Projections<'_> {
         target: &RegistryRevision,
         version: i64,
     ) -> Result<()> {
-        self.transact(async |tx| {
-            ensure_unclaimed(tx, key, target).await?;
-            if self
-                .pending_sync_in(tx, key, target, Some(version))
-                .await?
-                .is_none_or(|event| event.version != version)
-            {
-                return Err(ScopeError::Conflict.into());
-            }
-            acknowledge_link(tx, key, target, version).await
-        })
-        .await?;
-        notify_applied(key, target, version).await;
+        let deletion_force = self
+            .transact(async |tx| {
+                ensure_unclaimed(tx, key, target).await?;
+                let delivery = self
+                    .pending_sync_in(tx, key, target, Some(version))
+                    .await?
+                    .filter(|event| event.version == version)
+                    .ok_or(ScopeError::Conflict)?;
+                acknowledge_link(tx, key, target, version).await?;
+                Ok(delivery.deletion_force())
+            })
+            .await?;
+        notify_applied(key, target, version, deletion_force).await;
         Ok(())
     }
 }
 
-async fn notify_applied(key: GlobalId, target: &RegistryRevision, version: i64) {
-    super::lifecycle::dispatch_committed(crate::events::SyncedResourceSavedInForeignDatabase {
+async fn notify_applied(
+    key: GlobalId,
+    target: &RegistryRevision,
+    version: i64,
+    deletion_force: Option<bool>,
+) {
+    dispatch_committed(SyncedResourceSavedInForeignDatabase {
         kind: key.kind,
         global_id: key.key,
         version,
         tenant: target.tenant_id().clone(),
         revision: target.number(),
+    })
+    .await;
+    if let Some(force) = deletion_force {
+        notify_deleted(key, Some(target), version, force).await;
+    }
+}
+
+async fn notify_deleted(
+    key: GlobalId,
+    tenant: Option<&RegistryRevision>,
+    version: i64,
+    force: bool,
+) {
+    dispatch_committed(SyncedResourceDeleted {
+        kind: key.kind,
+        global_id: key.key,
+        version,
+        tenant: tenant.map(|revision| revision.tenant_id().clone()),
+        revision: tenant.map(RegistryRevision::number),
+        force,
     })
     .await;
 }

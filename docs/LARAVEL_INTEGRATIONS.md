@@ -104,7 +104,8 @@ and native V5 (SQLite, PostgreSQL, MySQL, MariaDB), `sync_claim` inspects the
 exact recorded claim using a current registry observation. Stop all workers,
 reconcile outstanding leases and database receipts, and independently verify
 the destination before `review_sync_claim` with the exact claim and a nonzero
-external evidence reference. Recovery records the review atomically without
+external evidence reference. Keep the sync failure journal intact. Its history
+distinguishes successive attempts of the same delivery. Recovery records the review atomically without
 acknowledging or replaying the write. Rebind rotated active mappings under
 fresh policy and resume idempotent delivery. Retired mappings cannot resume.
 
@@ -116,7 +117,10 @@ cargo test --locked --features inertia --test durable_admission feat_16_
 bash scripts/check-features.sh
 ```
 
-The first command skips ignored server tests. Run the native admission,
+The first command skips ignored server tests. Use the
+[server-only runner](../tests/README.md#server-only-runtime-acceptance)
+to exercise each server without SQLite. The installed queue still needs
+SQLite. Run the native admission,
 Fleet, receipt and physical isolation cases separately with disposable
 loopback databases as described in the [test guide](../tests/README.md).
 Full verification remains a separate manual step.

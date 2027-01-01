@@ -974,7 +974,7 @@ async fn feat_06_feat_07_uncertain_write_and_failed_ack_remain_claimed() -> lara
             node.registry.sync_claim(key, owner.revision()),
         )
         .await??;
-        assert_eq!(claim.unwrap().version, 2);
+        assert_eq!(claim.unwrap().version(), 2);
         assert_eq!(
             node.drain(owner.tenant_id()).await.operations,
             i64::from(fail_write)
@@ -985,6 +985,8 @@ async fn feat_06_feat_07_uncertain_write_and_failed_ack_remain_claimed() -> lara
 
 #[tokio::test]
 async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::Result<()> {
+    use laravel::event;
+    use stero_tenancy::events::SyncedResourceDeleted;
     use stero_tenancy::persistent_registry::sync::{Change, Mutation};
     use tokio::sync::Notify;
     let fixture = Fixture::new().await;
@@ -1008,6 +1010,9 @@ async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::
     })
     .await?;
     let app = Arc::new(app);
+    let events = app
+        .scope(async || event::fake().only::<SyncedResourceDeleted>())
+        .await;
     app.scope(async || {
         run_central(
             node.issuer.grant_central()?,
@@ -1047,8 +1052,20 @@ async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::
     .await?;
     drain_queue(&app).await;
     assert!(effects.lock().unwrap().is_empty());
+    events
+        .assert_dispatched_times::<SyncedResourceDeleted>(2)
+        .assert_not_dispatched_where::<SyncedResourceDeleted>(|event| event.tenant.is_some());
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(10), first).await??;
+    app.scope(async || {
+        run_central(
+            node.issuer.grant_central()?,
+            key.enqueue(&queue, owner.revision(), 4),
+        )
+        .await?
+    })
+    .await?;
+    drain_queue(&app).await;
     app.scope(async || {
         run_central(
             node.issuer.grant_central()?,
@@ -1062,6 +1079,16 @@ async fn feat_06_queued_tombstone_cannot_pass_an_in_flight_update() -> laravel::
         *effects.lock().unwrap(),
         [(2, "active".into()), (4, "purged".into())]
     );
+    events
+        .assert_dispatched_times::<SyncedResourceDeleted>(3)
+        .assert_dispatched_where::<SyncedResourceDeleted>(|event| {
+            event.kind == key.kind()
+                && event.global_id == key.value()
+                && event.version == 4
+                && event.tenant.as_ref() == Some(owner.tenant_id())
+                && event.revision == Some(owner.revision().number())
+                && event.force
+        });
     Ok(())
 }
 

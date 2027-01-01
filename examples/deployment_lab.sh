@@ -13,6 +13,7 @@ cleanup() {
     rmdir "$scratch"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
 
 probe() {
     cargo run --locked --quiet --features postgres,redis --example deployment_lab
