@@ -102,6 +102,8 @@ impl Selection {
 /// middleware and run no migrations. Use [Self::uuid] with the published models.
 #[derive(Clone)]
 pub struct TenancyConfig {
+    /// Project-relative directory used by tenancy:make-migration.
+    pub tenant_migrations_path: String,
     /// Private, persistent directory shared by all cooperating local processes.
     pub protection_directory: std::path::PathBuf,
     /// Named restricted Laravel connection for a server-backed registry.
@@ -151,6 +153,7 @@ impl TenancyConfig {
     /// Use a custom key, namespace or generation policy.
     pub fn new(identity: TenancyProfile) -> Self {
         Self {
+            tenant_migrations_path: "database/migrations/tenant".into(),
             protection_directory: "storage/tenancy".into(),
             writer_connection: None,
             identity,
