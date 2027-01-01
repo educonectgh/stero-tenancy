@@ -4,7 +4,6 @@ version = "0.1.0-alpha.1"
 description = "Multi-tenancy for Laravel Rust with a central tenant registry, scoped execution and dedicated tenant databases"
 readme = "README.md"
 documentation = "https://docs.rs/stero-tenancy"
-repository = "https://github.com/educonectgh/rust-tenancy-lab"
 keywords = ["laravel", "tenancy", "multitenancy", "multi-tenant", "tenant-isolation"]
 categories = ["web-programming", "database"]
 license = "MIT OR Apache-2.0"
@@ -13,13 +12,14 @@ include = [
     "/examples/console_host.rs", "/examples/tenant_report/**/*.rs",
     # The native registry's unit tests include this fixture directly.
     "/tests/support/native_writer.rs",
-    "/README.md", "/CHANGELOG.md", "/SECURITY.md",
+    "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/installer/README.md",
+    "/docs/EVENTS.md",
     "/build.rs",
     "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
 ]
 edition = "2024"
 rust-version = "1.99"
-publish = false
+publish = ["crates-io"]
 
 [package.metadata.docs.rs]
 all-features = true

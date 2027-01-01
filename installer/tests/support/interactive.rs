@@ -307,7 +307,7 @@ fn detects_services_and_generates_consent_gated_feedback_without_secrets() {
                     skill.contains("explicit developer confirmation")
                         && skill.contains("open and closed")
                         && skill.contains("copyable draft")
-                        && skill.contains(&format!("{}/issues", env!("CARGO_PKG_REPOSITORY")))
+                        && skill.contains("provide the upstream issue tracker")
                 )
             } else {
                 assert!(skill.contains("tenancy-feedback"))

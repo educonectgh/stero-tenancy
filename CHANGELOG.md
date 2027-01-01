@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-alpha.1 (unreleased)
+## 0.1.0-alpha.1
 
 First developer preview for fresh Laravel Rust 0.7.0 applications on one
 trusted Linux host.
@@ -14,6 +14,8 @@ trusted Linux host.
 - Dedicated SQLite, PostgreSQL, MySQL and MariaDB database integrations.
 - Tenant-aware HTTP, console and queue integrations with application-defined
   policies. Generated routes and permissions start disabled.
+- Lifecycle events for tenant database operations, fleet operations, and
+  resource attachment, deletion and restoration.
 
 ### Limitations
 
