@@ -1,7 +1,7 @@
 # Stero Tenancy handoff
 
-Updated 2027-01-01 for F01–F07. The [events guide](EVENTS.md) covers
-50 public events. See [Laravel integrations](LARAVEL_INTEGRATIONS.md)
+Updated 2027-01-01 for the resource synchronization events. The [events guide](EVENTS.md) covers
+55 public events. See [Laravel integrations](LARAVEL_INTEGRATIONS.md)
 for registration, boundaries and local checks.
 
 ## How to continue with the owner
@@ -13,7 +13,7 @@ for registration, boundaries and local checks.
 
 ## Current state
 
-The F work builds on PR #81 at `9fecea0`. Check `git status -sb` before editing.
+PR #82 merged at `d34c4b7`. Check `git status -sb` before editing.
 
 | Work | Outcome |
 |---|---|
@@ -22,7 +22,8 @@ The F work builds on PR #81 at `9fecea0`. Check `git status -sb` before editing.
 | E12–E15 | Initialization and teardown cover direct and durable execution. Bootstrap events are pipeline-only. Owner reported focused tests, strict Clippy, formatting and diff checks passed on Rust 1.100.1. |
 | E16 | Developer guide covers all 28 public events, including `DeletingTenant` and `TenantDeleted` on registry retirement. The registration doctest runs without a database driver. |
 | D01–D10 | Added 20 database and Fleet events. Activation now uses the registry tenant and domain sequence. See [project status](PROJECT_STATUS.md) for verification boundaries. |
-| F01–F07 | Queue middleware, Laravel cache store, session request guard, private uploads, route and Vite resolution, two sync events and four-driver checks. Pending owner review. |
+| F01–F07 | PR #82 merged queue middleware, Laravel cache store, session request guard, private uploads, route and Vite resolution, two sync events and four-driver checks. |
+| Sync events | Added the five remaining v4 event types to the shared projection path. Master changes dispatch after the journal commit. Destination deletion dispatch waits for acknowledgment and, for queued work, claim settlement. |
 
 Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and the pinned v4 snapshot supply behavioral references. Preserve Rust ownership, explicit authorization, revision fencing, lease settlement, synchronous cleanup and quarantine. Event payloads never grant access. Keep existing observers and durable receipts. Avoid a second dispatcher or ORM.
 
@@ -30,10 +31,11 @@ Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and th
 
 - [Registry lifecycle](../src/persistent_registry/lifecycle.rs) uses immediate before events. Rejection aborts the write. After events run after successful commit and native protection lock release. Laravel reports listener failures without undoing the write or triggering another generated-ID attempt. A transfer emits one update for the transferred name with both owners. Unchanged domains emit nothing.
 - [Scope](../src/scope.rs), [durable admission](../src/durable.rs) and [pipeline](../src/lifecycle.rs) own execution. Durable initialization follows lease acquisition. Only an authorized central parent receives central restoration events. Teardown errors preserve cleanup. Cancellation and panic cannot guarantee async notifications.
+- [Resource synchronization](../src/persistent_registry/sync.rs) keeps notifications observational. Keep destination acknowledgments out of the origin mutation path and retain journal and claim recovery.
 
 ## Next planned work
 
-Review PR #81 first, then review F01–F07 against its merged result. Preserve
+The owner selects the next task after reviewing the synchronization events. Preserve
 [durable receipts](../src/persistent_registry/database_events.rs), the
 [activation sequence](../src/persistent_registry/fleet/pool.rs) and mandatory
 cleanup. Keep publication disabled and Full verification manual.

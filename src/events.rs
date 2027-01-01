@@ -181,3 +181,52 @@ pub struct SyncedResourceSavedInForeignDatabase {
     pub tenant: TenantId,
     pub revision: i64,
 }
+
+/// The central resource mapping was attached at this tenant revision.
+#[derive(Event)]
+pub struct CentralResourceAttachedToTenant {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub tenant: TenantId,
+    pub revision: i64,
+}
+
+/// The central resource mapping was detached at this tenant revision.
+#[derive(Event)]
+pub struct CentralResourceDetachedFromTenant {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub tenant: TenantId,
+    pub revision: i64,
+}
+
+/// The central master committed a tombstone or, when forced, a purge.
+#[derive(Event)]
+pub struct SyncMasterDeleted {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub force: bool,
+}
+
+/// The central master committed a restoration from its soft-deleted state.
+#[derive(Event)]
+pub struct SyncMasterRestored {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+}
+
+/// An originating deletion committed to the journal or a destination
+/// acknowledged one. Tenant and revision are both absent for a central origin.
+#[derive(Event)]
+pub struct SyncedResourceDeleted {
+    pub kind: &'static str,
+    pub global_id: u128,
+    pub version: i64,
+    pub tenant: Option<TenantId>,
+    pub revision: Option<i64>,
+    pub force: bool,
+}

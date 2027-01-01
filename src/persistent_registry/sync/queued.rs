@@ -55,6 +55,7 @@ where
                     return Ok(());
                 };
                 let version = event.version;
+                let deletion_force = event.deletion_force();
                 let result = run_durable_tenant(grant, async {
                     let work = async { apply(key, event).await };
                     let result = match pipeline {
@@ -79,7 +80,7 @@ where
                                 .await;
                             return Err(TerminalHandlerError.into());
                         }
-                        notify_applied(key, &owner, version).await;
+                        notify_applied(key, &owner, version, deletion_force).await;
                         Ok(())
                     }
                     Ok(Err(_)) => {

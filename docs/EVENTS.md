@@ -1,7 +1,7 @@
 # Tenancy events
 
 Register listeners with Laravel Rust’s `Application::configure().with_events(...)`.
-All 50 public events are available from `stero_tenancy::events`, including in
+All 55 public events are available from `stero_tenancy::events`, including in
 builds with every database driver disabled. Automatic delivery requires an
 active Laravel application context. Standalone registry and execution calls
 still work outside that context.
@@ -201,20 +201,33 @@ Always use the registry and resource journals to determine recovery state.
 
 ## Resource synchronization
 
-Both events carry `kind`, `global_id` and `version`. The payload excludes
+All seven events carry `kind`, `global_id` and `version`. The payload excludes
 attributes, local row IDs, claims and credentials.
 
 | Event | Additional fields | Committed fact |
 |---|---|---|
 | `SyncedResourceSaved` | `action`, `source` | A permitted mutation committed its journal row. The source is absent for central changes. Actions are create, update, attach, detach, delete, restore and purge. |
+| `CentralResourceAttachedToTenant` | `tenant`, `revision` | The resource mapping was attached at this tenant revision. |
+| `CentralResourceDetachedFromTenant` | `tenant`, `revision` | The resource mapping was detached at this tenant revision. Destination removal is confirmed separately. |
+| `SyncMasterDeleted` | `force` | The central master was soft deleted (`false`) or purged (`true`). |
+| `SyncMasterRestored` | | A soft-deleted master was restored. |
 | `SyncedResourceSavedInForeignDatabase` | `tenant`, `revision` | The destination acknowledged that version. Queued delivery also settled the durable claim. A manual acknowledgment is the application's assertion that it applied the change. |
+| `SyncedResourceDeleted` | `tenant`, `revision`, `force` | A deletion committed at the origin or was acknowledged by a destination. Tenant and revision are absent for a central origin. Acknowledged purge and detach removal both carry `force = true`. |
 
-The second event follows the distinction in [Stancl v3](https://github.com/archtechx/tenancy/blob/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526/src/Events/SyncedResourceChangedInForeignDatabase.php)
-and uses the name of the [v4 observation](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/ResourceSyncing/Events/SyncedResourceSavedInForeignDatabase.php).
-Never feed a foreign acknowledgment back into `propagate`. A denied change,
-stale version, duplicate delivery, failed application or uncertain claim
-produces no success notification for that operation. Continue to recover
-from the journal and claims. Event delivery is best effort.
+The pinned Stancl v4 model trait distinguishes master deletion from deletion
+of any syncable resource, and its detach listener force-deletes the tenant
+copy. Stero emits one deletion observation per committed origin or acknowledged
+destination and uses the application's existing projection callback to apply
+destination changes. Purging a master still requires a central mutation after
+soft deletion. [Stancl v4 model trait](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/ResourceSyncing/ResourceSyncing.php) · [Stancl v4 detach listener](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/ResourceSyncing/Listeners/DeleteResourceInTenant.php)
+
+Dispatch starts after commit. On mutation, `SyncedResourceSaved` comes first,
+then the specific event and any origin deletion observation. At the destination,
+the existing foreign acknowledgment comes before any deletion observation.
+Never feed destination observations back into `propagate`. A denied change,
+stale version, rollback, duplicate delivery, failed application or uncertain
+claim produces no success notification for that operation. Listener failures
+are reported after commit. Recovery still uses the journal and claims.
 
 ## Tenant execution
 

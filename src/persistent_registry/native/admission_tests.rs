@@ -1065,6 +1065,7 @@ async fn exercise_admission(
         },
     ))
     .await?;
+    Box::pin(sync_lifecycle(&registry, &issuer, &revision)).await?;
     let grant = async |id: &TenantId| {
         run_central(issuer.grant_central()?, async {
             Ok::<_, laravel::Error>(admission.authorize(admission.observe(id).await?)?)
@@ -1766,6 +1767,149 @@ async fn native_mariadb_admission() -> laravel::Result<()> {
     exercise(ConnectionConfig::mariadb(mysql_options()?), Driver::MariaDb).await
 }
 
+async fn sync_lifecycle(
+    registry: &NativeRegistry,
+    issuer: &Authority,
+    owner: &RegistryRevision,
+) -> laravel::Result<()> {
+    use crate::events::{
+        CentralResourceAttachedToTenant, CentralResourceDetachedFromTenant, SyncMasterDeleted,
+        SyncMasterRestored, SyncedResourceDeleted,
+    };
+    use crate::persistent_registry::sync::{Change, GlobalId, Mutation, Schema};
+    use laravel::{Application, config::Env, event};
+
+    // Continue the mapping created and acknowledged by the native runtime worker.
+    let key = GlobalId::new("profile", 42)?;
+    let schema = Schema {
+        create: &["name"],
+        update: &["name"],
+    };
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .create();
+    app.scope(async || {
+        let events = event::fake();
+        run_central(issuer.grant_central()?, async {
+            for (expected, change, state, acknowledge) in [
+                (2, Change::Detach(owner), "detached", true),
+                (3, Change::Attach(owner, 7), "active", true),
+                (4, Change::Delete, "deleted", true),
+                (5, Change::Restore, "active", true),
+                (6, Change::Delete, "deleted", false),
+                (7, Change::ForceDelete, "purged", true),
+            ] {
+                let version = registry
+                    .propagate(
+                        &schema,
+                        Mutation {
+                            key,
+                            expected,
+                            source: None,
+                            change,
+                        },
+                        |_| true,
+                    )
+                    .await?;
+                assert_eq!(version, expected + 1);
+                let delivery = registry.pending_sync(key, owner, version).await?.unwrap();
+                assert_eq!(delivery.state, state);
+                if acknowledge {
+                    registry.acknowledge_sync(key, owner, version).await?;
+                    assert!(
+                        registry
+                            .acknowledge_sync(key, owner, version)
+                            .await
+                            .is_err()
+                    );
+                }
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await??;
+
+        let resource = |kind, global_id| (kind, global_id) == (key.kind(), key.value());
+        events
+            .assert_dispatched_times::<CentralResourceDetachedFromTenant>(1)
+            .assert_dispatched_where::<CentralResourceDetachedFromTenant>(|event| {
+                resource(event.kind, event.global_id)
+                    && event.version == 3
+                    && &event.tenant == owner.tenant_id()
+                    && event.revision == owner.number()
+            });
+        events
+            .assert_dispatched_times::<CentralResourceAttachedToTenant>(1)
+            .assert_dispatched_where::<CentralResourceAttachedToTenant>(|event| {
+                resource(event.kind, event.global_id)
+                    && event.version == 4
+                    && &event.tenant == owner.tenant_id()
+                    && event.revision == owner.number()
+            });
+        events
+            .assert_dispatched_times::<SyncMasterRestored>(1)
+            .assert_dispatched_where::<SyncMasterRestored>(|event| {
+                resource(event.kind, event.global_id) && event.version == 6
+            });
+        events.assert_dispatched_times::<SyncMasterDeleted>(3);
+        for (version, force) in [(5, false), (7, false), (8, true)] {
+            events.assert_dispatched_where::<SyncMasterDeleted>(|event| {
+                resource(event.kind, event.global_id)
+                    && event.version == version
+                    && event.force == force
+            });
+        }
+        events.assert_dispatched_times::<SyncedResourceDeleted>(6);
+        for (version, destination, force) in [
+            (3, true, true),
+            (5, false, false),
+            (5, true, false),
+            (7, false, false),
+            (8, false, true),
+            (8, true, true),
+        ] {
+            events.assert_dispatched_where::<SyncedResourceDeleted>(|event| {
+                resource(event.kind, event.global_id)
+                    && event.version == version
+                    && event.force == force
+                    && event.tenant.as_ref() == destination.then_some(owner.tenant_id())
+                    && event.revision == destination.then_some(owner.number())
+            });
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(laravel::db::FromRow)]
+struct SyncSettlement {
+    applied: i64,
+    claimed: Option<i64>,
+}
+
+async fn sync_settlement(
+    probe: &laravel::db::Connection,
+    kind: &str,
+    global_id: u128,
+    tenant: &TenantId,
+) -> laravel::Result<SyncSettlement> {
+    let query = match probe.driver() {
+        Driver::Postgres => "SELECT l.applied, c.version AS claimed FROM tenancy_sync_links l
+            LEFT JOIN tenancy_sync_claims c ON c.kind=l.kind AND c.global_id=l.global_id AND c.identity=l.identity
+            WHERE l.kind=$1 AND l.global_id=$2 AND l.identity=$3",
+        _ => "SELECT l.applied, c.version AS claimed FROM tenancy_sync_links l
+            LEFT JOIN tenancy_sync_claims c ON c.kind=l.kind AND c.global_id=l.global_id AND c.identity=l.identity
+            WHERE l.kind=? AND l.global_id=? AND l.identity=?",
+    };
+    Ok(probe
+        .query(query)
+        .bind(kind)
+        .bind(global_id.to_be_bytes().to_vec())
+        .bind(tenant.canonical_bytes())
+        .select_one_as::<SyncSettlement>()
+        .await?
+        .expect("fixture has a destination mapping"))
+}
+
 async fn runtime(
     protection: &NativeProtection,
     config: &ConnectionConfig,
@@ -1777,6 +1921,12 @@ async fn runtime(
     let id = owner.tenant_id();
     let projected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let key = GlobalId::new("profile", 42)?;
+    let soft = GlobalId::new("profile", 43)?;
+    let purge = GlobalId::new("profile", 44)?;
+    let (probe, _) = super::super::super::connect(config, &[])?;
+    let deletion_attempts = Arc::new(Mutex::new(Vec::new()));
+    let applied_deletions = Arc::new(Mutex::new(Vec::new()));
+    let deletion_events = Arc::new(Mutex::new(Vec::new()));
     use crate::{
         current_tenant,
         identification::*,
@@ -1841,13 +1991,42 @@ async fn runtime(
         },
         |queue| {
             let deliveries = projected.clone();
+            let probe = probe.clone();
+            let deletion_attempts = deletion_attempts.clone();
+            let applied_deletions = applied_deletions.clone();
             let expected = owner.clone();
             queue.listen_sync(
                 "profile",
-                move |k, r| k.value() == 42 && *r == expected,
-                move |_, event| {
+                move |k, r| {
+                    if *r != expected {
+                        return false;
+                    }
+                    if [soft.value(), purge.value()].contains(&k.value()) {
+                        // This policy runs for each valid delivery before the claim check.
+                        deletion_attempts.lock().unwrap().push(k.value());
+                        return true;
+                    }
+                    k.value() == key.value()
+                },
+                move |resource, event| {
                     let deliveries = deliveries.clone();
+                    let probe = probe.clone();
+                    let applied_deletions = applied_deletions.clone();
                     async move {
+                        if resource.value() != key.value() {
+                            let tenant = current_tenant()?;
+                            let state =
+                                sync_settlement(&probe, resource.kind(), resource.value(), &tenant)
+                                    .await?;
+                            assert_eq!(state.claimed, Some(event.version));
+                            assert_eq!(state.applied, 0);
+                            applied_deletions.lock().unwrap().push((
+                                resource.value(),
+                                event.version,
+                                event.state,
+                            ));
+                            return Ok(());
+                        }
                         assert_eq!(event.fields["name"], "Ada");
                         assert_eq!(event.local_id, 7);
                         let disk = laravel::resolve::<Arc<crate::resources::Disk>>().await?;
@@ -1965,6 +2144,7 @@ async fn runtime(
         routes: vec![
             Route::new("/send", Mode::Tenant, Host::Domain),
             Route::new("/central", Mode::Central, Host::Entry),
+            Route::new("/sync-deletion", Mode::Central, Host::Entry),
         ],
         ..Default::default()
     });
@@ -1979,10 +2159,13 @@ async fn runtime(
     let app = Application::configure()
         .replace_env(Env::default())
         .with_events({
-            use crate::events::{SyncedResourceSaved, SyncedResourceSavedInForeignDatabase};
+            use crate::events::{
+                SyncedResourceDeleted, SyncedResourceSaved, SyncedResourceSavedInForeignDatabase,
+            };
             use laravel::event::Event;
             let local = facts.clone();
             let foreign = facts.clone();
+            let deletion_events = deletion_events.clone();
             move |events, _| {
                 events.listen(move |event: Event<SyncedResourceSaved>| {
                     let local = local.clone();
@@ -2004,6 +2187,28 @@ async fn runtime(
                             event.version,
                             Some(event.tenant.clone()),
                         ));
+                    }
+                });
+                events.listen(move |event: Event<SyncedResourceDeleted>| {
+                    let probe = probe.clone();
+                    let deletion_events = deletion_events.clone();
+                    async move {
+                        if let Some(tenant) = &event.tenant {
+                            let state =
+                                sync_settlement(&probe, event.kind, event.global_id, tenant)
+                                    .await?;
+                            assert_eq!(state.claimed, None);
+                            assert_eq!(state.applied, event.version);
+                            deletion_events.lock().unwrap().push((
+                                event.kind,
+                                event.global_id,
+                                event.version,
+                                tenant.clone(),
+                                event.revision,
+                                event.force,
+                            ));
+                        }
+                        Ok::<_, laravel::Error>(())
                     }
                 });
             }
@@ -2041,6 +2246,48 @@ async fn runtime(
             let stale = stale.clone();
             move |r, _| {
                 r.routes(move |router| {
+                    let deletion_owner = owner.clone();
+                    router.get("/sync-deletion", move || {
+                        let owner = deletion_owner.clone();
+                        async move {
+                            let queue = laravel::resolve::<Arc<IdQueue>>().await?;
+                            let sync = queue.sync_registry().projections();
+                            let schema = Schema {
+                                create: &["name"],
+                                update: &["name"],
+                            };
+                            for (resource, local_id, force) in [(soft, 8, false), (purge, 9, true)]
+                            {
+                                let mut changes = vec![
+                                    Change::Create([("name".into(), "Ada".into())].into()),
+                                    Change::Attach(&owner, local_id),
+                                    Change::Delete,
+                                ];
+                                if force {
+                                    changes.push(Change::ForceDelete);
+                                }
+                                for (expected, change) in (0..).zip(changes) {
+                                    sync.propagate(
+                                        &schema,
+                                        Mutation {
+                                            key: resource,
+                                            expected,
+                                            source: None,
+                                            change,
+                                        },
+                                        |_| true,
+                                    )
+                                    .await?;
+                                }
+                            }
+                            // Dispatch the same two versions again as fresh jobs after the first pair.
+                            for _ in 0..2 {
+                                soft.enqueue(&queue, &owner, 3).await?;
+                                purge.enqueue(&queue, &owner, 4).await?;
+                            }
+                            Ok::<_, laravel::Error>("ok")
+                        }
+                    });
                     router.get("/send", move || async move {
                         let disk = laravel::resolve::<Arc<crate::resources::Disk>>()
                             .await
@@ -2196,19 +2443,44 @@ async fn runtime(
     );
     assert_eq!(central_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(*calls.lock().unwrap(), vec![id.clone(); 4]);
-    use crate::lifecycle::Event::{Ended, Ending, Failed, Initializing, Ready};
-    // Exhaustion runs inside the retry. Only the claimed projection enters tenant scope.
-    let lifecycle = lifecycle.lock().unwrap();
-    let sessions: Vec<_> = lifecycle.split_inclusive(|event| *event == Ended).collect();
-    assert_eq!(sessions.len(), 3);
-    assert_eq!(
-        sessions
-            .iter()
-            .filter(|s| **s == [Initializing, Ready, Failed, Ending, Ended])
-            .count(),
-        2
-    );
-    assert!(sessions.contains(&[Initializing, Ready, Ending, Ended].as_slice()));
+    {
+        use crate::lifecycle::Event::{Ended, Ending, Failed, Initializing, Ready};
+        // Exhaustion runs inside the retry. Only the claimed projection enters tenant scope.
+        let lifecycle = lifecycle.lock().unwrap();
+        let sessions: Vec<_> = lifecycle.split_inclusive(|event| *event == Ended).collect();
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(
+            sessions
+                .iter()
+                .filter(|s| **s == [Initializing, Ready, Failed, Ending, Ended])
+                .count(),
+            2
+        );
+        assert!(sessions.contains(&[Initializing, Ready, Ending, Ended].as_slice()));
+    }
     assert_eq!(current_tenant(), Err(crate::ScopeError::Missing));
+
+    app.get("/sync-deletion")
+        .header("host", "central.test")
+        .await
+        .assert_ok();
+    assert!(deletion_events.lock().unwrap().is_empty());
+    app.command("queue:work --max-jobs=2 --stop-when-empty --sleep=0")
+        .await
+        .assert_successful();
+    let expected_events = [
+        ("profile", 43, 3, id.clone(), Some(owner.number()), false),
+        ("profile", 44, 4, id.clone(), Some(owner.number()), true),
+    ];
+    let expected_applications = [(43, 3, "deleted".to_owned()), (44, 4, "purged".to_owned())];
+    assert_eq!(*deletion_attempts.lock().unwrap(), [43, 44]);
+    assert_eq!(*deletion_events.lock().unwrap(), expected_events);
+    assert_eq!(*applied_deletions.lock().unwrap(), expected_applications);
+    app.command("queue:work --stop-when-empty --sleep=0")
+        .await
+        .assert_successful();
+    assert_eq!(*deletion_attempts.lock().unwrap(), [43, 44, 43, 44]);
+    assert_eq!(*deletion_events.lock().unwrap(), expected_events);
+    assert_eq!(*applied_deletions.lock().unwrap(), expected_applications);
     Ok(())
 }
