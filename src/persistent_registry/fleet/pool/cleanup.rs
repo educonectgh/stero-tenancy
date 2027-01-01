@@ -183,7 +183,7 @@ impl<P: Provisioner> Pool<P> {
                 }
                 self.apply_link(tx, &row, id, on).await
             })
-            .await
+            .await?
     }
 
     async fn prepare_link(
@@ -193,6 +193,11 @@ impl<P: Provisioner> Pool<P> {
         id: &TenantId,
         on: bool,
     ) -> Result<()> {
+        let previous = tx
+            .query("SELECT enabled FROM tenancy_link_intents WHERE identity=?")
+            .bind(&row.identity)
+            .scalar::<i64>()
+            .await?;
         tx.query(
             "INSERT INTO tenancy_link_intents(identity,enabled) VALUES(?,?)
             ON CONFLICT(identity) DO UPDATE SET enabled=excluded.enabled",
@@ -203,7 +208,9 @@ impl<P: Provisioner> Pool<P> {
         .await?;
         // Reconcile a previous filesystem operation whose journal write failed
         // before applying or superseding its intent.
-        self.record_link(tx, row, self.disk.link_present(id)?).await
+        let present = self.disk.link_present(id)?;
+        self.record_link(tx, row, present, previous == Some(i64::from(present)))
+            .await
     }
 
     async fn apply_link(
@@ -212,7 +219,7 @@ impl<P: Provisioner> Pool<P> {
         row: &Slot,
         id: &TenantId,
         on: bool,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         // Take the registry write lock before touching the filesystem. A
         // rollback restores the intent for reconciliation on the next call.
         let matched = tx
@@ -228,34 +235,48 @@ impl<P: Provisioner> Pool<P> {
                 .scalar::<i64>()
                 .await?;
             return if other.is_none() && row.link == i64::from(on) {
-                Ok(())
+                Ok(Ok(()))
             } else {
                 Err(stale())
             };
         }
-        if self.disk.link_present(id)? != on {
+        let changed = self.disk.link_present(id)? != on;
+        if changed {
             let tenant = id.clone();
             let version = row.version;
-            if on {
+            let proposal = if on {
                 self.disk.check_slot(id)?;
-                lifecycle::proposal(CreatingStorageSymlink { tenant, version }).await?;
+                lifecycle::proposal(CreatingStorageSymlink { tenant, version }).await
             } else {
                 let removing = RemovingStorageSymlink { tenant, version };
                 if row.stage == "purging" {
                     // Mandatory cleanup has already been authorized and reserved.
                     // Report listener failures without interrupting the purge.
                     lifecycle::dispatch_committed(removing).await;
+                    Ok(())
                 } else {
-                    lifecycle::proposal(removing).await?;
+                    lifecycle::proposal(removing).await
                 }
+            };
+            // Commit removal of a rejected intent. Only interrupted physical
+            // work should leave an intent for later reconciliation.
+            if let Err(error) = proposal {
+                return Ok(Err(error));
             }
             self.registry.verifier().require_central()?;
         }
         self.disk.set_link(id, on)?;
-        self.record_link(tx, row, on).await
+        self.record_link(tx, row, on, changed).await?;
+        Ok(Ok(()))
     }
 
-    async fn record_link(&self, tx: &mut Transaction<'_>, row: &Slot, on: bool) -> Result<()> {
+    async fn record_link(
+        &self,
+        tx: &mut Transaction<'_>,
+        row: &Slot,
+        on: bool,
+        confirmed: bool,
+    ) -> Result<()> {
         if row.link == i64::from(on) {
             return Ok(());
         }
@@ -279,7 +300,9 @@ impl<P: Provisioner> Pool<P> {
                 .checked_add(1)
                 .ok_or(RegistryError::RevisionExhausted)?
         };
-        // The same path confirms a recovered intent after a journal failure.
+        if !confirmed {
+            return Ok(());
+        }
         tx.after_commit(move || async move {
             if on {
                 lifecycle::dispatch_committed(StorageSymlinkCreated { tenant, version }).await;
@@ -404,7 +427,7 @@ impl<P: Provisioner> Pool<P> {
                     let current = slot(tx, &self.config.name, &id).await?;
                     self.apply_link(tx, &current, &id, false).await
                 })
-                .await?;
+                .await??;
             let removed = destroy_database(&self.backend, &id).await?;
             self.disk.delete_slot(&id)?;
             Ok(removed)

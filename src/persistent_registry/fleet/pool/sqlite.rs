@@ -413,6 +413,7 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
                 &self.registry,
                 &[&owner],
                 operation.into(),
+                true,
                 async |tx, receipts| {
                     let result = maintain().await;
                     record_transaction_result(tx, receipts[0], &result).await?;

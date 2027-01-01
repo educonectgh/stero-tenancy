@@ -410,11 +410,24 @@ impl<P: Provisioner> Pool<P> {
             } else if creating {
                 create.before().await?;
             }
-            self.registry.verifier().require_central()?;
+        }
+        let metadata = TenantMetadata::parse(&row.profile)?;
+        let names = row.domain.iter().cloned().collect::<Vec<_>>();
+        let mut events = Vec::new();
+        if assigned {
+            events.push(Mutation::Tenant {
+                tenant: id.clone(),
+                revision: 1,
+                kind: TenantMutation::Created,
+            });
+            events.extend(lifecycle::diff(&[(id, &[], &names)]));
+            lifecycle::dispatch_before(&events).await?;
+        }
+        self.registry.verifier().require_central()?;
+        if row.stage == "preparing" {
             self.backend.prepare(id, &self.config.defaults).await?;
             self.disk.prepare_slot(id)?;
         }
-        let metadata = TenantMetadata::parse(&row.profile)?;
         if assigned {
             self.disk.check_slot(id)?;
             self.backend.personalize(id, &metadata).await?;
@@ -427,14 +440,12 @@ impl<P: Provisioner> Pool<P> {
                 transition(tx,row,"ready",EventKind::Ready).await?;
                 return Ok(None)
             }
-            let names=row.domain.iter().cloned().collect::<Vec<_>>();
-            let mut events=vec![Mutation::Tenant{tenant:id.clone(),revision:1,kind:TenantMutation::Created}];
-            events.extend(lifecycle::diff(&[(id,&[],&names)]));
-            self.registry.prepare_mutations(tx, events).await?;
+            self.registry.notify(tx, events.clone()).await?;
             transition(tx,row,"active",EventKind::Activated).await?;
             tx.query("INSERT INTO tenancy_registry(identity,revision,active,metadata) VALUES(?,1,1,?)")
                 .bind(&row.identity).bind(metadata.encode()?).statement().await?;
             domains::write(tx,id,&names).await?;
+            lifecycle::after_commit(tx, events).await?;
             Ok(Some(self.registry.read_record(tx,id).await?.ok_or_else(stale)?))
         }).await?;
         if creating {

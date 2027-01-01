@@ -1552,7 +1552,9 @@ central_test!(
             );
             let mut request = signup("ada");
             request.domain = Some("ADA.example.test".into());
+            f.template.fail_claim.store(true, Ordering::SeqCst);
             assert!(f.pool.claim(&request).await.is_err());
+            assert!(f.template.fail_claim.swap(false, Ordering::SeqCst));
             assert!(f.registry.get(&id).await?.is_none());
             assert!(f.pool.resolve("ada").await?.is_none());
             assert_eq!(
@@ -1600,6 +1602,20 @@ central_test!(
             f.pool.set_link(&id, true).await?;
             f.pool.set_link(&id, true).await?;
             assert_eq!(take(), ["CreatingStorageSymlink", "StorageSymlinkCreated"]);
+            let link = fs::read_dir(f.dir.path().join("disk/tenant/links"))?
+                .next()
+                .unwrap()?
+                .path();
+            fs::remove_file(&link)?;
+            f.pool.set_link(&id, true).await?;
+            assert!(link.is_symlink());
+            assert_eq!(take(), ["CreatingStorageSymlink", "StorageSymlinkCreated"]);
+            assert!(f.pool.set_link(&id, false).await.is_err());
+            assert!(link.is_symlink());
+            assert_eq!(take(), ["RemovingStorageSymlink"]);
+            fs::remove_file(&link)?;
+            f.pool.set_link(&id, true).await?;
+            assert_eq!(take(), ["CreatingStorageSymlink", "StorageSymlinkCreated"]);
             let retired = f.registry.retire(up.revision()).await?;
             assert!(take().is_empty());
             f.pool
@@ -1625,6 +1641,65 @@ central_test!(
         .await?;
     }
 );
+
+central_test!(ctx_12_fresh_activation_veto_leaves_storage_uncreated, f, {
+    use laravel::event::Event;
+    use stero_tenancy::events::{CreatingDomain, DatabaseCreated, DomainCreated, TenantCreated};
+
+    let reject = Arc::new(AtomicBool::new(true));
+    let completions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let completions = completions.clone();
+            move |events, _| {
+                events.listen(move |_: Event<CreatingDomain>| {
+                    let reject = reject.clone();
+                    async move {
+                        if reject.swap(false, Ordering::SeqCst) {
+                            return Err(std::io::Error::other("reject fresh activation").into());
+                        }
+                        Ok::<_, laravel::Error>(())
+                    }
+                });
+                macro_rules! observe {
+                    ($($event:ident),+) => {$({
+                        let completions = completions.clone();
+                        events.listen(move |_: Event<$event>| {
+                            let completions = completions.clone();
+                            async move { completions.lock().unwrap().push(stringify!($event)); }
+                        });
+                    })+};
+                }
+                observe!(DatabaseCreated, TenantCreated, DomainCreated);
+            }
+        })
+        .create();
+    app.scope(async || {
+        let id = "fresh".parse()?;
+        let request = signup("fresh");
+        let error = f.pool.create_with_id(&request, &id).await.err().unwrap();
+        assert_eq!(error.to_string(), "reject fresh activation");
+        assert!(f.registry.get(&id).await?.is_none());
+        assert!(
+            f.registry
+                .resolve_domain("fresh.example.test")
+                .await?
+                .is_none()
+        );
+        assert_eq!(fs::read_dir(f.dir.path().join("db"))?.count(), 0);
+        assert!(!f.dir.path().join("disk/tenant").join(hex_id(&id)).exists());
+        assert!(completions.lock().unwrap().is_empty());
+        let row = active(f.pool.create_with_id(&request, &id).await?);
+        assert_eq!(active(f.pool.create_with_id(&request, &id).await?), row);
+        assert_eq!(
+            *completions.lock().unwrap(),
+            ["TenantCreated", "DomainCreated", "DatabaseCreated"]
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+});
 
 central_test!(ctx_11_confirmed_maintenance_events_match_receipts, f, {
     use laravel::event::Event;
@@ -1788,6 +1863,30 @@ central_test!(
             ),
         );
         let connection = manager.connection("fixture")?;
+        use laravel::event::Event;
+        use stero_tenancy::events::{StorageSymlinkCreated, StorageSymlinkRemoved};
+        let notifications = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_events({
+                let created = notifications.clone();
+                let removed = notifications.clone();
+                move |events, _| {
+                    events.listen(move |_: Event<StorageSymlinkCreated>| {
+                        let log = created.clone();
+                        async move {
+                            log.lock().unwrap().push("created");
+                        }
+                    });
+                    events.listen(move |_: Event<StorageSymlinkRemoved>| {
+                        let log = removed.clone();
+                        async move {
+                            log.lock().unwrap().push("removed");
+                        }
+                    });
+                }
+            })
+            .create();
         connection
             .query(
                 "CREATE TRIGGER fail_link_event BEFORE INSERT ON tenancy_lifecycle
@@ -1795,7 +1894,12 @@ central_test!(
             )
             .statement()
             .await?;
-        assert!(f.pool.set_link(a.tenant_id(), true).await.is_err());
+        assert!(
+            app.scope(async || f.pool.set_link(a.tenant_id(), true).await)
+                .await
+                .is_err()
+        );
+        assert!(notifications.lock().unwrap().is_empty());
         let root = f.dir.path().join("disk/tenant/links");
         let link = fs::read_dir(&root)?.next().unwrap()?.path();
         assert!(link.is_symlink());
@@ -1811,11 +1915,16 @@ central_test!(
             .statement()
             .await?;
         let retired = f.registry.retire(a.revision()).await?;
-        for _ in 0..2 {
-            f.pool
-                .purge_retired(retired.revision(), Purge::Confirm)
-                .await?;
-        }
+        app.scope(async || {
+            for _ in 0..2 {
+                f.pool
+                    .purge_retired(retired.revision(), Purge::Confirm)
+                    .await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+        assert_eq!(*notifications.lock().unwrap(), ["created", "removed"]);
         assert!(!link.is_symlink());
         let link_events: Vec<_> = f
             .registry

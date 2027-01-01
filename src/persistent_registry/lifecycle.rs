@@ -171,6 +171,14 @@ pub(super) async fn prepare(
     tx: &mut Transaction<'_>,
     events: &[Mutation],
 ) -> laravel::Result<()> {
+    dispatch_before(events).await?;
+    if observer.is_some() {
+        notify(observer, tx, events.to_vec()).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn dispatch_before(events: &[Mutation]) -> laravel::Result<()> {
     if Context::current().is_some() {
         for event in events {
             match event.clone() {
@@ -228,9 +236,6 @@ pub(super) async fn prepare(
                 }
             }
         }
-    }
-    if observer.is_some() {
-        notify(observer, tx, events.to_vec()).await?;
     }
     Ok(())
 }
@@ -315,15 +320,23 @@ impl SqliteRegistry {
         events: Vec<Mutation>,
     ) -> laravel::Result<()> {
         prepare(self.observer.as_ref(), tx, &events).await?;
-        if !events.is_empty() && Context::current().is_some() {
-            tx.after_commit(move || async move {
-                dispatch_after(events).await;
-                Ok(())
-            })
-            .await?;
-        }
-        Ok(())
+        after_commit(tx, events).await
     }
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) async fn after_commit(
+    tx: &mut Transaction<'_>,
+    events: Vec<Mutation>,
+) -> laravel::Result<()> {
+    if !events.is_empty() && Context::current().is_some() {
+        tx.after_commit(move || async move {
+            dispatch_after(events).await;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 impl NativeRegistry {

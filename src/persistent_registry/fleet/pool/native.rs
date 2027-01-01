@@ -112,13 +112,15 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         ready: &NativePending,
         profile: &TenantMetadata,
     ) -> Result<RegistryRecord> {
-        self.claim_with(ready, profile, async { Ok(None) }).await
+        self.claim_with(ready, profile, None, async { Ok(None) })
+            .await
     }
 
     async fn claim_with(
         &self,
         ready: &NativePending,
         profile: &TenantMetadata,
+        migration: Option<DatabaseChange<'_>>,
         initialize: impl Future<Output = Result<Option<Report>>>,
     ) -> Result<RegistryRecord> {
         self.check(ready)?;
@@ -130,7 +132,7 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         attempt.finish(
             async {
                 let pending = registry
-                    .advance_pending(ready, Stage::Personalizing, Some(profile))
+                    .begin_pending_claim(ready, profile, migration)
                     .await?;
                 let result = within_central(registry.admission_verifier()?, async {
                     self.backend.personalize(id, profile).await?;
@@ -142,10 +144,8 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
                     Err(error) => (Err(error), None),
                 };
                 self.settle(&pending, result, Stage::Published).await?;
-                if let Some(report) = report {
-                    DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate)
-                        .confirmed(&report)
-                        .await;
+                if let (Some(migration), Some(report)) = (migration, report) {
+                    migration.confirmed(&report).await;
                 }
                 registry
                     .get(id)
@@ -299,10 +299,9 @@ impl NativePool<'_, crate::database::NativeServer> {
         let id = ready.tenant_id();
         let steps = migrations.for_target(self.admission.issuer(), id)?;
         let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
-        self.claim_with(ready, profile, async {
-            DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate)
-                .before()
-                .await?;
+        let migration =
+            DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate);
+        self.claim_with(ready, profile, Some(migration), async {
             self.backend.maintain(id, &plan).await.map(Some)
         })
         .await

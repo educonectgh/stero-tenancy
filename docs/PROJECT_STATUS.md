@@ -30,6 +30,12 @@ of an absent database. The Fleet removal permit records physical deletion
 separately from successful receipt settlement. Interrupted work retains
 the existing recovery requirements.
 
+The follow-up moves Fleet activation and native claim migration proposals
+ahead of physical work, matches link recovery notifications to persisted
+intents, and reports batch vetoes per target at either batch size. The
+native claim veto and retry passed on a disposable PostgreSQL 18.7 fixture
+with Rust 1.100.1.
+
 ## Stero Tenancy 0.1.0-alpha.1 preparation · 2026-12-31
 
 One private `stero-tenancy` package provides the library (`stero_tenancy`)

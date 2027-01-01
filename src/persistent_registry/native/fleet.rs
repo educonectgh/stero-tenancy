@@ -360,6 +360,32 @@ impl NativeRegistry {
         state: NativePendingState,
         profile: Option<&TenantMetadata>,
     ) -> laravel::Result<NativePending> {
+        self.transition_pending(expected, state, profile, None)
+            .await
+    }
+
+    pub(crate) async fn begin_pending_claim(
+        &self,
+        expected: &NativePending,
+        profile: &TenantMetadata,
+        migration: Option<DatabaseChange<'_>>,
+    ) -> laravel::Result<NativePending> {
+        self.transition_pending(
+            expected,
+            NativePendingState::Personalizing,
+            Some(profile),
+            migration,
+        )
+        .await
+    }
+
+    async fn transition_pending(
+        &self,
+        expected: &NativePending,
+        state: NativePendingState,
+        profile: Option<&TenantMetadata>,
+        migration: Option<DatabaseChange<'_>>,
+    ) -> laravel::Result<NativePending> {
         use NativePendingState::*;
         if state != Cancelled {
             self.admission_verifier()?;
@@ -396,6 +422,9 @@ impl NativeRegistry {
                     // Veto the checked claim before committing its reservation or
                     // touching storage. Interrupted physical work stays fenced.
                     lifecycle::creating(id).await?;
+                    if let Some(migration) = migration {
+                        migration.before().await?;
+                    }
                 }
                 Cleaning => DatabaseChange::allocation(id, next, DatabaseOperation::Delete).before().await?,
                 _ => {}

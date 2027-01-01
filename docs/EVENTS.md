@@ -111,7 +111,8 @@ async fn domain_changed(event: Event<DomainUpdated>) {
 ```
 
 Fleet activation uses this same sequence when it publishes a tenant with
-a domain. A rejected binding prevents publication of both records. An
+a domain. Tenant and domain proposals run before physical preparation or
+personalization. A rejected binding prevents publication of both records. An
 idempotent replay of an active claim emits nothing. Native pending tenant
 publication creates a tenant without a domain and emits only the tenant
 sequence for that registry change.
@@ -185,16 +186,17 @@ carry the tenant ID and slot `version` at the observed stage. Readiness
 confirms preparation. Recovery of a previously prepared slot skips creation
 notifications. Publication confirms a pull.
 
-For a native claim, `PullingPendingTenant`, `SavingTenant` and
-`CreatingTenant` run before personalization. A veto leaves the same ready
-version available for retry. An interruption during personalization still
-requires offline reconciliation. Tenant and pull confirmations wait for
-publication.
+For a native claim, `PullingPendingTenant`, `SavingTenant`, `CreatingTenant`
+and the optional `MigratingDatabase` proposal run before personalization.
+A veto leaves the same ready version available for retry. An interruption
+during personalization still requires offline reconciliation. Tenant and pull
+confirmations wait for publication.
 
 Link notifications apply to the pool that manages filesystem links.
 An ordinary proposal can reject a change. During mandatory purge a removal
-listener failure is reported and cleanup continues. A recovered link intent
-can confirm a journal change without repeating the physical change.
+listener failure is reported and cleanup continues. A persisted link intent
+that matches the observed filesystem change can confirm an interrupted
+operation without repeating the physical change.
 Always use the registry and resource journals to determine recovery state.
 
 ## Tenant execution

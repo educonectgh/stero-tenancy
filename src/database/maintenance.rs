@@ -212,6 +212,7 @@ pub(crate) async fn recorded_fleet<T>(
     registry: &SqliteRegistry,
     revisions: &[&RegistryRevision],
     operation: DatabaseOperation,
+    propose_at_reservation: bool,
     work: impl AsyncFnOnce(&mut Transaction<'_>, &[Uuid]) -> laravel::Result<T>,
 ) -> laravel::Result<T> {
     registry.install_database_events().await?;
@@ -221,9 +222,9 @@ pub(crate) async fn recorded_fleet<T>(
             for revision in revisions {
                 registry.check_drained(tx, revision, true, None).await?;
                 let id = reserve_offline_receipt(tx, revision, operation).await?;
-                // A veto rolls back the reservation. Larger batches propose
-                // their targets only when the corresponding wave starts.
-                if revisions.len() == 1 {
+                // Standalone vetoes roll back the reservation. Parallel
+                // callers handle vetoes as per-target outcomes in each wave.
+                if propose_at_reservation {
                     DatabaseChange::registered(revision, Some(id), operation)
                         .before()
                         .await?;
@@ -255,11 +256,17 @@ pub(crate) async fn recorded_target(
     operation: DatabaseOperation,
     run: impl AsyncFnOnce() -> laravel::Result<laravel::Result<Report>>,
 ) -> laravel::Result<(Uuid, laravel::Result<Report>)> {
-    recorded_fleet(registry, &[expected], operation, async |tx, receipts| {
-        let result = run().await;
-        record_transaction_result(tx, receipts[0], &result).await?;
-        Ok((receipts[0], result.flatten()))
-    })
+    recorded_fleet(
+        registry,
+        &[expected],
+        operation,
+        true,
+        async |tx, receipts| {
+            let result = run().await;
+            record_transaction_result(tx, receipts[0], &result).await?;
+            Ok((receipts[0], result.flatten()))
+        },
+    )
     .await
 }
 

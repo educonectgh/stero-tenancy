@@ -808,16 +808,51 @@ async fn server_provisioning(
         _ => return Err(RegistryError::InvalidStore.into()),
     };
     let pool = NativePool::open(admission, backend)?;
-    use crate::events::{DatabaseDeleted, SavingTenant};
+    use crate::events::{
+        DatabaseDeleted, DatabaseMigrated, MigratingDatabase, SavingTenant, TenantCreated,
+    };
     use laravel::event::Event;
     let deleted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reject_tenant = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let reject_migration = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let completions = Arc::new(std::sync::Mutex::new(Vec::new()));
     let host = laravel::Application::configure()
         .replace_env(laravel::config::Env::default())
         .with_events({
             let deleted = deleted.clone();
+            let completions = completions.clone();
             move |events, _| {
-                events.listen(async |_: Event<SavingTenant>| {
-                    Err::<(), laravel::Error>(std::io::Error::other("reject server claim").into())
+                events.listen(move |_: Event<SavingTenant>| {
+                    let reject = reject_tenant.clone();
+                    async move {
+                        if reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return Err(std::io::Error::other("reject server claim").into());
+                        }
+                        Ok::<_, laravel::Error>(())
+                    }
+                });
+                events.listen(move |_: Event<MigratingDatabase>| {
+                    let reject = reject_migration.clone();
+                    async move {
+                        if reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return Err(std::io::Error::other("reject claim migration").into());
+                        }
+                        Ok::<_, laravel::Error>(())
+                    }
+                });
+                let created = completions.clone();
+                let migrated = completions.clone();
+                events.listen(move |_: Event<TenantCreated>| {
+                    let log = created.clone();
+                    async move {
+                        log.lock().unwrap().push("published");
+                    }
+                });
+                events.listen(move |_: Event<DatabaseMigrated>| {
+                    let log = migrated.clone();
+                    async move {
+                        log.lock().unwrap().push("migrated");
+                    }
                 });
                 events.listen(move |event: Event<DatabaseDeleted>| {
                     let deleted = deleted.clone();
@@ -849,19 +884,23 @@ async fn server_provisioning(
             })
         },
     }]);
-    let rejection = host
+    let row = host
         .scope(async || {
+            for message in ["reject server claim", "reject claim migration"] {
+                let rejection = pool
+                    .claim_migrated(&slot, &TenantMetadata::default(), &steps)
+                    .await
+                    .unwrap_err();
+                assert_eq!(rejection.to_string(), message);
+                assert!(pool.ready().await? == [slot.clone()]);
+                assert!(admission.observe(&id).await.is_err());
+                assert!(completions.lock().unwrap().is_empty());
+            }
             pool.claim_migrated(&slot, &TenantMetadata::default(), &steps)
                 .await
         })
-        .await
-        .unwrap_err();
-    assert_eq!(rejection.to_string(), "reject server claim");
-    assert!(pool.ready().await? == [slot.clone()]);
-    assert!(admission.observe(&id).await.is_err());
-    let row = pool
-        .claim_migrated(&slot, &TenantMetadata::default(), &steps)
         .await?;
+    assert_eq!(*completions.lock().unwrap(), ["published", "migrated"]);
     admission.observe(&id).await?;
     let op = "018f0000-0000-7000-8000-000000000112".parse()?;
     assert!(

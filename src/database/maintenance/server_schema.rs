@@ -250,7 +250,7 @@ macro_rules! schema_api {
                 }).await?;
                 plan.confirm_compaction();
                 super::maintenance::recorded_fleet(
-                    registry, &revisions, crate::persistent_registry::DatabaseOperation::CompactHistory,
+                    registry, &revisions, crate::persistent_registry::DatabaseOperation::CompactHistory, false,
                     async |tx, receipts| {
                         super::maintenance::snapshot::check_compaction_fleet(tx, &ids).await?;
                         let mut failure = None;
@@ -303,7 +303,7 @@ macro_rules! schema_api {
                 apply.schema=Some(task);
                 apply.reviewed=Some(&report.changes);
                 let (id, result) = super::maintenance::recorded_fleet(
-                    &self.registry, &[expected], crate::persistent_registry::DatabaseOperation::Migrate,
+                    &self.registry, &[expected], crate::persistent_registry::DatabaseOperation::Migrate, true,
                     async |tx, receipts| {
                         let result = self.maintain_admitted(expected,&apply).await.map(Ok);
                         super::maintenance::record_transaction_result(tx, receipts[0], &result).await?;

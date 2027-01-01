@@ -265,7 +265,7 @@ impl TenantDatabases {
             })
             .await?;
         let revisions: Vec<_> = targets.iter().map(|(fence, _)| &fence.revision).collect();
-        recorded_fleet(registry, &revisions, DatabaseOperation::CompactHistory, async |central, receipts| {
+        recorded_fleet(registry, &revisions, DatabaseOperation::CompactHistory, false, async |central, receipts| {
             let mut error = check_compaction_fleet(central, &ids).await.err();
             for ((fence, config), receipt) in targets.iter().zip(receipts) {
                 if error.is_some() {

@@ -76,7 +76,7 @@ impl ServerRun<'_> {
                 })
                 .await?;
             let revisions: Vec<_> = targets.iter().collect();
-            let (results, ids) = recorded_fleet(registry, &revisions, self.operation.into(), async |tx, receipts| {
+            let (results, ids) = recorded_fleet(registry, &revisions, self.operation.into(), false, async |tx, receipts| {
                     let mut output = Vec::new();
                     let mut stopped = false;
                     for ((chunk, reports), receipts) in targets.chunks(self.limit)
@@ -97,7 +97,7 @@ impl ServerRun<'_> {
                                     self.migrations, self.seeders, self.operation, Mode::ConfirmDestructive
                                 )?;
                                 apply.reviewed = Some(&report.changes);
-                                if revisions.len() > 1 && let Err(error) = DatabaseChange::registered(
+                                if let Err(error) = DatabaseChange::registered(
                                     rev, Some(*receipt), self.operation.into()
                                 ).before().await {
                                     return Ok(Err(error));
@@ -245,6 +245,7 @@ impl Preview<'_> {
                 registry,
                 &revisions,
                 self.operation.into(),
+                false,
                 async |tx, receipts| {
                     let mut output = Vec::new();
                     let mut stop = false;
@@ -262,14 +263,13 @@ impl Preview<'_> {
                             .map(|((fence, config), receipt)| {
                                 Some(Box::pin(async {
                                     let id = fence.revision.tenant_id();
-                                    if revisions.len() > 1
-                                        && let Err(error) = DatabaseChange::registered(
-                                            &fence.revision,
-                                            Some(*receipt),
-                                            self.operation.into(),
-                                        )
-                                        .before()
-                                        .await
+                                    if let Err(error) = DatabaseChange::registered(
+                                        &fence.revision,
+                                        Some(*receipt),
+                                        self.operation.into(),
+                                    )
+                                    .before()
+                                    .await
                                     {
                                         return Ok(Err(error));
                                     }
