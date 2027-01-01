@@ -14,6 +14,10 @@ to `tenants` and `domains`. Leave required fields, constraints and internal tabl
 unchanged. Domain labels follow the hostname through reorder and transfer.
 Deleting a domain deletes its application data. Avoid storing tenant secrets there.
 
+For application tests, enable the development-only [tenant testing helper](docs/TESTING.md).
+Run factories, authenticated requests and database assertions against isolated
+in-memory schools without starting a database server.
+
 ## How access works
 
 A domain or tenant ID identifies a candidate tenant. Your application decides

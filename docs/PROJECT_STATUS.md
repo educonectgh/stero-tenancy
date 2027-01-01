@@ -47,6 +47,14 @@ ID jobs used a test broker with durable server receipts. The installed
 queue still requires SQLite. The installer still enables it when that
 transport is selected.
 
+## Laravel Rust testing helper · #94
+
+The opt-in [testing feature](TESTING.md) supplies private SQLite applications
+with explicit central and tenant migrations. Six focused tests cover scope
+restoration, connection guards, authentication, refresh and failed setup.
+The four-thread benchmark passed 1,000 independent cases in 12.27 seconds.
+Server-specific acceptance remains separate.
+
 ## Resource synchronization events · 2027-01-01
 
 The [event guide](EVENTS.md#resource-synchronization) covers all seven

@@ -157,10 +157,17 @@ standard_services() {
     return "$status"
 }
 
+tenant_testing() {
+    step 'Laravel tenancy test helpers'
+    cargo clippy --locked --features testing --lib --test tenant_testing -- -D warnings
+    cargo test --locked --features testing --test tenant_testing -- --skip workload::
+}
+
 standard() {
     check_selector "$@"
     source scripts/affected.sh
     affected "$input"
+    if [[ ${services[testing]:-} ]]; then tenant_testing; fi
     if (( ${#targets[@]} )); then
         step 'Affected package lint'
         cargo clippy --locked "${targets[@]}" -- -D warnings
@@ -225,6 +232,7 @@ step Formatting and toolchains
 cargo fmt --all --check
 step Rust 1.99.0 compatibility
 cargo +1.99.0 check --locked --features installer --lib --bin stero-tenancy
+tenant_testing
 step Inertia
 cargo test --locked --features inertia --test durable_admission feat_16_
 step Strict Clippy and minimal features

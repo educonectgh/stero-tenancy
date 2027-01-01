@@ -15,7 +15,7 @@ include = [
     "/tests/support/native_writer.rs",
     "/tests/support/test_transport.rs",
     "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/installer/README.md",
-    "/docs/EVENTS.md",
+    "/docs/EVENTS.md", "/docs/TESTING.md",
     "/build.rs",
     "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
 ]
@@ -38,6 +38,7 @@ required-features = ["installer"]
 
 [features]
 default = ["sqlite"]
+testing = ["sqlite"]
 installer = [
     "dep:dotenvy", "dep:proc-macro2", "dep:serde",
     "dep:sha2", "dep:syn", "dep:tempfile", "dep:toml_edit",

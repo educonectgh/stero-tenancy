@@ -5,6 +5,10 @@ The crate root exports `TenancyConfig`, `DatabaseAdapter` and
 `ConfiguredTenancyProvider` with the default features. Use the configured
 provider alone in generated applications.
 
+The optional [testing module](testing.rs) builds isolated Laravel applications
+for the [tenant testing helper](../docs/TESTING.md). Its private authority
+and in-memory databases belong to a single test.
+
 ## Internal runtime
 
 Dedicated database admission uses the existing `database` catalog and

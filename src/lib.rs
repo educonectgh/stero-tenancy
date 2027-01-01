@@ -41,3 +41,5 @@ pub mod queue;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub mod resources;
 pub mod secrets;
+#[cfg(feature = "testing")]
+pub mod testing;

@@ -16,6 +16,8 @@ affected() {
         case "$path" in
             tests/support/enable_postgres_tls.sh|tests/support/start_postgres_standby.sh) service postgres ;;
             tests/support/test_mysql_replica.sh) service mysql mariadb ;;
+            src/testing.rs|tests/tenant_testing.rs|tests/tenant_testing/*|tests/fixtures/testing/*|scripts/benchmark-tenancy.sh)
+                service testing ;;
             *.md|LICENSE*|.gitignore|.github/*|.husky/*|package*.json|scripts/*|tests/support/*.sh|examples/deployment_lab.sh)
                 # Diff, shell and JSON checks are handled by verify.sh.
                 ;;
@@ -53,7 +55,7 @@ affected() {
     done < "$1"
     if $all; then
         echo 'Broad changes. Run ./scripts/verify.sh full manually before a milestone.'
-        service postgres mysql mariadb redis installer
+        service postgres mysql mariadb redis installer testing
     fi
     targets=()
     if $all; then
