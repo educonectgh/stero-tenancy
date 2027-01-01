@@ -40,6 +40,63 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
         "routes",
         false,
     ),
+];
+
+type Publication = (&'static str, &'static str, &'static str, bool);
+const CENTRAL: &[Publication] = &[
+    (
+        "database/migrations/0001_create_tenants.rs",
+        include_str!("../../templates/central_tenants.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/migrations/0002_create_domains.rs",
+        include_str!("../../templates/central_domains.rs"),
+        "migrate",
+        false,
+    ),
+    (
+        "database/migrations/0003_create_tenancy.rs",
+        concat!(
+            include_str!("../../templates/central_internals.rs"),
+            "\nmod leases {\n",
+            include_str!("../../templates/create_native_leases.rs"),
+            "\n}\n",
+            "mod fleet {\n",
+            include_str!("../../templates/create_native_fleet.rs"),
+            "\n}\n",
+            "mod receipts {\n",
+            include_str!("../../templates/create_native_receipts.rs"),
+            "\n}\n",
+            "mod runtime {\n",
+            include_str!("../../templates/create_native_runtime.rs"),
+            "\n}\n",
+        ),
+        "migrate",
+        false,
+    ),
+];
+
+fn same_source(a: &str, b: &str) -> bool {
+    matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
+}
+
+fn central_files(root: &Path) -> io::Result<&'static [Publication]> {
+    // The installer has no ledger access. Never switch layouts on an existing host.
+    let legacy = read(root, LEGACY[0].0)?.is_some_and(|s| same_source(&s, LEGACY[0].1));
+    let conflicts = if legacy { &CENTRAL[2..] } else { &LEGACY[2..] };
+    for &(path, ..) in conflicts {
+        if read(root, path)?.is_some() {
+            return Err(fail(
+                "Mixed or incomplete central migrations. Restore the original files and review migration history.",
+            ));
+        }
+    }
+    Ok(if legacy { LEGACY } else { CENTRAL })
+}
+
+const LEGACY: &[Publication] = &[
     (
         "database/migrations/0001_create_tenants.rs",
         include_str!("../../templates/create_tenants.rs"),
@@ -513,15 +570,13 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         }
         let models = choice.as_ref().is_none_or(|p| p.tenant_model.is_empty());
         let updated = source::register_published_modules(&registered, models).map_err(fail)?;
-        for &(path, template, symbol, model) in PUBLISH {
+        for &(path, template, symbol, model) in PUBLISH.iter().chain(central_files(&root)?) {
             if model && !models {
                 continue;
             }
             if let Some(s) = read(&root, path)? {
                 if symbol == "migrate" {
-                    let a = s.parse::<proc_macro2::TokenStream>();
-                    let b = template.parse::<proc_macro2::TokenStream>();
-                    if !matches!((a,b),(Ok(x),Ok(y)) if x.to_string()==y.to_string()) {
+                    if !same_source(&s, template) {
                         return Err(fail(&format!(
                             "{path}: existing migration differs from the current template. Review migration history and schema before continuing."
                         )));
@@ -697,7 +752,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             );
         }
         println!(
-            "Review six central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
+            "Review the central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
         );
         return Ok(());
     }

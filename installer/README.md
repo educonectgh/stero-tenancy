@@ -12,7 +12,7 @@ reconcile the files and each tenant's migration history before publishing.
 
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
-`src/models/domain.rs`, `src/routes/tenant.rs`, six native central schema
+`src/models/domain.rs`, `src/routes/tenant.rs`, three native central schema
 templates in `database/migrations/`, and an empty
 `database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. With the
@@ -270,7 +270,9 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-After the six central migrations, use the existing [protected administrative
+Fresh projects get tenants, domains and tenancy internals in that order. Existing six-file installs retain their original migration identities. Never replace an applied set with the fresh layout.
+
+After the central migrations, use the existing [protected administrative
 procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
 on a fresh, isolated central database. The operator verifies the complete
 target inventory, provisions protected storage outside the database and

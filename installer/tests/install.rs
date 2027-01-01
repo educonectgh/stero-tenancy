@@ -465,7 +465,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(run("valid", "migrate --database central --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts','0006_create_native_runtime')").trim(), "6");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").trim(), "3");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
@@ -591,7 +591,7 @@ mod tests {
         for table in ["tenants", "domains", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
-        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(6));
+        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(3));
         assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
         assert!(!db.schema().has_table("tenancy_fields").await?);
         Ok(())
@@ -655,10 +655,7 @@ pub fn configure() -> ApplicationBuilder {
         "src/routes/tenant.rs",
         "database/migrations/0001_create_tenants.rs",
         "database/migrations/0002_create_domains.rs",
-        "database/migrations/0003_create_native_leases.rs",
-        "database/migrations/0004_create_native_fleet.rs",
-        "database/migrations/0005_create_native_receipts.rs",
-        "database/migrations/0006_create_native_runtime.rs",
+        "database/migrations/0003_create_tenancy.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
@@ -837,6 +834,52 @@ fn refuses_legacy_migration_locations_before_publishing() {
         assert!(!root.join("src/config").exists());
         assert!(!root.join("database/migrations").exists());
     }
+}
+
+#[test]
+fn preserves_existing_six_file_history() {
+    let dir = fixture();
+    let root = dir.path();
+    let folder = root.join("database/migrations");
+    fs::create_dir_all(&folder).unwrap();
+    let originals = [
+        (
+            "0001_create_tenants",
+            include_str!("../../templates/create_tenants.rs"),
+        ),
+        (
+            "0002_create_domains",
+            include_str!("../../templates/create_domains.rs"),
+        ),
+        (
+            "0003_create_native_leases",
+            include_str!("../../templates/create_native_leases.rs"),
+        ),
+        (
+            "0004_create_native_fleet",
+            include_str!("../../templates/create_native_fleet.rs"),
+        ),
+        (
+            "0005_create_native_receipts",
+            include_str!("../../templates/create_native_receipts.rs"),
+        ),
+        (
+            "0006_create_native_runtime",
+            include_str!("../../templates/create_native_runtime.rs"),
+        ),
+    ];
+    for (name, source) in originals {
+        fs::write(folder.join(format!("{name}.rs")), source).unwrap();
+    }
+    success(install(root));
+    success(install(root));
+    for (name, source) in originals {
+        assert_eq!(
+            fs::read_to_string(folder.join(format!("{name}.rs"))).unwrap(),
+            source
+        );
+    }
+    assert!(!folder.join("0003_create_tenancy.rs").exists());
 }
 
 #[test]
