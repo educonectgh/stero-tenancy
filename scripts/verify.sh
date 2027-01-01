@@ -75,7 +75,7 @@ revision() {
             check_files worktree
             bash scripts/ci.sh standard "$cache" "$scratch/paths"
         fi
-    ) </dev/null
+    ) </dev/null 9>&-
     rm -rf -- "$source"
     trap finish EXIT
     exec 9>&-
