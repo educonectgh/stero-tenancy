@@ -62,7 +62,7 @@ impl GlobalId {
 
 pub type Fields = BTreeMap<String, String>;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalId {
     kind: &'static str,
     key: u128,
@@ -255,6 +255,28 @@ macro_rules! sync_operations {
             ) -> Result<()> {
                 Projections::$variant(self)
                     .acknowledge_sync(key, target, version)
+                    .await
+            }
+            /// Inspect an unresolved delivery using the current registry observation.
+            pub async fn sync_claim(
+                &self,
+                key: GlobalId,
+                target: &RegistryRevision,
+            ) -> Result<Option<SyncClaim>> {
+                Projections::$variant(self).sync_claim(key, target).await
+            }
+            /// Release only the exact recorded claim after workers are stopped,
+            /// outstanding leases are reconciled and the destination is reviewed.
+            /// This journals the evidence without acknowledging or replaying delivery.
+            pub async fn review_sync_claim(
+                &self,
+                key: GlobalId,
+                target: &RegistryRevision,
+                claim: &SyncClaim,
+                evidence: std::num::NonZeroU32,
+            ) -> Result<()> {
+                Projections::$variant(self)
+                    .review_sync_claim(key, target, claim, evidence)
                     .await
             }
         }

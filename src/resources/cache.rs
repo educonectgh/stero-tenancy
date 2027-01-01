@@ -3,6 +3,7 @@ use crate::persistent_registry::RegistryRecord;
 use std::collections::BTreeMap;
 
 mod native;
+pub use native::TenantCache;
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {

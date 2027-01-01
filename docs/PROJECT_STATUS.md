@@ -1,5 +1,29 @@
 # Project status
 
+## PR #82 follow-up · 2027-01-01
+
+The guarded typed tenant cache replaces the native Laravel cache-driver
+registration. Laravel Rust 0.7.0 can return memoized hits or misses before
+calling a custom store, so native tenant-cache registration is withheld until
+the framework exposes a per-access authorization hook. The guarded adapter
+still uses the existing revision-bound storage, JSON values, atomic writes
+and owner-checked locks. See the [integration guide](LARAVEL_INTEGRATIONS.md#f02--cache)
+for the application API change.
+
+Native V5 and legacy SQLite now expose the same exact-claim recovery API.
+Recovery requires central authority, a current registry observation, stopped
+workers, settled leases and receipts, and evidence of independent destination
+review. It does not acknowledge or replay effects. The native admission
+fixture leaves actual claims across process exit, verifies the recovery
+fences for two destinations, and resumes an active mapping under fresh policy.
+
+The 109 focused SQLite tests and guarded-cache compile-fail doctest passed.
+Native admission/recovery passed on disposable loopback PostgreSQL 18.7,
+MySQL 9.7.4, and MariaDB 12.3.4, each with matching physical tenant databases.
+These combined fixtures still use SQLite for auxiliary resources; server-only
+resource coverage belongs to the independent PR #83. Container-based Full
+verification remains manual; publication remains disabled.
+
 ## Server-only runtime acceptance · 2027-01-01
 
 After #82, the [R01–R08 runtime checks](../tests/README.md#server-only-runtime-acceptance)

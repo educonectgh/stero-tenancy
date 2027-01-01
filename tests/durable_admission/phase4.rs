@@ -102,6 +102,86 @@ async fn res_01_cache_tags_and_authorized_global() -> Result {
     isolation(&f, &memory(&f.first).await?).await
 }
 
+#[tokio::test]
+async fn guarded_typed_cache_reauthorizes_after_tenant_switch_and_rotation() -> Result {
+    let f = Fixture::new().await;
+    let [a, b] = &f.ids;
+    let store = memory(&f.first).await?;
+    let cache = store.tenant_cache();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .create();
+    app.scope(async || {
+        run_durable_tenant(f.first.grant(a).await, async {
+            cache.put("profile", "A", TTL).await?;
+            assert_eq!(cache.get::<String>("profile").await?.as_deref(), Some("A"));
+            assert_eq!(cache.get::<String>("absent").await?, None);
+            #[derive(serde::Serialize)]
+            struct Profile {
+                z: i64,
+                a: i64,
+            }
+            cache.put("object", Profile { z: 1, a: 2 }, TTL).await?;
+            let observed = cache
+                .get::<std::collections::BTreeMap<String, i64>>("object")
+                .await?
+                .unwrap();
+            let mut updated = observed.clone();
+            updated.insert("a".into(), 3);
+            assert!(
+                cache
+                    .compare_and_swap("object", Some(&observed), updated.clone(), TTL)
+                    .await?
+            );
+            assert_eq!(cache.get("object").await?, Some(updated));
+            Ok(())
+        })
+        .await?;
+        assert!(cache.get::<String>("profile").await.is_err());
+        run_durable_tenant(f.first.grant(b).await, async {
+            assert_eq!(
+                cache.get_many::<String>(&["profile", "absent"]).await?,
+                [None, None]
+            );
+            cache.put("profile", "B", TTL).await?;
+            cache.put("absent", "B", TTL).await?;
+            Ok(())
+        })
+        .await?;
+        run_central(f.first.issuer.grant_central()?, async {
+            assert!(cache.get::<String>("profile").await.is_err());
+            assert!(
+                cache
+                    .get_many::<String>(&["profile", "absent"])
+                    .await
+                    .is_err()
+            );
+        })
+        .await?;
+        run_durable_tenant(f.first.grant(a).await, async {
+            assert_eq!(
+                cache.get_many::<String>(&["profile", "absent"]).await?,
+                [Some("A".into()), None]
+            );
+            Ok(())
+        })
+        .await?;
+        f.second.rotate(a).await;
+        run_durable_tenant(f.first.grant(a).await, async {
+            assert_eq!(cache.get::<String>("profile").await?, None);
+            assert!(!cache.has("profile").await?);
+            Ok(())
+        })
+        .await?;
+        run_durable_tenant(f.first.grant(b).await, async {
+            assert_eq!(cache.get::<String>("profile").await?.as_deref(), Some("B"));
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn res_02_res_10_memory_and_sqlite_concurrent_cache_and_sessions() -> Result {
     let f = Fixture::new().await;

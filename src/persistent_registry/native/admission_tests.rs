@@ -315,6 +315,7 @@ async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::
     use crate::persistent_registry::Reconciliation;
     #[cfg(feature = "sqlite")]
     use crate::persistent_registry::native::NativePendingState;
+    use crate::persistent_registry::sync::GlobalId;
     let issuer = Authority::new();
     let one = TenantId::from_key("77")?;
     let two = TenantId::from_key(&77_i64)?;
@@ -340,8 +341,20 @@ async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::
             ))
             .await?,
         );
+        let sync_key = GlobalId::new("recovery_profile", 42)?;
+        let evidence = 81.try_into()?;
         for id in [&one, &two] {
             let row = registry.get(id).await?.unwrap();
+            let claim = registry.sync_claim(sync_key, row.revision()).await?.unwrap();
+            assert_eq!(claim.version(), 3);
+            assert!(claim.revision() < row.revision().number());
+            // The process has stopped, but unresolved execution leases still
+            // prohibit clearing the claim until an operator reconciles them.
+            assert_eq!(
+                registry.review_sync_claim(sync_key, row.revision(), &claim, evidence)
+                    .await.unwrap_err().downcast_ref::<RegistryError>(),
+                Some(&RegistryError::DrainPending)
+            );
             assert_eq!(registry.drain_status(id).await?.stale, 2);
             assert!(
                 registry
@@ -368,10 +381,63 @@ async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::
                     .is_err()
             );
             assert_eq!(registry.drain_status(id).await?.stale, 0);
+            if id == &one {
+                let receipt: laravel::str::Uuid = "018f0000-0000-7000-8000-000000000084".parse()?;
+                registry.transact(true, async |tx| {
+                    tx.query(match tx.driver() {
+                        Driver::Postgres => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES($1,$2,$3,$4,$5,0,0)",
+                        _ => "INSERT INTO tenancy_native_receipts(operation_id,identity_hash,identity_hex,revision,operation,outcome,evidence) VALUES(?,?,?,?,?,0,0)",
+                    }).bind(receipt.to_string()).bind(key(id)).bind(hex(&id.canonical_bytes()))
+                        .bind(row.revision().number()).bind(DatabaseOperation::Seed as i64).statement().await?;
+                    Ok(())
+                }).await?;
+                assert_eq!(
+                    registry.review_sync_claim(sync_key, row.revision(), &claim, evidence)
+                        .await.unwrap_err().downcast_ref::<DatabaseEventError>(),
+                    Some(&DatabaseEventError::PendingReview)
+                );
+                assert_eq!(registry.sync_claim(sync_key, row.revision()).await?.as_ref(), Some(&claim));
+                registry.review_database_event(row.revision(), receipt, ReviewedOutcome::NoEffect, evidence).await?;
+            }
+            let stale = RegistryRevision { revision: claim.revision(), ..row.revision().clone() };
+            assert!(registry.sync_claim(sync_key, &stale).await.is_err());
+            assert!(registry.review_sync_claim(sync_key, &stale, &claim, evidence).await.is_err());
+            let foreign = RegistryRevision { registry_id: "foreign-store".into(), ..row.revision().clone() };
+            assert!(registry.sync_claim(sync_key, &foreign).await.is_err());
+            assert!(registry.review_sync_claim(sync_key, &foreign, &claim, evidence).await.is_err());
+            assert_eq!(registry.sync_claim(sync_key, row.revision()).await?.as_ref(), Some(&claim));
+            if id == &one {
+                assert!(registry.rebind_sync(sync_key, row.revision(), |_, _| true).await.is_err());
+            }
+            registry.review_sync_claim(sync_key, row.revision(), &claim, evidence).await?;
+            assert_eq!(registry.sync_claim(sync_key, row.revision()).await?, None);
+            assert!(registry.review_sync_claim(sync_key, row.revision(), &claim, evidence).await.is_err());
+            // Reviewing one destination cannot clear the other destination's claim.
+            if id == &one {
+                let other = registry.get(&two).await?.unwrap();
+                let other_claim = registry.sync_claim(sync_key, other.revision()).await?.unwrap();
+                assert_eq!(other_claim.version(), 3);
+                assert!(registry.review_sync_claim(sync_key, other.revision(), &claim, evidence).await.is_err());
+                assert_eq!(registry.sync_claim(sync_key, other.revision()).await?.as_ref(), Some(&other_claim));
+            }
+            let reviewed = registry.transact(true, async |tx| {
+                tx.query(match tx.driver() {
+                    Driver::Postgres => "SELECT evidence FROM tenancy_sync_failures WHERE kind=$1 AND identity=$2 AND phase='reviewed'",
+                    _ => "SELECT evidence FROM tenancy_sync_failures WHERE kind=? AND identity=? AND phase='reviewed'",
+                }).bind(sync_key.kind()).bind(id.canonical_bytes()).scalar::<i64>().await
+            }).await?;
+            assert_eq!(reviewed, Some(81));
         }
         assert!(registry.in_maintenance(&one).await?);
         let row = registry.get(&one).await?.unwrap();
         registry.set_maintenance(row.revision(), false).await?;
+        let row = registry.get(&one).await?.unwrap();
+        assert!(registry.rebind_sync(sync_key, row.revision(), |_, _| false).await.is_err());
+        registry.rebind_sync(sync_key, row.revision(), |_, local| local == 1).await?;
+        // A recovery decision did not acknowledge a write or replay application
+        // code. A freshly authorized destination still needs idempotent delivery.
+        let pending_sync = registry.reconcile_sync(sync_key, row.revision(), |_, _| true).await?.unwrap();
+        assert_eq!((pending_sync.version, pending_sync.local_id), (3, 1));
         #[cfg(feature = "sqlite")]
         let (pending, failed) = {
             let pending = registry.allocation(&"interrupted-pool".parse()?).await?;
@@ -1123,7 +1189,55 @@ async fn exercise_admission(
                 .await
                 .is_err()
         );
-        registry.create(&two, &TenantMetadata::default()).await?;
+        let second = registry.create(&two, &TenantMetadata::default()).await?;
+        // Leave genuine queued-delivery claims unresolved until this process
+        // exits, then exercise offline recovery in the parent process.
+        use crate::persistent_registry::sync::{Change, GlobalId, Mutation, Projections, Schema};
+        let sync_key = GlobalId::new("recovery_profile", 42)?;
+        let schema = Schema {
+            create: &["name"],
+            update: &["name"],
+        };
+        let changes = [
+            Change::Create([("name".into(), "fixture".into())].into()),
+            Change::Attach(first.revision(), 1),
+            Change::Attach(second.revision(), 1),
+        ];
+        for (expected, change) in changes.into_iter().enumerate() {
+            registry
+                .propagate(
+                    &schema,
+                    Mutation {
+                        key: sync_key,
+                        expected: expected as i64,
+                        source: None,
+                        change,
+                    },
+                    |_| true,
+                )
+                .await?;
+        }
+        let projections = Projections::Native(&registry);
+        for target in [first.revision(), second.revision()] {
+            assert_eq!(
+                projections
+                    .claim_sync(sync_key, target, 3)
+                    .await?
+                    .unwrap()
+                    .version,
+                3
+            );
+            let claim = registry.sync_claim(sync_key, target).await?.unwrap();
+            assert!(registry.pending_sync(sync_key, target, 3).await.is_err());
+            assert_eq!(
+                registry
+                    .review_sync_claim(sync_key, target, &claim, 81.try_into()?)
+                    .await
+                    .unwrap_err()
+                    .downcast_ref::<RegistryError>(),
+                Some(&RegistryError::DrainPending)
+            );
+        }
         let peer = Arc::new(
             StoreFormat::Admission
                 .open(&protection, &issuer.verifier(), config, &[])
@@ -1177,6 +1291,17 @@ async fn exercise_admission(
     })
     .await??;
     let (revision, key, signed) = ticket;
+    let sync_key = crate::persistent_registry::sync::GlobalId::new("recovery_profile", 42)?;
+    assert!(registry.sync_claim(sync_key, &revision).await.is_err());
+    let foreign = Authority::new();
+    assert!(
+        run_central(
+            foreign.grant_central()?,
+            registry.sync_claim(sync_key, &revision)
+        )
+        .await?
+        .is_err()
+    );
     #[cfg(not(feature = "sqlite"))]
     admission
         .central(Box::pin(server_provisioning(&issuer, &admission)))
@@ -1250,6 +1375,52 @@ async fn exercise_admission(
         Ok::<_, laravel::Error>((stores, admission.monitor()?))
     })
     .await??;
+    // One Laravel unit of work, one retained adapter, sequential authorized
+    // tenant executions. Reads of both values and misses must go to the store.
+    let cache = stores[0].tenant_cache();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .create();
+    app.scope(async || {
+        let ttl = std::time::Duration::from_secs(60);
+        assert!(laravel::cache::store("tenant").is_err());
+        for id in [&one, &two, &one] {
+            run_durable_tenant(grant(id).await?, async {
+                if id == &two {
+                    assert_eq!(cache.get::<String>("shared:key").await?, None);
+                    assert_eq!(
+                        cache.get_many::<String>(&["shared:key", "missing"]).await?,
+                        [None, None]
+                    );
+                    cache.put("missing", "only second", ttl).await?;
+                }
+                if id == &one {
+                    assert_eq!(cache.get::<String>("missing").await?, None);
+                    cache.put("shared:key", "first", ttl).await?;
+                    assert_eq!(
+                        cache.get::<String>("shared:key").await?.as_deref(),
+                        Some("first")
+                    );
+                }
+                Ok(())
+            })
+            .await?;
+            assert!(cache.get::<String>("shared:key").await.is_err());
+            assert!(
+                cache
+                    .get_many::<String>(&["shared:key", "missing"])
+                    .await
+                    .is_err()
+            );
+            run_central(issuer.grant_central()?, async {
+                assert!(cache.get::<String>("shared:key").await.is_err());
+                assert!(cache.has("missing").await.is_err());
+            })
+            .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
     #[cfg(not(feature = "sqlite"))]
     Box::pin(server::http(&admission, &stores[0], &one)).await?;
     {
@@ -1318,9 +1489,9 @@ async fn exercise_admission(
         .await?;
     }
     for (id, first_visit) in [(&one, true), (&two, true), (&one, false)] {
-        use laravel::cache::Store as _;
-        assert!(stores[0].laravel_cache().flush().await.is_err());
+        assert!(stores[0].tenant_cache().flush().await.is_err());
         run_durable_tenant(grant(id).await?, async {
+            assert!(registry.sync_claim(sync_key, &revision).await.is_err());
             let manifest =
                 serde_json::json!({"app":{"file":"assets/app-12345678.js","isEntry":true}});
             assert!(peer.current_url("/records").await.is_err());
@@ -1334,22 +1505,18 @@ async fn exercise_admission(
                 assert!(registry.current_vite_asset(&manifest, "app").await.is_err());
             }
             for store in &stores {
-                let native = store.laravel_cache();
+                let native = store.tenant_cache();
                 let ttl = std::time::Duration::from_secs(300);
-                assert_eq!(native.add("key:1", "1".into(), ttl).await?, first_visit);
+                assert_eq!(native.add("key:1", 1, ttl).await?, first_visit);
                 assert_eq!(
                     native.increment("key:1", 1).await?,
                     Some(if first_visit { 2 } else { 3 })
                 );
-                assert!(
-                    !native
-                        .compare_and_swap("key:1", Some("1"), "0".into(), ttl)
-                        .await?
-                );
+                assert!(!native.compare_and_swap("key:1", Some(&1), 0, ttl).await?);
                 assert!(native.acquire_lock("lock", "owner", ttl).await?);
                 if id == &two {
                     native.flush().await?;
-                    assert!(native.get("key:1").await?.is_none());
+                    assert!(native.get::<i64>("key:1").await?.is_none());
                 }
                 assert!(!native.release_lock("lock", "wrong").await?);
                 assert!(native.refresh_lock("lock", "owner", ttl).await?);
@@ -2425,19 +2592,10 @@ async fn runtime(
                 });
             }
         })
-        .with_services(|services| {
-            services.cache().extend("tenant", |app, _| async move {
-                Ok(app.resolve::<Store>().await?.laravel_cache())
-            });
-        })
         .with_providers(move |p| {
             p.add(provider);
         })
         .with_config(move |c, _| {
-            c.cache.add_store(
-                "tenant",
-                laravel::config::cache::StoreConfig::custom("tenant"),
-            );
             c.set(settings);
             c.set(AtomicUsize::new(0));
             c.database.default = "worker".into();
@@ -2506,7 +2664,8 @@ async fn runtime(
                             disk.get_with_limit("request", 4).await.unwrap().as_ref(),
                             b"data"
                         );
-                        let repository = laravel::cache::store("tenant").unwrap();
+                        let store = laravel::resolve::<Store>().await.unwrap();
+                        let repository = store.tenant_cache();
                         repository
                             .put("school:7", 42, Duration::from_secs(60))
                             .await
@@ -2514,7 +2673,7 @@ async fn runtime(
                         assert_eq!(repository.get::<i64>("school:7").await.unwrap(), Some(42));
                         repository.flush().await.unwrap();
                         assert!(!repository.has("school:7").await.unwrap());
-                        let cache = laravel::resolve::<Store>().await.unwrap().cache();
+                        let cache = store.cache();
                         let db = laravel::resolve::<crate::provider::ConfiguredTenantConnection>()
                             .await
                             .unwrap();
