@@ -41,6 +41,11 @@ The script reports three checks for each configuration.
 
 The script runs the entire matrix and exits nonzero if a check fails.
 
+Run `cargo test --locked --features installer --test install native_provisioner_types`
+to compile downstream PostgreSQL and MySQL/MariaDB consumers with defaults
+disabled, then with SQLite enabled. The native annotations must work in
+both builds. Only the SQLite build accepts the legacy shorthand.
+
 ## Focused checks
 
 [Phase 5A](phase5a.rs) exercises the Linux SQLite lifecycle lab. Run `cargo test --locked --test phase5a` or select an individual requirement with a filter such as `ten_12_`.

@@ -34,6 +34,14 @@ pub use shared_postgres::{SharedPostgresConnection, SharedPostgresDatabases};
 #[cfg(feature = "postgres")]
 pub use shared_schema::{SharedSchema, SharedTable};
 
+/// PostgreSQL provisioner bound to the native registry, even when SQLite is enabled.
+#[cfg(feature = "postgres")]
+pub type NativePostgresProvisioner = PostgresProvisioner<NativeRegistry>;
+
+/// MySQL or MariaDB provisioner bound to the native registry, even when SQLite is enabled.
+#[cfg(feature = "mysql")]
+pub type NativeMySqlProvisioner = MySqlProvisioner<NativeRegistry>;
+
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
@@ -63,6 +71,8 @@ use crate::{
 use crate::persistent_registry::RegistryError;
 #[cfg(feature = "sqlite")]
 use crate::persistent_registry::SqliteRegistry;
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use crate::persistent_registry::native::NativeRegistry;
 
 /// An immutable catalog of tenant connections. The native manager is private so
 /// all access goes through the scope checks on the catalog and its handles.

@@ -120,6 +120,56 @@ fn redis_with_explicit_sqlite_supports_tenancy_installation() {
 }
 
 #[test]
+fn native_provisioner_types_are_stable_with_and_without_sqlite() {
+    for (feature, driver) in [("postgres", "Postgres"), ("mysql", "MySql")] {
+        let dir = feature_fixture(&format!("\"{feature}\""));
+        let root = dir.path();
+        // Compile this same downstream library under both feature sets.
+        fs::write(
+            root.join("src/lib.rs"),
+            format!(
+                r#"use stero_tenancy::{{
+    database::{{Native{driver}Provisioner, {driver}Provisioner}},
+    persistent_registry::native::NativeRegistry,
+}};
+
+pub fn keep(p: {driver}Provisioner<NativeRegistry>) -> Native{driver}Provisioner {{
+    let _ = Native{driver}Provisioner::native;
+    p
+}}
+"#
+            ),
+        )
+        .unwrap();
+        cargo(root, &["check", "--offline", "--lib"]);
+
+        // Server-only shorthand must fail instead of silently choosing a registry.
+        let main = root.join("src/main.rs");
+        let bare = format!("pub type Bare = stero_tenancy::database::{driver}Provisioner;");
+        fs::write(&main, format!("{bare}\nfn main() {{}}")).unwrap();
+        let output = cargo_output(root, &["check", "--offline", "--bins"]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{driver} accepted a bare type");
+        assert!(errors.contains("E0107"), "{errors}");
+
+        // Enabling SQLite restores only the legacy shorthand.
+        fs::write(
+            main,
+            format!(
+                r#"{bare}
+use stero_tenancy::{{database::{driver}Provisioner, persistent_registry::SqliteRegistry}};
+pub fn legacy(p: {driver}Provisioner<SqliteRegistry>) -> Bare {{ p }}
+fn main() {{}}
+"#
+            ),
+        )
+        .unwrap();
+        let mixed = ["check", "--offline", "--features", "stero-tenancy/sqlite"];
+        cargo(root, &mixed);
+    }
+}
+
+#[test]
 fn server_only_scaffolds_compile_with_native_tenancy_apis() {
     for (feature, adapter, catalog) in [
         (
@@ -215,15 +265,17 @@ fn success(output: Output) -> String {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> String {
+    success(cargo_output(root, args))
+}
+
+fn cargo_output(root: &Path, args: &[&str]) -> Output {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-    success(
-        Command::new(env!("CARGO"))
-            .args(args)
-            .current_dir(root)
-            .env("CARGO_TARGET_DIR", target)
-            .output()
-            .unwrap(),
-    )
+    Command::new(env!("CARGO"))
+        .args(args)
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target)
+        .output()
+        .unwrap()
 }
 
 #[test]

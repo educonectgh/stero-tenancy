@@ -22,7 +22,7 @@ use std::fmt;
 /// tables individually. The ownership table is reserved for the admin.
 pub struct MySqlProvisioner<
     #[cfg(feature = "sqlite")] R = SqliteRegistry,
-    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+    #[cfg(not(feature = "sqlite"))] R,
 > {
     registry: Arc<R>,
     verifier: AuthorityVerifier,

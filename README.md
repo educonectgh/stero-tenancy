@@ -140,6 +140,12 @@ Set `default-features = false` and select `postgres` or `mysql` for a
 server-only build. Each selects its own driver. Enable `sqlite` explicitly for
 SQLite-backed features such as the legacy registry or the SQLite queue transport.
 
+Use `database::NativePostgresProvisioner` or `database::NativeMySqlProvisioner`
+(also for MariaDB) for native registry type annotations. These aliases keep
+the same meaning if another dependency enables SQLite. Without SQLite,
+`PostgresProvisioner` and `MySqlProvisioner` require an explicit registry in
+type annotations. With SQLite, their legacy default remains `SqliteRegistry`.
+
 Server databases require separate runtime credentials and reviewed privileges.
 The SQLite walkthrough does not configure those permissions. In a source
 checkout, see `installer/README.md` for server setup, `docs/TENANCY_CONFIG.md`

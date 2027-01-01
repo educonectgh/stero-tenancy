@@ -22,7 +22,7 @@ use std::fmt;
 /// creation, and any reconciliation after interrupted native operations.
 pub struct PostgresProvisioner<
     #[cfg(feature = "sqlite")] R = SqliteRegistry,
-    #[cfg(not(feature = "sqlite"))] R = crate::persistent_registry::native::NativeRegistry,
+    #[cfg(not(feature = "sqlite"))] R,
 > {
     registry: Arc<R>,
     verifier: AuthorityVerifier,

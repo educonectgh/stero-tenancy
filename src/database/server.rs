@@ -22,9 +22,9 @@ pub(super) enum Structural {
 /// A dedicated server allocation with its existing administrative driver.
 pub enum NativeServer {
     #[cfg(feature = "postgres")]
-    Postgres(PostgresProvisioner<NativeRegistry>),
+    Postgres(NativePostgresProvisioner),
     #[cfg(feature = "mysql")]
-    MySql(MySqlProvisioner<NativeRegistry>),
+    MySql(NativeMySqlProvisioner),
 }
 
 impl NativeServer {
