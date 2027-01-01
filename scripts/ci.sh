@@ -132,6 +132,8 @@ case "$mode" in
 esac
 
 step Checking local prerequisites
+# Generated fixture lockfiles resolve from the prepared local Cargo cache.
+export CARGO_NET_OFFLINE=true
 scaffold_images=(postgres:18.7 mysql:9.7.4.1 mariadb:12.3.4 redis:7.4.2)
 fingerprint() {
     echo "$input"

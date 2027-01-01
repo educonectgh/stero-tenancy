@@ -24,6 +24,7 @@ or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target director
 Full has a fifteen-minute wall-clock limit. It stops the checks after 14 minutes and
 50 seconds, with the remaining time reserved for cleanup. A timed-out run
 fails the release gate. Prepare the caches below before starting Full.
+Full uses Cargo offline, including when generating temporary fixture lockfiles.
 Full checks that the library and installer compile with preview SQLite support
 on the minimum supported Rust 1.99.0 toolchain. All behavioral tests use
 Rust 1.100.1. The default test run covers both `sqlite` and `native-schema`
