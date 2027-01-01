@@ -36,6 +36,7 @@ use crate::persistent_registry::native::{NativeProtection, fixture};
 
 const WORKER_FILE: &str = "TENANCY_TEST_EXIT_DURING_NATIVE_WRITE";
 const APPLICATION: &str = "TENANCY_TEST_NATIVE_APPLICATION";
+const RECOVERY_WORKER: &str = "TENANCY_TEST_NATIVE_RECOVERY_WORKER";
 
 fn child(config: &ConnectionConfig) -> laravel::Result<std::process::Command> {
     let mut worker = std::process::Command::new(std::env::current_exe()?);
@@ -115,6 +116,9 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         return Box::pin(recover(&config, trusted.path())).await;
     };
     let slot = std::path::PathBuf::from(root).join("journal");
+    if std::env::var_os(RECOVERY_WORKER).is_some() {
+        return Box::pin(hold_recovery_worker(&config, &slot)).await;
+    }
     let protection = NativeProtection::provision(&slot, fixture::writer(&config)?)?;
     let a = Authority::new();
     let tenant: TenantId = "pending-receipt".parse()?;
@@ -213,6 +217,89 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await?
 }
 
+async fn hold_recovery_worker(
+    config: &ConnectionConfig,
+    slot: &std::path::Path,
+) -> laravel::Result<()> {
+    use std::io::Write;
+    let issuer = Authority::new();
+    let protection = NativeProtection::load(slot, fixture::writer(config)?)?;
+    run_central(issuer.grant_central()?, async {
+        StoreFormat::Admission
+            .open(&protection, &issuer.verifier(), config, &[])
+            .await?
+            .register_worker()
+    })
+    .await??;
+    writeln!(std::io::stdout(), "recovery worker registered")?;
+    std::io::stdout().flush()?;
+    assert_eq!(std::io::stdin().read_line(&mut String::new())?, 0);
+    Ok(())
+}
+
+async fn journal_reconciliation_after_worker_exit(
+    config: &ConnectionConfig,
+    root: &std::path::Path,
+    protection: &NativeProtection,
+    verifier: &crate::AuthorityVerifier,
+    previous: NativeRegistry,
+    tenant: &TenantId,
+) -> laravel::Result<NativeRegistry> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let mut worker = child(config)?
+        .arg("--nocapture")
+        .env(APPLICATION, root)
+        .env(RECOVERY_WORKER, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdin = worker.stdin.take().unwrap();
+    let mut output = BufReader::new(worker.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.ends_with("recovery worker registered\n") {
+        line.clear();
+        assert_ne!(output.read_line(&mut line)?, 0, "worker did not register");
+    }
+
+    let attempt = async {
+        protection.lock().await?.quarantine()?;
+        let incident = protection.incident(verifier).await?.unwrap();
+        let serial = incident.confirmed.unwrap();
+        let result = protection
+            .reconcile(verifier, config, &[], &incident, serial)
+            .await;
+        Ok::<_, laravel::Error>((incident, serial, result))
+    }
+    .await;
+    drop(stdin);
+    assert!(worker.wait()?.success());
+    let (incident, serial, result) = attempt?;
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<RegistryError>(),
+        Some(&RegistryError::DrainPending)
+    );
+    assert_eq!(protection.incident(verifier).await?, Some(incident.clone()));
+    protection
+        .reconcile(verifier, config, &[], &incident, serial)
+        .await?;
+    assert!(protection.incident(verifier).await?.is_none());
+    assert_eq!(
+        previous
+            .get(tenant)
+            .await
+            .unwrap_err()
+            .downcast_ref::<RegistryError>(),
+        Some(&RegistryError::InvalidStore)
+    );
+    let reopened = StoreFormat::Admission
+        .open(protection, verifier, config, &[])
+        .await?;
+    assert!(reopened.get(tenant).await?.is_some());
+    Ok(reopened)
+}
+
 async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::Result<()> {
     use crate::durable::{NativeAdmission, run_durable_tenant};
     use crate::persistent_registry::{Reconciliation, native::NativePendingState};
@@ -226,10 +313,20 @@ async fn recover(config: &ConnectionConfig, root: &std::path::Path) -> laravel::
         evidence: 81,
     };
     let (catalog, grant) = run_central(issuer.grant_central()?, async {
-        let registry = std::sync::Arc::new(
-            StoreFormat::Admission
-                .open(&protection, &issuer.verifier(), config, &[])
-                .await?,
+        let verifier = issuer.verifier();
+        let previous = StoreFormat::Admission
+            .open(&protection, &verifier, config, &[])
+            .await?;
+        let registry = Arc::new(
+            Box::pin(journal_reconciliation_after_worker_exit(
+                config,
+                root,
+                &protection,
+                &verifier,
+                previous,
+                &one,
+            ))
+            .await?,
         );
         for id in [&one, &two] {
             let row = registry.get(id).await?.unwrap();
@@ -2249,7 +2346,7 @@ async fn runtime(
                     let deletion_owner = owner.clone();
                     router.get("/sync-deletion", move || {
                         let owner = deletion_owner.clone();
-                        async move {
+                        Box::pin(async move {
                             let queue = laravel::resolve::<Arc<IdQueue>>().await?;
                             let sync = queue.sync_registry().projections();
                             let schema = Schema {
@@ -2286,7 +2383,7 @@ async fn runtime(
                                 purge.enqueue(&queue, &owner, 4).await?;
                             }
                             Ok::<_, laravel::Error>("ok")
-                        }
+                        })
                     });
                     router.get("/send", move || async move {
                         let disk = laravel::resolve::<Arc<crate::resources::Disk>>()
@@ -2460,10 +2557,13 @@ async fn runtime(
     }
     assert_eq!(current_tenant(), Err(crate::ScopeError::Missing));
 
-    app.get("/sync-deletion")
-        .header("host", "central.test")
-        .await
-        .assert_ok();
+    Box::pin(
+        app.get("/sync-deletion")
+            .header("host", "central.test")
+            .into_future(),
+    )
+    .await
+    .assert_ok();
     assert!(deletion_events.lock().unwrap().is_empty());
     app.command("queue:work --max-jobs=2 --stop-when-empty --sleep=0")
         .await

@@ -101,6 +101,17 @@ denied. A fresh Laravel Rust 0.7.0 app using the extracted library and CLI
 listed `tenancy:install` and `tenancy:migrate` after generation.
 Repository and homepage metadata await confirmed public URLs.
 
+On 2027-01-01, a local Alpha 1 archive from `df31ee1` plus the pending
+native recovery change passed the locked all-feature, all-target check on
+Rust 1.99.0. The installer suite's SQLite `consumer::laravel_scaffold` test
+passed on Rust 1.100.1 against both the checkout and the extracted package,
+with the test harness supplied separately for the archive run. The pinned
+Laravel Rust 0.7.0 scaffold enrolled two tenants, returned the authorized
+tenant's report and rejected the same operation for the other tenant.
+The focused `native_sqlite_admission` recovery test also passed on Rust
+1.100.1. Full verification still requires a committed candidate and working
+rootless Podman.
+
 ### Interactive installer
 
 The `stero-tenancy` binary uses the root package, lockfile and shared templates.
