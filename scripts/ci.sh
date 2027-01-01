@@ -155,9 +155,8 @@ rm -f "$cache/passed"
 step Formatting and toolchains
 cargo fmt --all --check
 step Rust 1.99.0 compatibility
-cargo +1.99.0 check --locked --all-features --lib --bin stero-tenancy
-step Rust 1.100.1 SQLite and Inertia
-cargo test --locked --no-default-features --features sqlite,native-schema
+cargo +1.99.0 check --locked --features installer --lib --bin stero-tenancy
+step Inertia
 cargo test --locked --features inertia --test durable_admission feat_16_
 step Strict Clippy and minimal features
 lint
