@@ -1,5 +1,6 @@
 //! Inspect real Rust expressions and splice only the new builder calls.
 //! Reprinting a syntax tree would discard comments and reformat user code.
+use std::path::Path;
 use syn::{
     Expr, FnArg, Item, Lit, Meta, Pat, ReturnType, Stmt, Type, UseTree,
     spanned::Spanned,
@@ -166,10 +167,14 @@ pub fn check_config(source: &str) -> Result<(), &'static str> {
 pub fn uses_legacy_setup(file: &syn::File) -> bool {
     file.items.iter().any(|item| {
         matches!(item, Item::Mod(module) if module.content.is_none()
-            && module.attrs.iter().any(|attr| attr.path().is_ident("path")
-                && matches!(&attr.meta, Meta::NameValue(value)
-                    if matches!(&value.value, Expr::Lit(lit)
-                        if matches!(&lit.lit, Lit::Str(path) if path.value() == "tenancy_setup.rs")))))
+        && module.attrs.iter().any(|attr| attr.path().is_ident("path")
+            && matches!(&attr.meta, Meta::NameValue(value)
+                if matches!(&value.value, Expr::Lit(lit)
+                    if matches!(&lit.lit, Lit::Str(path) if {
+                        let value = path.value();
+                        let path = Path::new(&value);
+                        path.strip_prefix(".").unwrap_or(path) == Path::new("tenancy_setup.rs")
+                    })))))
     })
 }
 

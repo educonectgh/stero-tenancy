@@ -218,7 +218,41 @@ fn resumes_partial_install_and_accepts_the_original_header_spelling() {
 }
 
 #[test]
-fn legacy_setup_and_custom_provider_are_preserved_on_reinstall_and_skill_update() {
+fn refuses_legacy_pending_record_before_any_source_is_published() {
+    let args = ["--driver", "sqlite", "--yes", "--agents", "none"];
+    let installed = fixture();
+    success(apply(installed.path(), &args));
+    let mut record: serde_json::Value = serde_json::from_slice(
+        &fs::read(installed.path().join(".tenancy/installation.json")).unwrap(),
+    )
+    .unwrap();
+    // The old installer recorded the planned setup file before publishing it.
+    record["inputs"]["src/config/tenancy_setup.rs"] =
+        record["inputs"]["src/config/tenancy.rs"].clone();
+    let record = serde_json::to_vec(&record).unwrap();
+
+    let dir = fixture();
+    let root = dir.path();
+    let pending = root.join(".tenancy/installation.pending.json");
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, &record).unwrap();
+
+    let result = apply(root, &args);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("original installer"));
+    assert_eq!(fs::read(&pending).unwrap(), record);
+    assert!(!root.join(".tenancy/installation.json").exists());
+    assert!(!root.join("src/config/tenancy.rs").exists());
+    assert!(
+        !root
+            .join("src/providers/tenant_service_provider.rs")
+            .exists()
+    );
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+}
+
+#[test]
+fn legacy_setup_with_relative_path_is_preserved_on_reinstall_and_skill_update() {
     let dir = fixture();
     let root = dir.path();
     let args = ["--driver", "sqlite", "--yes", "--agents", "codex"];
@@ -227,7 +261,7 @@ fn legacy_setup_and_custom_provider_are_preserved_on_reinstall_and_skill_update(
     let provider = root.join("src/providers/tenant_service_provider.rs");
     let setup = root.join("src/config/tenancy_setup.rs");
     let legacy_config = format!(
-        "{}\n#[path = \"tenancy_setup.rs\"]\npub mod setup;\n",
+        "{}\n#[path = \"./tenancy_setup.rs\"]\npub mod setup;\n",
         include_str!("../../../templates/tenancy.rs")
     );
     let legacy_provider = include_str!("../../../templates/tenant_service_provider.rs").replace(

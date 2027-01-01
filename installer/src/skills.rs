@@ -180,6 +180,10 @@ impl Record {
         record.plan.validate()?;
         Ok(record)
     }
+    pub fn tracks_legacy_setup(&self) -> bool {
+        self.inputs.contains_key(LEGACY_SETUP_PATH)
+    }
+
     pub fn check_retry(&self, choices: &Choices, extensions: &[String]) -> io::Result<()> {
         let plan = serde_json::to_value(&self.plan)?;
         let mut choices = choices.clone();

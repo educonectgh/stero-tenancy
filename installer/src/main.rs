@@ -333,6 +333,11 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         None
     };
     let pending = pending_body.as_deref().map(Record::decode).transpose()?;
+    if pending.as_ref().is_some_and(Record::tracks_legacy_setup) {
+        return Err(fail(
+            "Interrupted legacy installation preserved. Complete it with its original installer or review the files before continuing.",
+        ));
+    }
     let config = read(&root, CONFIG_PATH)?;
     let provider = read(&root, PROVIDER_PATH)?;
     let existing = saved.is_some() || config.is_some() && pending.is_none();
