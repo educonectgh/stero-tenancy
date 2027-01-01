@@ -210,15 +210,19 @@ mysql_pid=$!
     bash tests/support/native_admission.sh
 ) &
 native_pid=$!
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    step All features with fresh fixtures
+    pair
+    sh tests/support/test_mysql_replica.sh mysql full
+) &
+all_features_pid=$!
 database_status=0
 wait "$pg_pid" || database_status=$?
 wait "$mysql_pid" || database_status=$?
-((database_status == 0)) || { wait "$native_pid" || true; exit "$database_status"; }
-step All features with fresh fixtures
-pair
-sh tests/support/test_mysql_replica.sh mysql full
-cleanup
-containers=()
-wait "$native_pid"
+wait "$native_pid" || database_status=$?
+wait "$all_features_pid" || database_status=$?
+((database_status == 0)) || exit "$database_status"
 mv "$tmp/key" "$cache/passed"
 step Complete
