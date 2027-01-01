@@ -265,12 +265,18 @@ fn exercise(root: &Path, server: bool) {
             2
         );
         assert!(config.contains("setup::configure_services"));
-        assert_eq!(
-            fs::read_dir(root.join("database/migrations/tenant"))
-                .unwrap()
-                .count(),
-            0
-        );
+        let central = root.join("database/migrations");
+        let tenant = central.join("tenant");
+        assert_eq!(fs::read_dir(&tenant).unwrap().count(), 2);
+        for name in [
+            "0001_01_01_000000_create_users_table.rs",
+            "0001_01_01_000001_create_sessions_table.rs",
+        ] {
+            assert_eq!(
+                fs::read(central.join(name)).unwrap(),
+                fs::read(tenant.join(name)).unwrap()
+            );
+        }
         assert!(!root.join("src/schools.rs").exists());
     } else {
         fs::write(
