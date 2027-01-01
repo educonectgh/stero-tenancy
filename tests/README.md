@@ -17,6 +17,8 @@ Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL,
 Full uses rsync to refresh a stable export of the selected Git tree. This
 preserves Cargo's build cache across runs while removing files outside the
 selected tree from the export.
+Disposable application and SQLite files use the system temporary directory
+or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
 
 Full has a ten-minute wall-clock limit. It stops the checks after 9 minutes and
 50 seconds, with the remaining time reserved for cleanup. A timed-out run

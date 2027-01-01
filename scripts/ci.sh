@@ -4,8 +4,6 @@ set -Eeuo pipefail
 mode=$1 cache=$2 input=$3
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 export CARGO_TARGET_DIR="$PWD/target" TENANCY_CONTAINER_ENGINE=podman CARGO_TERM_COLOR=never
-mkdir -p "$cache/tmp"
-export TMPDIR="$cache/tmp"
 unset TENANCY_SCAFFOLD TENANCY_POSTGRES_FLEET_CLI
 stage=setup
 trap 'echo "Failed during $stage: $BASH_COMMAND ($SECONDS seconds)" >&2' ERR
@@ -123,6 +121,7 @@ standard() {
 }
 source tests/support/containers.sh
 tmp=$(mktemp -d)
+export TMPDIR="$tmp"
 trap 'cleanup; rm -rf -- "$tmp"' EXIT
 trap 'exit 143' TERM
 case "$mode" in
