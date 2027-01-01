@@ -36,7 +36,7 @@ pair() {
     postgres
     export TENANCY_POSTGRES_OTHER_PORT=$port
     postgres
-    export TENANCY_POSTGRES_PORT=$port TENANCY_POSTGRES_CA=$tmp/ca.crt
+    export TENANCY_POSTGRES_PORT=$port TENANCY_POSTGRES_CA=$tmp/ca-$id.crt
     local standby
     standby=$(podman port "$id" 5433/tcp)
     export TENANCY_POSTGRES_STANDBY_PORT=${standby##*:}
