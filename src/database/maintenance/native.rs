@@ -79,9 +79,11 @@ impl TenantMigrations {
                     *name,
                     "0001_create_tenants"
                         | "0002_create_domains"
+                        | "0003_create_tenancy"
                         | "0003_create_native_leases"
                         | "0004_create_native_fleet"
                         | "0005_create_native_receipts"
+                        | "0006_create_native_runtime"
                 )
             }) {
                 return Err(invalid("central registry migrations cannot run on tenants"));
