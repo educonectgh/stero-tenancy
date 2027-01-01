@@ -1,5 +1,6 @@
 //! Inspect real Rust expressions and splice only the new builder calls.
 //! Reprinting a syntax tree would discard comments and reformat user code.
+use std::path::Path;
 use syn::{
     Expr, FnArg, Item, Lit, Meta, Pat, ReturnType, Stmt, Type, UseTree,
     spanned::Spanned,
@@ -13,7 +14,7 @@ const PROVIDER: &str = "
 const LOCAL_PROVIDER: &str = "tenancy_provider::TenantServiceProvider";
 const PROVIDER_MODULE: &str = "
 #[path = \"providers/tenant_service_provider.rs\"]
-mod tenancy_provider;
+pub(crate) mod tenancy_provider;
 ";
 const CONFIG: &str = "
         .with_config(tenancy_config::configure)";
@@ -159,6 +160,22 @@ pub fn check_config(source: &str) -> Result<(), &'static str> {
         return Ok(());
     }
     Err(invalid)
+}
+
+/// The original installer published an external setup module beside the config.
+/// Keep such applications intact; never infer ownership from a filename alone.
+pub fn uses_legacy_setup(file: &syn::File) -> bool {
+    file.items.iter().any(|item| {
+        matches!(item, Item::Mod(module) if module.content.is_none()
+        && module.attrs.iter().any(|attr| attr.path().is_ident("path")
+            && matches!(&attr.meta, Meta::NameValue(value)
+                if matches!(&value.value, Expr::Lit(lit)
+                    if matches!(&lit.lit, Lit::Str(path) if {
+                        let value = path.value();
+                        let path = Path::new(&value);
+                        path.strip_prefix(".").unwrap_or(path) == Path::new("tenancy_setup.rs")
+                    })))))
+    })
 }
 
 fn config_arg(arg: &FnArg, name: &str, mutable: bool, items: &[Item]) -> bool {

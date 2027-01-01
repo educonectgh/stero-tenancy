@@ -14,7 +14,7 @@ use syn::{
 
 pub const CONFIG_PATH: &str = "src/config/tenancy.rs";
 pub const PROVIDER_PATH: &str = "src/providers/tenant_service_provider.rs";
-pub const SETUP_PATH: &str = "src/config/tenancy_setup.rs";
+pub const LEGACY_SETUP_PATH: &str = "src/config/tenancy_setup.rs";
 pub const GEN_PATH: &str = "src/generators/tenant_id_generator.rs";
 const RECORD: &str = ".tenancy/installation.json";
 pub const PENDING: &str = ".tenancy/installation.pending.json";
@@ -180,6 +180,10 @@ impl Record {
         record.plan.validate()?;
         Ok(record)
     }
+    pub fn tracks_legacy_setup(&self) -> bool {
+        self.inputs.contains_key(LEGACY_SETUP_PATH)
+    }
+
     pub fn check_retry(&self, choices: &Choices, extensions: &[String]) -> io::Result<()> {
         let plan = serde_json::to_value(&self.plan)?;
         let mut choices = choices.clone();
@@ -243,7 +247,12 @@ impl Record {
             inputs.insert(path.into(), digest(&s));
             syn::parse_file(&s).map_err(|_| fail("Cannot inspect Rust source"))
         };
-        for path in [PROVIDER_PATH, CONFIG_PATH, SETUP_PATH] {
+        let legacy = crate::source::uses_legacy_setup(&source(CONFIG_PATH)?);
+        let mut paths = vec![PROVIDER_PATH, CONFIG_PATH];
+        if legacy {
+            paths.push(LEGACY_SETUP_PATH);
+        }
+        for path in paths {
             let mut visitor = Extensions::default();
             visitor.visit_file(&source(path)?);
             for name in visitor.0 {
@@ -308,7 +317,15 @@ impl Record {
             {
                 continue;
             }
-            tasks.insert(name.into(), (description.into(), body.into()));
+            let body = if name == "core" && !legacy {
+                body.replace(
+                    "src/config/tenancy.rs, src/config/tenancy_setup.rs and",
+                    "src/config/tenancy.rs and",
+                )
+            } else {
+                body.into()
+            };
+            tasks.insert(name.into(), (description.into(), body));
         }
         let summary = format!(
             "Installed with {} / {}, {} IDs ({} keys) and {} identification. Selected services include {}. Provisioning uses {}. Deletion uses {}. Current Rust configuration takes precedence.",
@@ -321,8 +338,16 @@ impl Record {
             p.provisioning,
             p.deletion
         );
+        let (template, sources) = if legacy {
+            (
+                1,
+                format!("{CONFIG_PATH}, {PROVIDER_PATH} and {LEGACY_SETUP_PATH}"),
+            )
+        } else {
+            (2, format!("{CONFIG_PATH} and {PROVIDER_PATH}"))
+        };
         let mut reference = format!(
-            "# Application tenancy\n\nLaravel Rust {LARAVEL_RUST_VERSION} · installer {} · template 1\n\n{summary}\n\nUse the application's pinned Laravel Rust APIs, conventions and extension points wherever they meet the requirement. Add a custom implementation only for a verified capability gap or a concrete requirement Laravel cannot meet.\n\nVerify {CONFIG_PATH}, {PROVIDER_PATH} and {SETUP_PATH} before changing behavior. Phase 7 allows fresh protected V5 enrollment on one trusted Linux host. Keep all six central migrations separate from tenant migrations. Never edit tenancy_meta.\n\n",
+            "# Application tenancy\n\nLaravel Rust {LARAVEL_RUST_VERSION} · installer {} · template {template}\n\n{summary}\n\nUse the application's pinned Laravel Rust APIs, conventions and extension points wherever they meet the requirement. Add a custom implementation only for a verified capability gap or a concrete requirement Laravel cannot meet.\n\nVerify {sources} before changing behavior. Phase 7 allows fresh protected V5 enrollment on one trusted Linux host. Keep all six central migrations separate from tenant migrations. Never edit tenancy_meta.\n\n",
             env!("CARGO_PKG_VERSION")
         );
         if !p.factory.is_empty() {

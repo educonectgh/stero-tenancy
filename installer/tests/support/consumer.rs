@@ -89,7 +89,7 @@ fn configure_schools(root: &Path) {
     fs::write(&main, &entry).unwrap();
     let provider = root.join("src/providers/tenant_service_provider.rs");
     let config = root.join("src/config/tenancy.rs");
-    let custom = fs::read_to_string(&provider).unwrap().replace(
+    let mut custom = fs::read_to_string(&provider).unwrap().replace(
         "ConfiguredTenancyProvider::default()",
         r#"ConfiguredTenancyProvider::default().fleet("schools", crate::schools::operations)"#,
     );
@@ -100,17 +100,12 @@ fn configure_schools(root: &Path) {
             "config.set(tenancy);",
             "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
         );
-    let setup = root.join("src/config/tenancy_setup.rs");
-    if setup.is_file() {
-        // The queue file is absent until the service test provisions it.
-        // Database-only commands must still run through the generated provider.
-        let source = fs::read_to_string(&setup).unwrap();
-        fs::write(
-            setup,
-            source.replace("Ok(Default::default())", "crate::schools::service_inputs()"),
-        )
-        .unwrap();
-    }
+    assert!(!root.join("src/config/tenancy_setup.rs").exists());
+    assert!(custom.contains("pub mod setup {"));
+    // The queue file is absent until the service test provisions it.
+    // Database-only commands must still run through the generated provider.
+    assert_eq!(custom.matches("Ok(Default::default())").count(), 1);
+    custom = custom.replace("Ok(Default::default())", "crate::schools::service_inputs()");
     fs::write(&provider, &custom).unwrap();
     fs::write(&config, &settings).unwrap();
     fs::write(
@@ -264,7 +259,8 @@ fn exercise(root: &Path, server: bool) {
                 .count(),
             2
         );
-        assert!(config.contains("setup::configure_services"));
+        assert!(config.contains("configure_services(config, &mut tenancy)"));
+        assert!(!root.join("src/config/tenancy_setup.rs").exists());
         assert_eq!(
             fs::read_dir(root.join("database/migrations/tenant"))
                 .unwrap()

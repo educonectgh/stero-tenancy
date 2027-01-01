@@ -1,7 +1,7 @@
 // Only used with the separate PostgreSQL schema fixture.
 #[tokio::test]
 async fn schema_schools() -> Result<()> {
-    use crate::app::tenancy_config::setup::TenantSchemas;
+    use crate::app::tenancy_provider::setup::TenantSchemas;
     use stero_tenancy::durable::run_durable_tenant;
     let app = crate::configure().create();
     let config = app.config();
