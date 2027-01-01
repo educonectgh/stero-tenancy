@@ -85,7 +85,12 @@ redis_tests() {
     cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
     start redis:7.4.2 6379 TENANCY_FIXTURE
     ready podman exec "$id" redis-cli ping
-    TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored 2>&1 | tee "$tmp/redis"
+    if [[ $mode == full ]]; then
+        # The default suite already ran the SQLite and memory cases.
+        TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission res_04_redis_selected_connection_and_scoped_script -- --ignored 2>&1 | tee "$tmp/redis"
+    else
+        TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored
+    fi
     cleanup
     containers=()
 }
