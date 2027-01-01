@@ -6,6 +6,9 @@ pub struct TenantServiceProvider;
 
 impl ServiceProvider for TenantServiceProvider {
     fn providers(&self, providers: &mut Providers) {
+        // For migrations chain .fleet("app", crate::operations::fleet) here.
+        // Select Facility::Fleet with name "app" in src/config/tenancy.rs.
+        // The factory receives TenancyManager and returns an authorized FleetConsole.
         // Add .ingress(...) here when enabling HTTP identification.
         providers.add(ConfiguredTenancyProvider::default());
     }

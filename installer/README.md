@@ -208,6 +208,19 @@ target application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
 
+## Enable tenant migrations
+
+In the generated TenantServiceProvider, chain `.fleet("app", crate::operations::fleet)`
+on the configured provider. In src/config/tenancy.rs, before storing the config,
+add `tenancy.extensions.push(stero_tenancy::provider::Selection::new(stero_tenancy::provider::Facility::Fleet, "app"));`.
+Make the local tenancy variable mutable. The provider registers a lazy Laravel
+singleton. Your async factory receives the opened TenancyManager and returns
+a laravel::Result<FleetConsole>. Use FleetConsole::native_migrations with your
+operator policy, current revisions and allocation IDs, registered tenant files
+and backend. See [the working factory](tests/support/schools.rs). Keep fixture
+credentials and test permissions out of applications. Verify with
+`tenancy:migrate --tenant <id> --preview` first. Missing setup grants no access.
+
 ## Run the central registry migrations
 
 On a fresh, explicitly selected central database, inspect the published files

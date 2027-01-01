@@ -315,6 +315,9 @@ fn exercise(root: &Path, server: bool) {
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
+    let unavailable = run(&["tenancy:migrate", "--all"]);
+    assert!(!unavailable.status.success());
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
     for name in [
         "tenancy:list",
         "tenancy:migrate",

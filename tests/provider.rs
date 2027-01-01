@@ -140,7 +140,10 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
         "tenancy:fresh --tenant a --confirm",
         "tenancy:seed --tenant a",
     ] {
-        app.command(command).await.assert_failed();
+        app.command(command)
+            .await
+            .assert_failed()
+            .assert_error_output_contains("Register .fleet");
     }
     #[cfg(feature = "sqlite")]
     app.command("tenancy:run --tenant a -- report")
