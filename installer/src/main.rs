@@ -21,6 +21,8 @@ use wizard::Wizard;
 const LARAVEL_RUST_VERSION: &str = env!("LARAVEL_RUST_VERSION");
 const CONFIG: &str = include_str!("../../templates/tenancy.rs");
 const PROVIDER: &str = include_str!("../../templates/tenant_service_provider.rs");
+const RESERVED_MIGRATION_DIRS: &[&str] =
+    &["database/tenancy_migrations", "database/tenant_migrations"];
 const PUBLISH: &[(&str, &str, &str, bool)] = &[
     (
         "src/models/tenant.rs",
@@ -81,59 +83,6 @@ const CENTRAL: &[Publication] = &[
 fn same_source(a: &str, b: &str) -> bool {
     matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
 }
-
-fn central_files(root: &Path) -> io::Result<&'static [Publication]> {
-    // The installer has no ledger access. Never switch layouts on an existing host.
-    let legacy = read(root, LEGACY[0].0)?.is_some_and(|s| same_source(&s, LEGACY[0].1));
-    let conflicts = if legacy { &CENTRAL[2..] } else { &LEGACY[2..] };
-    for &(path, ..) in conflicts {
-        if read(root, path)?.is_some() {
-            return Err(fail(
-                "Mixed or incomplete central migrations. Restore the original files and review migration history.",
-            ));
-        }
-    }
-    Ok(if legacy { LEGACY } else { CENTRAL })
-}
-
-const LEGACY: &[Publication] = &[
-    (
-        "database/migrations/0001_create_tenants.rs",
-        include_str!("../../templates/create_tenants.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0002_create_domains.rs",
-        include_str!("../../templates/create_domains.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0003_create_native_leases.rs",
-        include_str!("../../templates/create_native_leases.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0004_create_native_fleet.rs",
-        include_str!("../../templates/create_native_fleet.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0005_create_native_receipts.rs",
-        include_str!("../../templates/create_native_receipts.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0006_create_native_runtime.rs",
-        include_str!("../../templates/create_native_runtime.rs"),
-        "migrate",
-        false,
-    ),
-];
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -306,37 +255,15 @@ fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(Pat
 }
 
 fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<()> {
-    let (central, present) = checked_path(root, "database/migrations", true)?;
-    if !present {
+    // Exact migration identities from the pinned Laravel Rust scaffold.
+    const USERS: &str = "0001_01_01_000000_create_users_table.rs";
+    const SESSIONS: &str = "0001_01_01_000001_create_sessions_table.rs";
+    let Some(users) = read(root, &format!("database/migrations/{USERS}"))? else {
         return Ok(());
-    }
-    let mut names = Vec::new();
-    for entry in fs::read_dir(central)? {
-        let Ok(name) = entry?.file_name().into_string() else {
-            continue;
-        };
-        for table in [
-            "users",
-            "sessions",
-            "password_reset_tokens",
-            "personal_access_tokens",
-        ] {
-            if let Some(prefix) = name.strip_suffix(&format!("_create_{table}_table.rs"))
-                && !prefix.is_empty()
-                && prefix.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-            {
-                names.push(name);
-                break;
-            }
-        }
-    }
-    if !names.iter().any(|n| n.ends_with("_create_users_table.rs")) {
-        return Ok(());
-    }
-    names.sort();
-    for name in names {
-        let source = read(root, &format!("database/migrations/{name}"))?
-            .ok_or_else(|| fail("Missing auth migration"))?;
+    };
+    let sessions = read(root, &format!("database/migrations/{SESSIONS}"))?;
+    for (name, source) in [(USERS, Some(users)), (SESSIONS, sessions)] {
+        let Some(source) = source else { continue };
         let path = format!("{destination}/{name}");
         match read(root, &path)? {
             Some(existing) if existing != source => {
@@ -352,7 +279,7 @@ fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<
 }
 
 fn check_migration_layout(root: &Path) -> io::Result<()> {
-    for relative in ["database/tenancy_migrations", "database/tenant_migrations"] {
+    for &relative in RESERVED_MIGRATION_DIRS {
         let (path, present) = checked_path(root, relative, true)?;
         if present {
             return Err(at(
@@ -619,7 +546,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         }
         let models = choice.as_ref().is_none_or(|p| p.tenant_model.is_empty());
         let updated = source::register_published_modules(&registered, models).map_err(fail)?;
-        for &(path, template, symbol, model) in PUBLISH.iter().chain(central_files(&root)?) {
+        for &(path, template, symbol, model) in PUBLISH.iter().chain(CENTRAL) {
             if model && !models {
                 continue;
             }
@@ -745,8 +672,8 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         }
         recovery.apply(&root)?;
-        if files.0.first().is_some_and(|f| f.0 == "Cargo.toml") {
-            let change = files.0.remove(0);
+        if let Some(index) = files.0.iter().position(|(path, _, _)| path == "Cargo.toml") {
+            let change = files.0.remove(index);
             let updated = change.2.clone();
             Changes(vec![change]).apply(&root)?;
             let result = Command::new("cargo")

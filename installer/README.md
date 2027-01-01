@@ -208,8 +208,8 @@ target application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
 
-The installer copies the scaffold users migration plus timestamped sessions,
-password_reset_tokens and personal_access_tokens table migrations where present.
+The installer copies the pinned Laravel Rust scaffold's users migration and
+its sessions migration when present.
 The central originals stay in place. Set `TENANCY_COPY_AUTH=false` in .env for
 central-only authentication. Set `TENANCY_MIGRATIONS_PATH=database/schools` for
 a different destination and use that same literal in your tenant migrations!
@@ -279,7 +279,9 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-Fresh projects get tenants, domains and tenancy internals in that order. Existing six-file installs retain their original migration identities. Never replace an applied set with the fresh layout.
+The installer publishes tenants, domains and tenancy internals in that order.
+Use a fresh central database for this alpha layout. Preserve existing files
+and databases for separate review before changing an applied layout.
 
 After the central migrations, use the existing [protected administrative
 procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)

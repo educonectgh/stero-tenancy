@@ -271,6 +271,9 @@ impl Discovery {
             var("TENANCY_MIGRATIONS_PATH").unwrap_or_else(|| "database/migrations/tenant".into());
         if !tenant_path.starts_with("database/")
             || tenant_path == "database/migrations"
+            || super::RESERVED_MIGRATION_DIRS
+                .iter()
+                .any(|dir| Path::new(&tenant_path).starts_with(dir))
             || tenant_path.split('/').any(|part| {
                 part.is_empty()
                     || !part
