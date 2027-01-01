@@ -877,10 +877,7 @@ fn publishes_only_auth_copies_safely() {
     assert_eq!(fs::read_to_string(central.join(name)).unwrap(), "// users");
 }
 
-#[test]
-fn preserves_existing_six_file_history() {
-    let dir = fixture();
-    let root = dir.path();
+fn publish_legacy(root: &Path) {
     let folder = root.join("database/migrations");
     fs::create_dir_all(&folder).unwrap();
     let originals = [
@@ -921,6 +918,12 @@ fn preserves_existing_six_file_history() {
         );
     }
     assert!(!folder.join("0003_create_tenancy.rs").exists());
+}
+
+#[test]
+fn preserves_existing_six_file_history() {
+    let dir = fixture();
+    publish_legacy(dir.path());
 }
 
 #[test]
@@ -1022,6 +1025,10 @@ fn rejects_unknown_layout_and_obstructed_paths_without_changing_source() {
 }
 
 fn published(engine: &str) {
+    published_layout(engine, false);
+}
+
+fn published_layout(engine: &str, legacy: bool) {
     let dir = fixture();
     let root = dir.path();
     let manifest = root.join("Cargo.toml");
@@ -1034,6 +1041,9 @@ fn published(engine: &str) {
     let mut source = fs::read_to_string(&manifest).unwrap();
     source.push_str(&format!("\n[features]\n{features}\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
     fs::write(manifest, source).unwrap();
+    if legacy {
+        publish_legacy(root);
+    }
     for _ in 0..2 {
         success(install(root));
     }
@@ -1053,9 +1063,19 @@ fn published(engine: &str) {
     )
     .unwrap();
     fs::write(root.join("src/driver"), engine).unwrap();
+    fs::write(
+        root.join("src/layout"),
+        if legacy { "legacy" } else { "current" },
+    )
+    .unwrap();
     cargo(root, &["generate-lockfile"]);
     let output = cargo(root, &["test", "--locked", "--lib", "--", "--show-output"]);
     assert!(output.contains("1 passed"));
+}
+
+#[test]
+fn published_sqlite_legacy_history() {
+    published_layout("sqlite", true);
 }
 
 #[test]

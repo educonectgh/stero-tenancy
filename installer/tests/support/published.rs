@@ -116,11 +116,12 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     for _ in 0..2 {
         app.command("migrate").await.assert_successful();
     }
+    let legacy = include_str!("layout") == "legacy";
     assert_eq!(
         db.query("SELECT COUNT(*) FROM migrations")
             .scalar::<i64>()
             .await?,
-        Some(6)
+        Some(if legacy { 6 } else { 3 })
     );
     for table in [
         "tenancy_queue_dispatches",
@@ -134,7 +135,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     ] {
         assert!(db.schema().has_table(table).await?, "{table}");
     }
-    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").scalar::<i64>().await?,Some(3));
+    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").scalar::<i64>().await?,Some(if legacy {2} else {3}));
     assert_eq!(
         db.query("SELECT COUNT(*) FROM tenancy_meta")
             .scalar::<i64>()
