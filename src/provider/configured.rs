@@ -549,6 +549,52 @@ impl ConfiguredTenancyProvider {
             Ok(())
         })
     }
+    /// Bind tenant migrations lazily against the configured application's registry.
+    /// Select the matching Fleet implementation in TenancyConfig. The application
+    /// supplies trusted revisions and stable operation IDs for retries.
+    pub fn tenant_migrations<P, F, Fut>(
+        self,
+        name: &str,
+        operator: Arc<dyn crate::durable::console::Operator>,
+        targets: F,
+        migrations: crate::database::maintenance::TenantMigrations,
+        backend: impl Fn(&crate::TenancyManager, &crate::TenantId) -> laravel::Result<P>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self
+    where
+        P: crate::persistent_registry::fleet::NativeMaintenance,
+        F: Fn(crate::TenancyManager) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = laravel::Result<
+                    Vec<(
+                        crate::persistent_registry::RegistryRevision,
+                        laravel::str::Uuid,
+                    )>,
+                >,
+            > + Send
+            + 'static,
+    {
+        let migrations = Arc::new(migrations);
+        let backend = Arc::new(backend);
+        self.fleet(name, move |manager| {
+            let targets = targets(manager.clone());
+            let operator = operator.clone();
+            let migrations = migrations.clone();
+            let backend = backend.clone();
+            async move {
+                crate::durable::console::FleetConsole::native_migrations(
+                    manager,
+                    operator,
+                    targets.await?,
+                    migrations,
+                    move |manager, id| backend(manager, id),
+                )
+            }
+        })
+    }
+
     /// Supply the existing explicitly authorized schema adapter without
     /// registering a second console provider. This does not issue a grant.
     #[must_use]

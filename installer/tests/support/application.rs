@@ -160,8 +160,8 @@ async fn school_http_and_jobs() -> Result<()> {
         Some(sessions),
         Some(queue),
     )
-    .await?
-    .fleet("schools", operations);
+    .await?;
+    let provider = operations(provider);
     let provider = setup::http(&mut settings, provider, &["/school", "/stale"], || {
         Membership
     })?;
