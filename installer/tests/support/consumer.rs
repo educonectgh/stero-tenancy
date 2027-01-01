@@ -91,7 +91,7 @@ fn configure_schools(root: &Path) {
     let config = root.join("src/config/tenancy.rs");
     let custom = fs::read_to_string(&provider).unwrap().replace(
         "ConfiguredTenancyProvider::default()",
-        r#"ConfiguredTenancyProvider::default().fleet("schools", crate::schools::operations)"#,
+        "crate::schools::operations(ConfiguredTenancyProvider::default())",
     );
     let settings = fs::read_to_string(&config)
         .unwrap()

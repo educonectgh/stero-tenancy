@@ -218,14 +218,15 @@ before changing paths or introducing auth migrations to existing tenants.
 
 ## Enable tenant migrations
 
-In the generated TenantServiceProvider, chain `.fleet("app", crate::operations::fleet)`
+In the generated TenantServiceProvider, chain
+`.tenant_migrations("app", operator, targets, tenant_files().into(), backend)`
 on the configured provider. In src/config/tenancy.rs, before storing the config,
 add `tenancy.extensions.push(stero_tenancy::provider::Selection::new(stero_tenancy::provider::Facility::Fleet, "app"));`.
 Make the local tenancy variable mutable. The provider registers a lazy Laravel
-singleton. Your async factory receives the opened TenancyManager and returns
-a laravel::Result<FleetConsole>. Use FleetConsole::native_migrations with your
-operator policy, current revisions and allocation IDs, registered tenant files
-and backend. See [the working factory](tests/support/schools.rs). Keep fixture
+singleton. The async targets function receives the opened TenancyManager and returns
+trusted revision and operation ID pairs. Keep operation IDs stable across retries.
+Use `.fleet("app", factory)` for a custom FleetConsole.
+See [the working provider](tests/support/schools.rs). Keep fixture
 credentials and test permissions out of applications. Verify with
 `tenancy:migrate --tenant <id> --preview` first. Missing setup grants no access.
 
