@@ -2,6 +2,8 @@ use super::*;
 use crate::persistent_registry::RegistryRecord;
 use std::collections::BTreeMap;
 
+mod native;
+
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     entries: BTreeMap<String, Entry>,
@@ -20,6 +22,7 @@ struct Entry {
 pub struct Cache {
     store: Store,
     central: bool,
+    class: &'static str,
 }
 pub struct Lock {
     name: String,
@@ -31,19 +34,21 @@ impl Store {
         Cache {
             store: self.clone(),
             central: false,
+            class: "cache",
         }
     }
     pub fn global(&self) -> Cache {
         Cache {
             store: self.clone(),
             central: true,
+            class: "cache",
         }
     }
 }
 impl Cache {
     async fn edit<T>(&self, work: impl Fn(&mut State) -> laravel::Result<T>) -> laravel::Result<T> {
         self.store
-            .update("cache", self.central, |s: &mut State| {
+            .update(self.class, self.central, |s: &mut State| {
                 let now = clock()?;
                 s.entries.retain(|_, entry| entry.until > now);
                 s.locks.retain(|_, (_, until)| *until > now);
@@ -171,15 +176,18 @@ impl Cache {
     pub async fn lock(&self, key: &str, ttl: Duration) -> laravel::Result<Option<Lock>> {
         label(key)?;
         let owner = nonce()?;
+        Ok(self.acquire(key, &owner, ttl).await?.then(|| Lock {
+            name: key.into(),
+            owner,
+        }))
+    }
+    async fn acquire(&self, key: &str, owner: &str, ttl: Duration) -> laravel::Result<bool> {
         self.edit(|s| {
             if s.locks.contains_key(key) {
-                return Ok(None);
+                return Ok(false);
             }
-            s.locks.insert(key.into(), (owner.clone(), expires(ttl)?));
-            Ok(Some(Lock {
-                name: key.into(),
-                owner: owner.clone(),
-            }))
+            s.locks.insert(key.into(), (owner.into(), expires(ttl)?));
+            Ok(true)
         })
         .await
     }

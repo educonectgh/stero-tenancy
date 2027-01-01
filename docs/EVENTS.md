@@ -1,7 +1,7 @@
 # Tenancy events
 
 Register listeners with Laravel Rust’s `Application::configure().with_events(...)`.
-All 48 public events are available from `stero_tenancy::events`, including in
+All 50 public events are available from `stero_tenancy::events`, including in
 builds with every database driver disabled. Automatic delivery requires an
 active Laravel application context. Standalone registry and execution calls
 still work outside that context.
@@ -198,6 +198,23 @@ listener failure is reported and cleanup continues. A persisted link intent
 that matches the observed filesystem change can confirm an interrupted
 operation without repeating the physical change.
 Always use the registry and resource journals to determine recovery state.
+
+## Resource synchronization
+
+Both events carry `kind`, `global_id` and `version`. The payload excludes
+attributes, local row IDs, claims and credentials.
+
+| Event | Additional fields | Committed fact |
+|---|---|---|
+| `SyncedResourceSaved` | `action`, `source` | A permitted mutation committed its journal row. The source is absent for central changes. Actions are create, update, attach, detach, delete, restore and purge. |
+| `SyncedResourceSavedInForeignDatabase` | `tenant`, `revision` | The destination acknowledged that version. Queued delivery also settled the durable claim. A manual acknowledgment is the application's assertion that it applied the change. |
+
+The second event follows the distinction in [Stancl v3](https://github.com/archtechx/tenancy/blob/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526/src/Events/SyncedResourceChangedInForeignDatabase.php)
+and uses the name of the [v4 observation](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/src/ResourceSyncing/Events/SyncedResourceSavedInForeignDatabase.php).
+Never feed a foreign acknowledgment back into `propagate`. A denied change,
+stale version, duplicate delivery, failed application or uncertain claim
+produces no success notification for that operation. Continue to recover
+from the journal and claims. Event delivery is best effort.
 
 ## Tenant execution
 

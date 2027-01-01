@@ -679,7 +679,8 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     let f = Fixture::new().await;
     let sessions = login(&f, memory(&f.first).await?, None, "web", TTL).await?;
     let token = issue(&f, &f.ids[0], &sessions).await?;
-    let middleware = sessions.middleware(Policy(true));
+    let guard = sessions.request_guard();
+    let middleware = sessions.middleware(Policy(true)).protect_against_csrf();
     let admission = ResolveDurableTenant::new(
         f.first.authority(),
         RotatePolicy {
@@ -688,14 +689,21 @@ async fn res_09_http_session_before_handler_and_rotation() -> Result {
     );
     let app = Application::configure()
         .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(guard);
+        })
         .with_routing(move |routing, _| {
             routing.routes(move |router| {
                 router
                     .prefix("/schools/{tenant}")
                     .middleware(admission)
                     .middleware(middleware)
+                    .middleware(laravel::auth::Authenticate::via::<TenantSessionGuard>())
                     .group(|router| {
                         router.get("/records", |request: Request| async move {
+                            let user = request.user::<SessionUser>().await.unwrap().unwrap();
+                            assert_eq!(user.tenant(), &current_tenant().unwrap());
+                            assert!(matches!(user.identity(), Identity::Local { user: 7 }));
                             assert!(matches!(
                                 request.extension::<Identity>(),
                                 Some(Identity::Local { user: 7 })
@@ -1375,6 +1383,80 @@ fn admin_cookie(response: &laravel::testing::TestResponse) -> &str {
         .split(';')
         .next()
         .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_upload_uses_server_filename_and_tenant_directory() -> Result {
+    use laravel::http::{UploadedFile, client::Attachment};
+    use laravel::validation::{Valid, Validate};
+
+    #[derive(serde::Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Form {
+        #[validate(required, max_kilobytes(1))]
+        file: UploadedFile,
+    }
+
+    let f = Fixture::new().await;
+    let root = tempfile::tempdir()?;
+    let disk = Arc::new(
+        run_central(f.first.issuer.grant_central()?, async {
+            Disk::new(f.first.registry.clone(), root.path(), "private", "school")
+        })
+        .await??,
+    );
+    let admission = ResolveDurableTenant::new(
+        f.first.authority(),
+        RotatePolicy {
+            node: Arc::new(f.second),
+        },
+    );
+    let writer = disk.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.routes(move |router| {
+                router
+                    .post(
+                        "/schools/{tenant}/upload",
+                        move |Valid(form): Valid<Form>| {
+                            let disk = writer.clone();
+                            async move {
+                                assert!(disk.put_file_as("../bad", &form.file, 12).await.is_err());
+                                disk.put_file_as("safe.txt", &form.file, 12).await?;
+                                assert!(disk.put_file_as("safe.txt", &form.file, 1).await.is_err());
+                                Ok::<_, laravel::Error>("stored")
+                            }
+                        },
+                    )
+                    .middleware(admission);
+            });
+        })
+        .create();
+    for id in &f.ids {
+        app.post(format!("/schools/{}/upload", id.as_str()))
+            .header("x-fixture-policy", "allow")
+            .attach(
+                "file",
+                Attachment::from_data(id.as_str().as_bytes().to_vec(), "client.txt"),
+            )
+            .await
+            .assert_ok();
+    }
+    for id in &f.ids {
+        run_durable_tenant(f.first.grant(id).await, async {
+            assert_eq!(disk.list().await?, ["safe.txt"]);
+            assert!(disk.get_with_limit("safe.txt", 2).await.is_err());
+            assert_eq!(
+                disk.get_with_limit("safe.txt", 12).await?.as_ref(),
+                id.as_str().as_bytes()
+            );
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

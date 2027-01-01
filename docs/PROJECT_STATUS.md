@@ -1,8 +1,24 @@
 # Project status
 
+## F01–F07 Laravel integrations · 2027-01-01
+
+The [integration guide](LARAVEL_INTEGRATIONS.md) covers the opt-in Laravel
+Rust 0.7.0 APIs. The [event guide](EVENTS.md) now covers 50 events. The
+native V5 registry and legacy SQLite registry share the projection operations.
+Existing storage formats, receipt settlement and recovery requirements remain.
+
+Focused local tests ran with SQLite and disposable PostgreSQL, MySQL and
+MariaDB servers. Each engine exercised durable admission, guarded workers,
+cache isolation, session replay and revocation, private storage, tenant URLs,
+sync notifications, Fleet and receipts. The server tests also ran migrations
+against matching physical tenant engines. The combined fixture uses SQLite
+for auxiliary resource and queue storage. HTTP multipart, request guard and
+native workflow callback tests use SQLite. No production or distributed
+deployment evidence is implied.
+
 ## D01–D10 database and Fleet events · 2027-01-01
 
-The [event guide](EVENTS.md) now covers 48 events. The provider stubs for
+At D10 the [event guide](EVENTS.md) covered 48 events. The provider stubs for
 [Stancl v3.10.1](https://github.com/archtechx/tenancy/blob/c4cf5dc6d557fb7404feb11a6ddfe0985ddd9526/assets/TenancyServiceProvider.stub.php)
 and [pinned v4](https://github.com/archtechx/tenancy/blob/0b3ab816a0d32783e4a59768b637ceb4a19863fd/assets/TenancyServiceProvider.stub.php)
 both list five database completions. The v4 stub also lists two maintenance

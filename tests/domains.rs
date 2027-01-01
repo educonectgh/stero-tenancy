@@ -17,6 +17,35 @@ async fn res_14_tamper_and_scope() -> laravel::Result<()> {
     run_central(issuer.grant_central()?, async {
         let a = r.replace_domains(a.revision(), &["a.test"]).await?;
         let b = r.replace_domains(b.revision(), &["b.test"]).await?;
+        async fn order() -> &'static str {
+            "order"
+        }
+        let app = laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_routing(|routing, _| {
+                routing.routes(|router| {
+                    router.get("/orders/{order}", order);
+                });
+            })
+            .create();
+        app.scope(async || -> laravel::Result<()> {
+            assert_eq!(
+                r.tenant_route(a.revision(), order, 42).await?,
+                "https://a.test/orders/42"
+            );
+            let signed = r
+                .temporary_route(a.revision(), order, 42, &key, Duration::from_secs(60))
+                .await?;
+            r.verify_url(a.revision(), "/orders/42", &key, &signed)
+                .await?;
+            assert!(
+                r.verify_url(a.revision(), "/orders/43", &key, &signed)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?;
         let url = r
             .temporary_url(a.revision(), "/orders", &key, Duration::from_secs(60))
             .await?;

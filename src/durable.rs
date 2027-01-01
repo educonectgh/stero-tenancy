@@ -536,6 +536,17 @@ impl DurableExecution {
         Ok(())
     }
 
+    pub(crate) async fn native_domains(
+        &self,
+        registry: &NativeRegistry,
+    ) -> laravel::Result<Vec<String>> {
+        if !matches!(&self.registry, RegistryHandle::Native(store) if std::ptr::eq(store.as_ref(), registry))
+        {
+            return Err(ScopeError::Conflict.into());
+        }
+        registry.execution_domains(&self.owner, &self.lease).await
+    }
+
     #[cfg(feature = "sqlite")]
     pub(crate) async fn domains(&self, registry: &SqliteRegistry) -> laravel::Result<Vec<String>> {
         if !std::ptr::eq(self.registry.legacy()?.as_ref(), registry) {

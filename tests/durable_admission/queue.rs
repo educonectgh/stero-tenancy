@@ -17,7 +17,7 @@ use laravel::{
 };
 
 use super::*;
-use stero_tenancy::require_central;
+use stero_tenancy::{queue::CleanWorker, require_central};
 
 #[path = "worker_boundary.rs"]
 mod worker_boundary;
@@ -36,6 +36,10 @@ struct ReadTenantRecord {
 
 #[job(tries = 2)]
 impl ReadTenantRecord {
+    fn middleware(&self) -> CleanWorker {
+        CleanWorker
+    }
+
     async fn handle(self, attempt: &Attempt, probe: Inject<Arc<Probe>>) -> laravel::Result<()> {
         let marker = match probe
             .observe(&self.sealed, Stage::Attempt(attempt.number()))
@@ -82,6 +86,10 @@ struct ReadCentralQueue {
 
 #[job(tries = 1)]
 impl ReadCentralQueue {
+    fn middleware(&self) -> CleanWorker {
+        CleanWorker
+    }
+
     async fn handle(self, probe: Inject<Arc<Probe>>) -> laravel::Result<()> {
         assert_eq!(current_tenant(), Err(ScopeError::Missing));
         match probe.key.decrypt::<String>(&self.sealed) {
@@ -106,6 +114,45 @@ impl ReadCentralQueue {
         assert_eq!(current_tenant(), Err(ScopeError::Missing));
         Ok(())
     }
+}
+
+#[derive(Queueable)]
+struct CheckWorker {}
+
+#[job]
+impl CheckWorker {
+    fn middleware(&self) -> CleanWorker {
+        CleanWorker
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn middleware_rejects_inherited_authority_without_clearing_the_parent() -> laravel::Result<()>
+{
+    let fixture = Fixture::new().await;
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .create();
+    app.scope(async || -> laravel::Result<()> {
+        run_central(fixture.first.issuer.grant_central()?, async {
+            assert!(queue::dispatch_sync(CheckWorker {}).await.is_err());
+            require_central()
+        })
+        .await??;
+        let tenant = &fixture.ids[0];
+        run_durable_tenant(fixture.first.grant(tenant).await, async {
+            assert!(queue::dispatch_sync(CheckWorker {}).await.is_err());
+            assert_eq!(current_tenant()?, *tenant);
+            Ok(())
+        })
+        .await?;
+        queue::dispatch_sync(CheckWorker {}).await
+    })
+    .await
 }
 
 async fn dispatch_central(key: &Encrypter) -> laravel::Result<(JobId, String)> {
