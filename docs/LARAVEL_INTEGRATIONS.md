@@ -24,34 +24,36 @@ See the [worker tests](../tests/durable_admission/queue.rs).
 
 ## F02 · Cache
 
-With the configured resource `Store` binding, add a named Laravel store
-to the application builder.
+Resolve the configured resource `Store` through Laravel's container and use
+its typed, guarded cache inside admitted tenant work.
 
 ```rust
-use laravel::{Application, config::cache::StoreConfig};
 use stero_tenancy::resources::Store;
 
-let builder = Application::configure()
-    .with_config(|config, _| {
-        config.cache.add_store("tenant", StoreConfig::custom("tenant"));
-    })
-    .with_services(|services| {
-        services.cache().extend("tenant", |app, _| async move {
-            Ok(app.resolve::<Store>().await?.laravel_cache())
-        });
-    });
+let store = laravel::resolve::<Store>().await?;
+let cache = store.tenant_cache();
+let ttl = std::time::Duration::from_secs(60);
+cache.put("profile:7", 42, ttl).await?;
+let profile = cache.get::<i64>("profile:7").await?;
 ```
 
-Use `laravel::cache::store("tenant")?` inside admitted work. Values are
-limited to 8 KiB after serialization and TTLs to one second through 30 days.
+Values are limited to 8 KiB after serialization and TTLs to one second through 30 days.
 Laravel JSON values and locks have a separate revision-bound namespace.
 Flush clears only that namespace's entries and preserves locks. Unlock and
 refresh require the owner. Forced release is unsupported. Keep the package
 `Cache::remember` for concurrent callers that need the winning candidate.
 
-Avoid Laravel's `memo()` across tenant switches. It can return an earlier
-value from the same Laravel context without calling the store. Do not use
-a failover store with an unscoped fallback.
+Laravel Rust 0.7's repository memoizes values and misses before calling the
+custom store, so a repository cannot enforce tenancy on every access. The
+former `Store::laravel_cache()` driver registration is intentionally removed;
+`TenantCache` does not implement the Laravel cache store trait and has no
+memoized repository. Remove the old named custom store configuration and
+replace calls to `laravel::cache::store("tenant")` with the guarded handle.
+Each access requires the current durable scope even when a handle is retained
+across executions. The wrapper uses application keys directly (no Laravel
+manager prefix), so entries from the former named store may miss. Do not use
+a failover store with an unscoped fallback. Native cache registration remains
+on hold until upstream offers a safe per-access hook for memoized reads.
 
 ## F03 · Sessions and authentication
 
@@ -97,7 +99,15 @@ Native V5 uses the existing migrated tables. Reauthorize mappings with
 `rebind_sync` after rotation. Prefer claimed, idempotent queued delivery.
 Manual deliveries require application-side serialization and a confirmed
 write before `acknowledge_sync`. The two [sync events](EVENTS.md#resource-synchronization)
-only report commits. Preserve unresolved claims for review.
+only report commits. Preserve unresolved claims for review. On legacy SQLite
+and native V5 (SQLite, PostgreSQL, MySQL, MariaDB), `sync_claim` inspects the
+exact recorded claim using a current registry observation. Stop all workers,
+reconcile outstanding leases and database receipts, and independently verify
+the destination before `review_sync_claim` with the exact claim and a nonzero
+external evidence reference. Keep the sync failure journal intact. Its history
+distinguishes successive attempts of the same delivery. Recovery records the review atomically without
+acknowledging or replaying the write. Rebind rotated active mappings under
+fresh policy and resume idempotent delivery. Retired mappings cannot resume.
 
 ## F07 · Local checks
 
@@ -107,7 +117,10 @@ cargo test --locked --features inertia --test durable_admission feat_16_
 bash scripts/check-features.sh
 ```
 
-The first command skips ignored server tests. Run the native admission,
+The first command skips ignored server tests. Use the
+[server-only runner](../tests/README.md#server-only-runtime-acceptance)
+to exercise each server without SQLite. The installed queue still needs
+SQLite. Run the native admission,
 Fleet, receipt and physical isolation cases separately with disposable
 loopback databases as described in the [test guide](../tests/README.md).
 Full verification remains a separate manual step.

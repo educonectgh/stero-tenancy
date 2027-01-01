@@ -974,7 +974,7 @@ async fn feat_06_feat_07_uncertain_write_and_failed_ack_remain_claimed() -> lara
             node.registry.sync_claim(key, owner.revision()),
         )
         .await??;
-        assert_eq!(claim.unwrap().version, 2);
+        assert_eq!(claim.unwrap().version(), 2);
         assert_eq!(
             node.drain(owner.tenant_id()).await.operations,
             i64::from(fail_write)

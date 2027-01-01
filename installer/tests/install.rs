@@ -1009,13 +1009,13 @@ fn published(engine: &str) {
     let root = dir.path();
     let manifest = root.join("Cargo.toml");
     let features = match engine {
-        "sqlite" => "",
+        "sqlite" => "default = [\"sqlite\"]",
         "postgres" => "default = [\"postgres\"]",
         "mysql" | "mariadb" => "default = [\"mysql\"]",
         _ => unreachable!(),
     };
     let mut source = fs::read_to_string(&manifest).unwrap();
-    source.push_str(&format!("\n[features]\n{features}\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
+    source.push_str(&format!("\n[features]\n{features}\nsqlite = [\"stero-tenancy/sqlite\"]\npostgres = [\"stero-tenancy/postgres\"]\nmysql = [\"stero-tenancy/mysql\"]\n"));
     fs::write(manifest, source).unwrap();
     for _ in 0..2 {
         success(install(root));

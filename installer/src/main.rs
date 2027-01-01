@@ -6,7 +6,7 @@ mod source;
 mod wizard;
 use laravel::console::clap::Parser;
 use options::{Action, Cli, Discovery, Install, Plan, fail};
-use skills::{CONFIG_PATH, GEN_PATH, PENDING, PROVIDER_PATH, Record, SETUP_PATH};
+use skills::{CONFIG_PATH, GEN_PATH, LEGACY_SETUP_PATH, PENDING, PROVIDER_PATH, Record};
 
 use serde_json::Value;
 use std::{
@@ -363,9 +363,17 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         None
     };
     let pending = pending_body.as_deref().map(Record::decode).transpose()?;
+    if pending.as_ref().is_some_and(Record::tracks_legacy_setup) {
+        return Err(fail(
+            "Interrupted legacy installation preserved. Complete it with its original installer or review the files before continuing.",
+        ));
+    }
     let config = read(&root, CONFIG_PATH)?;
     let provider = read(&root, PROVIDER_PATH)?;
     let existing = saved.is_some() || config.is_some() && pending.is_none();
+    let legacy_setup = config.as_ref().is_some_and(|body| {
+        syn::parse_file(body).is_ok_and(|file| source::uses_legacy_setup(&file))
+    });
     let interactive = wizard.interactive() && !args.non_interactive && !args.yes;
     let plain = !interactive
         && !args.non_interactive
@@ -392,6 +400,16 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
     if let Some(s) = &provider {
         source::check_provider(s).map_err(|e| at(Path::new(PROVIDER_PATH), e))?;
     }
+    if legacy_setup && (provider.is_none() || read(&root, LEGACY_SETUP_PATH)?.is_none()) {
+        return Err(fail(
+            "Restore the existing tenancy provider and legacy setup file before reinstalling",
+        ));
+    }
+    if !existing && read(&root, LEGACY_SETUP_PATH)?.is_some() {
+        return Err(fail(
+            "Existing legacy setup file preserved. Complete the previous installation with its original installer or review the files before continuing.",
+        ));
+    }
     let discovery = Discovery::inspect(&root)?;
     let tenant_dir = checked_path(&root, &discovery.tenant_path, true)?;
     if args.guided && !interactive {
@@ -405,9 +423,9 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         return Err(fail("Use --yes to apply or --dry-run to preview"));
     }
     if let Some(r) = saved.as_ref().or(pending.as_ref()) {
-        if saved.is_some() && (config.is_none() || read(&root, SETUP_PATH)?.is_none()) {
+        if saved.is_some() && (config.is_none() || provider.is_none()) {
             return Err(fail(
-                "Restore the existing tenancy configuration before reinstalling",
+                "Restore the existing tenancy configuration and provider before reinstalling",
             ));
         }
         if pending.is_some() && config.as_ref().is_some_and(|body| body != &r.plan.config()) {
@@ -594,27 +612,21 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         files.put(entry, Some(original.clone()), updated);
         if !existing {
             if let Some(p) = &choice {
-                if provider.as_ref().is_some_and(|body| body != &p.provider())
-                    && (p.services != "none" || p.isolation == "schema")
-                {
+                if provider.as_ref().is_some_and(|body| body != &p.provider()) {
                     return Err(fail(
-                        "Existing provider preserved. Review the selected service and schema bindings before installing.",
+                        "Existing provider preserved. Review the selected application bindings before installing.",
                     ));
                 }
-                for (path, body) in [
-                    (SETUP_PATH, Some(p.setup())),
-                    (GEN_PATH, p.example().then(|| p.generator())),
-                ] {
-                    if let Some(body) = body {
-                        match read(&root, path)? {
-                            Some(old) if old != body => {
-                                return Err(fail(&format!(
-                                    "Preserve existing {path} and resolve conflict"
-                                )));
-                            }
-                            None => files.put(path, None, body),
-                            _ => {}
+                if p.example() {
+                    let body = p.generator();
+                    match read(&root, GEN_PATH)? {
+                        Some(old) if old != body => {
+                            return Err(fail(&format!(
+                                "Preserve existing {GEN_PATH} and resolve conflict"
+                            )));
                         }
+                        None => files.put(GEN_PATH, None, body),
+                        _ => {}
                     }
                 }
                 files.put(CONFIG_PATH, config.clone(), p.config());
@@ -694,15 +706,22 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             fs::remove_file(root.join(PENDING))?;
         }
         if let Some(p) = choice {
+            let setup = if legacy_setup {
+                "tenancy_config::setup"
+            } else {
+                "tenancy_provider::setup"
+            };
             if p.driver != "sqlite" {
                 println!("Set a separate restricted writer_connection.")
             }
             if p.isolation == "schema" {
-                println!("Verify dedicated roles and schemas before opening setup::TenantSchemas.")
+                println!(
+                    "Verify dedicated roles and schemas before opening {setup}::TenantSchemas."
+                )
             }
             if p.services != "none" {
                 println!(
-                    "Review setup::service_inputs before serving tenants. Raw Laravel helpers stay central."
+                    "Review {setup}::service_inputs before serving tenants. Raw Laravel helpers stay central."
                 );
                 for selected in p.services.split(',') {
                     println!(
@@ -724,7 +743,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 )
             }
             println!(
-                "Set private protection_directory and authorized install_uids. Bind setup::http with verified domains, membership and strict routing. Connect setup::provision and setup::retire to authorized handlers."
+                "Set private protection_directory and authorized install_uids. Bind {setup}::http with verified domains, membership and strict routing. Connect {setup}::provision and {setup}::retire to authorized handlers."
             );
         }
         println!(

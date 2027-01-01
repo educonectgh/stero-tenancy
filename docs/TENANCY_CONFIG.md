@@ -4,8 +4,11 @@ New installations publish the configuration, application provider, logical
 tenant/domain models, tenant route module and staged central migration files.
 The [installer](../installer/README.md) defaults to UUID v7 and dedicated
 storage on the detected central engine. Only PostgreSQL offers separate
-schemas. Review `src/config/tenancy_setup.rs` before binding application
-services. Publication grants no access, creates no database and mounts no
+schemas. Review the `setup` module within `src/providers/tenant_service_provider.rs`
+before binding application services. Guided and Quick settings live in
+`src/config/tenancy.rs`; service binding code lives in the provider.
+Existing installations using `src/config/tenancy_setup.rs` retain their
+original files. Publication grants no access, creates no database and mounts no
 routes. `ConfiguredTenancyProvider` registers the console provider once
 and validates the entire named extension selection before invoking factories.
 

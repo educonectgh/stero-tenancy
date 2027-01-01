@@ -6,7 +6,9 @@ use crate::{
     provider::{DatabaseAdapter, IdGeneration, TenancyProfile},
     run_central, run_tenant,
 };
-use laravel::config::database::{ConnectionConfig, SqliteOptions};
+use laravel::config::database::ConnectionConfig;
+#[cfg(feature = "sqlite")]
+use laravel::config::database::SqliteOptions;
 
 mod tenants {
     include!(concat!(
@@ -110,7 +112,12 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     })
     .await??;
     let profile = TenancyProfile::new::<FixtureModel, FixtureModel>(
-        DatabaseAdapter::Sqlite,
+        match driver {
+            Driver::Sqlite => DatabaseAdapter::Sqlite,
+            Driver::Postgres => DatabaseAdapter::Postgres,
+            Driver::MySql => DatabaseAdapter::MySql,
+            Driver::MariaDb => DatabaseAdapter::MariaDb,
+        },
         TenantKeyKind::Text,
         IdGeneration::Builtin(BuiltinIdGenerator::RandomHex { bytes: 16 }),
     );
@@ -397,6 +404,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     .await?
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_sqlite_receipts() -> laravel::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

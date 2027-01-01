@@ -162,6 +162,8 @@ fn renders_all_generators_and_preserves_the_same_install_on_retry() {
         success(apply(root, &args));
         let config = root.join("src/config/tenancy.rs");
         let body = fs::read_to_string(&config).unwrap();
+        assert!(!root.join("src/config/tenancy_setup.rs").exists());
+        assert!(!body.contains("pub mod setup;"));
         assert_eq!(body.contains("generator::"), id == "custom");
         assert!(!body.contains("install_uids"));
         for model in ["tenant", "domain"] {
@@ -216,6 +218,107 @@ fn resumes_partial_install_and_accepts_the_original_header_spelling() {
 }
 
 #[test]
+fn refuses_legacy_pending_record_before_any_source_is_published() {
+    let args = ["--driver", "sqlite", "--yes", "--agents", "none"];
+    let installed = fixture();
+    success(apply(installed.path(), &args));
+    let mut record: serde_json::Value = serde_json::from_slice(
+        &fs::read(installed.path().join(".tenancy/installation.json")).unwrap(),
+    )
+    .unwrap();
+    // The old installer recorded the planned setup file before publishing it.
+    record["inputs"]["src/config/tenancy_setup.rs"] =
+        record["inputs"]["src/config/tenancy.rs"].clone();
+    let record = serde_json::to_vec(&record).unwrap();
+
+    let dir = fixture();
+    let root = dir.path();
+    let pending = root.join(".tenancy/installation.pending.json");
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, &record).unwrap();
+
+    let result = apply(root, &args);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("original installer"));
+    assert_eq!(fs::read(&pending).unwrap(), record);
+    assert!(!root.join(".tenancy/installation.json").exists());
+    assert!(!root.join("src/config/tenancy.rs").exists());
+    assert!(
+        !root
+            .join("src/providers/tenant_service_provider.rs")
+            .exists()
+    );
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+}
+
+#[test]
+fn legacy_setup_with_relative_path_is_preserved_on_reinstall_and_skill_update() {
+    let dir = fixture();
+    let root = dir.path();
+    let args = ["--driver", "sqlite", "--yes", "--agents", "codex"];
+    success(apply(root, &args));
+    let config = root.join("src/config/tenancy.rs");
+    let provider = root.join("src/providers/tenant_service_provider.rs");
+    let setup = root.join("src/config/tenancy_setup.rs");
+    let legacy_config = format!(
+        "{}\n#[path = \"./tenancy_setup.rs\"]\npub mod setup;\n",
+        include_str!("../../../templates/tenancy.rs")
+    );
+    let legacy_provider = include_str!("../../../templates/tenant_service_provider.rs").replace(
+        "ConfiguredTenancyProvider::default()",
+        "super::tenancy_config::setup::provider(ConfiguredTenancyProvider::default())",
+    );
+    let legacy_setup = "pub fn provider(provider: stero_tenancy::ConfiguredTenancyProvider) -> stero_tenancy::ConfiguredTenancyProvider { provider }\n// Customized legacy bindings\n";
+    fs::write(&config, &legacy_config).unwrap();
+    fs::write(&provider, &legacy_provider).unwrap();
+    fs::write(&setup, legacy_setup).unwrap();
+    success(skills(root, &["--update"]));
+    success(skills(root, &["--check"]));
+    success(apply(root, &args));
+    for (path, expected) in [
+        (&config, legacy_config.as_str()),
+        (&provider, legacy_provider.as_str()),
+        (&setup, legacy_setup),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+    let reference = fs::read_to_string(root.join("docs/tenancy/application.md")).unwrap();
+    assert!(reference.contains("src/config/tenancy_setup.rs"));
+    let record = fs::read(root.join(".tenancy/installation.json")).unwrap();
+    fs::remove_file(&setup).unwrap();
+    let result = apply(root, &args);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("legacy setup file"));
+    assert!(!setup.exists());
+    assert_eq!(fs::read_to_string(config).unwrap(), legacy_config);
+    assert_eq!(fs::read_to_string(provider).unwrap(), legacy_provider);
+    assert_eq!(
+        fs::read(root.join(".tenancy/installation.json")).unwrap(),
+        record
+    );
+}
+
+#[test]
+fn abandoned_legacy_setup_is_not_overwritten_or_adopted_as_a_fresh_install() {
+    let dir = fixture();
+    let root = dir.path();
+    let setup = root.join("src/config/tenancy_setup.rs");
+    fs::create_dir_all(setup.parent().unwrap()).unwrap();
+    fs::write(&setup, "// Previous application bindings\n").unwrap();
+    let result = apply(root, &["--driver", "sqlite", "--yes"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("legacy setup file preserved"));
+    assert_eq!(
+        fs::read_to_string(setup).unwrap(),
+        "// Previous application bindings\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
+    assert!(!root.join("src/config/tenancy.rs").exists());
+    assert!(!root.join("src/providers").exists());
+    assert!(!root.join(".tenancy").exists());
+}
+
+#[test]
 fn discovery_respects_first_dotenv_assignment() {
     let dir = fixture();
     let root = dir.path();
@@ -253,6 +356,33 @@ fn interactive_postgres_schema_compiles_without_sqlite() {
     assert!(manifest.contains("features = [\"postgres\"]"));
     assert!(!manifest.contains("\"sqlite\""));
 }
+
+#[cfg(unix)]
+#[test]
+fn guided_mysql_and_mariadb_provider_compile_without_sqlite() {
+    for driver in ["mysql", "mariadb"] {
+        let dir = feature_fixture("\"mysql\"");
+        let root = dir.path();
+        success(apply(
+            root,
+            &[
+                "--driver",
+                driver,
+                "--yes",
+                "--services",
+                "cache",
+                "--agents",
+                "none",
+            ],
+        ));
+        assert!(!root.join("src/config/tenancy_setup.rs").exists());
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("features = [\"mysql\"]"));
+        assert!(!manifest.contains("\"sqlite\""));
+        cargo(root, &["check", "--offline", "--all-targets"]);
+    }
+}
+
 #[test]
 fn detects_services_and_generates_consent_gated_feedback_without_secrets() {
     let dir = fixture();
@@ -283,12 +413,19 @@ fn detects_services_and_generates_consent_gated_feedback_without_secrets() {
             "payments=src/payments.rs",
         ],
     ));
-    let setup = fs::read_to_string(root.join("src/config/tenancy_setup.rs")).unwrap();
+    let settings = fs::read_to_string(root.join("src/config/tenancy.rs")).unwrap();
+    let provider =
+        fs::read_to_string(root.join("src/providers/tenant_service_provider.rs")).unwrap();
+    assert!(!root.join("src/config/tenancy_setup.rs").exists());
     assert!(
-        setup.contains("Provisioning::Background;")
-            && setup.contains("RetainDays(90)")
-            && setup.contains("central.test")
+        settings.contains("Provisioning::Background;")
+            && settings.contains("RetainDays(90)")
+            && settings.contains("central.test")
     );
+    assert!(!settings.contains("pub fn service_inputs"));
+    assert!(provider.contains("pub fn service_inputs") && provider.contains("pub mod setup {"));
+    let reference = fs::read_to_string(root.join("docs/tenancy/application.md")).unwrap();
+    assert!(!reference.contains("tenancy_setup.rs"));
     assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), "keep");
     for dir in [".agents", ".claude"] {
         for name in [

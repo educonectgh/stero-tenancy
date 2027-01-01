@@ -5,10 +5,31 @@ use crate::{
 };
 use std::{num::NonZeroU32, sync::Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, laravel::db::FromRow)]
+/// An observation of an unresolved delivery for use in offline review.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncClaim {
-    pub revision: i64,
-    pub version: i64,
+    revision: i64,
+    version: i64,
+    key: GlobalId,
+    target: RegistryRevision,
+    generation: i64,
+}
+
+impl SyncClaim {
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+
+    pub fn version(&self) -> i64 {
+        self.version
+    }
+}
+
+#[derive(laravel::db::FromRow)]
+struct ClaimRow {
+    revision: i64,
+    version: i64,
+    generation: i64,
 }
 
 /// Register one fixed type and policy. A durable claim serializes each
@@ -109,16 +130,17 @@ where
 }
 
 impl Projections<'_> {
-    async fn claim_sync(
+    pub(in crate::persistent_registry) async fn claim_sync(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
         version: i64,
     ) -> Result<Option<Delivery>> {
         self.require_central()?;
-        #[cfg(feature = "sqlite")]
-        if let Self::Legacy(store) = self {
-            store.register_worker()?;
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => store.register_worker()?,
+            Self::Native(store) => store.register_worker()?,
         }
         self.transact(async |tx| {
             ensure_unclaimed(tx, key, target).await?;
@@ -143,16 +165,7 @@ impl Projections<'_> {
         applied: bool,
     ) -> Result<()> {
         self.transact(async |tx| {
-            remove_claim(
-                tx,
-                key,
-                target,
-                SyncClaim {
-                    revision: target.number(),
-                    version,
-                },
-            )
-            .await?;
+            remove_claim(tx, key, target, target.number(), version).await?;
             if applied {
                 self.sync_owner(tx, target).await?;
                 acknowledge_link(tx, key, target, version).await?;
@@ -178,38 +191,41 @@ impl Projections<'_> {
             .await;
     }
 }
-#[cfg(feature = "sqlite")]
-impl SqliteRegistry {
-    /// Inspect an unresolved delivery using the current registry observation.
-    pub async fn sync_claim(
+impl Projections<'_> {
+    pub(super) async fn sync_claim(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
     ) -> Result<Option<SyncClaim>> {
-        self.verify_store_revision(target)?;
         self.transact(async |tx| {
-            self.require_sync_review_target(tx, target).await?;
-            tx.query("SELECT revision,version FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=?")
-                .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
-                .select_one_as::<SyncClaim>().await
-        }).await
+            self.require_sync_review_target(tx, target, false).await?;
+            read_claim(tx, key, target).await
+        })
+        .await
     }
 
     /// Release a quarantined delivery only after all workers stop and an
     /// authorized operator reconciles the actual destination state.
     /// Pass the current registry observation and the exact recorded claim.
-    pub async fn review_sync_claim(
+    pub(super) async fn review_sync_claim(
         &self,
         key: GlobalId,
         target: &RegistryRevision,
-        claim: SyncClaim,
+        claim: &SyncClaim,
         evidence: NonZeroU32,
     ) -> Result<()> {
-        self.verify_store_revision(target)?;
-        let _guard = self.lock_stopped_workers()?;
+        self.require_central()?;
+        let _guard = match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => store.lock_stopped_workers()?,
+            Self::Native(store) => store.lock_stopped_workers()?,
+        };
         self.transact(async |tx| {
-            self.require_sync_review_target(tx, target).await?;
-            remove_claim(tx, key, target, claim).await?;
+            self.require_sync_review_target(tx, target, true).await?;
+            if read_claim(tx, key, target).await?.as_ref() != Some(claim) {
+                return Err(ScopeError::Conflict.into());
+            }
+            remove_claim(tx, key, target, claim.revision, claim.version).await?;
             journal(tx, key, target, claim.version, "reviewed", Some(evidence)).await
         })
         .await
@@ -219,30 +235,71 @@ impl SqliteRegistry {
         &self,
         tx: &mut Transaction<'_>,
         target: &RegistryRevision,
+        reviewing: bool,
     ) -> Result<()> {
-        if !self
-            .read_record(tx, target.tenant_id())
-            .await?
-            .is_some_and(|record| record.revision() == target)
-        {
-            return Err(ScopeError::Conflict.into());
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Legacy(store) => {
+                store.verify_store_revision(target)?;
+                let record = store
+                    .read_record(tx, target.tenant_id())
+                    .await?
+                    .filter(|record| record.revision() == target)
+                    .ok_or(ScopeError::Conflict)?;
+                if reviewing {
+                    store
+                        .check_drained(tx, target, record.is_active(), None)
+                        .await?;
+                }
+            }
+            Self::Native(store) => {
+                store
+                    .require_sync_review_target(tx, target, reviewing)
+                    .await?;
+            }
         }
         Ok(())
     }
+}
+
+async fn read_claim(
+    tx: &mut Transaction<'_>,
+    key: GlobalId,
+    target: &RegistryRevision,
+) -> Result<Option<SyncClaim>> {
+    // An unsettled delivery can be claimed again only after a failed apply or
+    // a review. Both release paths append to this journal in the same transaction.
+    let row = tx.query(match tx.driver() {
+        Driver::Postgres => "SELECT c.revision,c.version,(SELECT COUNT(*) FROM tenancy_sync_failures f WHERE f.kind=c.kind AND f.global_id=c.global_id AND f.identity=c.identity) AS generation FROM tenancy_sync_claims c WHERE c.kind=$1 AND c.global_id=$2 AND c.identity=$3",
+        _ => "SELECT c.revision,c.version,(SELECT COUNT(*) FROM tenancy_sync_failures f WHERE f.kind=c.kind AND f.global_id=c.global_id AND f.identity=c.identity) AS generation FROM tenancy_sync_claims c WHERE c.kind=? AND c.global_id=? AND c.identity=?",
+    })
+        .bind(key.kind)
+        .bind(key.key.to_be_bytes().to_vec())
+        .bind(target.tenant_id().canonical_bytes())
+        .select_one_as::<ClaimRow>()
+        .await?;
+    Ok(row.map(|row| SyncClaim {
+        revision: row.revision,
+        version: row.version,
+        generation: row.generation,
+        key,
+        target: target.clone(),
+    }))
 }
 
 async fn remove_claim(
     tx: &mut Transaction<'_>,
     key: GlobalId,
     target: &RegistryRevision,
-    claim: SyncClaim,
+    revision: i64,
+    version: i64,
 ) -> Result<()> {
     let count = tx.query(match tx.driver(){
                 Driver::Postgres=>"DELETE FROM tenancy_sync_claims WHERE kind=$1 AND global_id=$2 AND identity=$3 AND revision=$4 AND version=$5",
                 _=>"DELETE FROM tenancy_sync_claims WHERE kind=? AND global_id=? AND identity=? AND revision=? AND version=?",
             })
         .bind(key.kind).bind(key.key.to_be_bytes().to_vec()).bind(target.tenant_id().canonical_bytes())
-        .bind(claim.revision).bind(claim.version).delete().await?;
+        .bind(revision).bind(version).delete().await?;
     if count != 1 {
         return Err(ScopeError::Conflict.into());
     }
@@ -270,6 +327,9 @@ async fn journal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistent_registry::{
+        DatabaseEventError, DatabaseOperation, RegistryError, ReviewedOutcome, database_events,
+    };
     use crate::{Authority, persistent_registry::TenantMetadata, run_central};
 
     #[tokio::test]
@@ -293,17 +353,56 @@ mod tests {
             }).await?;
             let current = registry.rotate(old.revision()).await?;
             let claim = registry.sync_claim(key, current.revision()).await?.unwrap();
-            assert_eq!(claim, SyncClaim { revision: old.revision().number(), version: 2 });
-            assert!(registry.review_sync_claim(key, old.revision(), claim, evidence).await.is_err());
-            let wrong = SyncClaim { version: 3, ..claim };
-            assert!(registry.review_sync_claim(key, current.revision(), wrong, evidence).await.is_err());
-            registry.review_sync_claim(key, current.revision(), claim, evidence).await?;
+            assert_eq!((claim.revision, claim.version), (old.revision().number(), 2));
+            assert!(registry.review_sync_claim(key, old.revision(), &claim, evidence).await.is_err());
+            let wrong = SyncClaim { version: 3, ..claim.clone() };
+            assert!(registry.review_sync_claim(key, current.revision(), &wrong, evidence).await.is_err());
+            registry.install_database_events().await?;
+            registry.transact(async |tx| {
+                tx.query("INSERT INTO tenancy_registry_leases(lease_id,identity,revision,kind,parent) VALUES('sync-review-lease',?,?,0,'')")
+                    .bind(tenant.canonical_bytes()).bind(current.revision().number()).statement().await?;
+                Ok(())
+            }).await?;
+            assert_eq!(
+                registry.review_sync_claim(key, current.revision(), &claim, evidence)
+                    .await.unwrap_err().downcast_ref::<RegistryError>(),
+                Some(&RegistryError::DrainPending)
+            );
+            registry.transact(async |tx| {
+                tx.query("DELETE FROM tenancy_registry_leases WHERE lease_id='sync-review-lease'")
+                    .statement().await?;
+                Ok(())
+            }).await?;
+            let receipt = registry.transact(async |tx| {
+                database_events::reserve_offline_receipt(
+                    tx, current.revision(), DatabaseOperation::Seed,
+                ).await
+            }).await?;
+            assert_eq!(
+                registry.review_sync_claim(key, current.revision(), &claim, evidence)
+                    .await.unwrap_err().downcast_ref::<DatabaseEventError>(),
+                Some(&DatabaseEventError::PendingReview)
+            );
+            assert_eq!(registry.sync_claim(key, current.revision()).await?.as_ref(), Some(&claim));
+            registry.review_database_event(current.revision(), receipt, ReviewedOutcome::NoEffect, evidence).await?;
+            registry.review_sync_claim(key, current.revision(), &claim, evidence).await?;
             assert_eq!(registry.sync_claim(key, current.revision()).await?, None);
             let receipt = registry.transact(async |tx| {
                 tx.query("SELECT evidence FROM tenancy_sync_failures WHERE phase='reviewed'")
                     .scalar::<i64>().await
             }).await?;
             assert_eq!(receipt, Some(7));
+            registry.transact(async |tx| {
+                tx.query("INSERT INTO tenancy_sync_claims(kind,global_id,identity,revision,version) VALUES(?,?,?,?,2)")
+                    .bind(key.kind).bind(key.key.to_be_bytes().to_vec())
+                    .bind(tenant.canonical_bytes()).bind(claim.revision).statement().await?;
+                Ok(())
+            }).await?;
+            let replacement = registry.sync_claim(key, current.revision()).await?.unwrap();
+            assert_ne!(replacement, claim);
+            assert!(registry.review_sync_claim(key, current.revision(), &claim, evidence).await.is_err());
+            assert_eq!(registry.sync_claim(key, current.revision()).await?.as_ref(), Some(&replacement));
+            registry.review_sync_claim(key, current.revision(), &replacement, evidence).await?;
             Ok(())
         }).await?
     }

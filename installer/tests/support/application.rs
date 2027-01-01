@@ -78,7 +78,7 @@ async fn installed_service_inputs() -> Result<()> {
 
 #[tokio::test]
 async fn school_http_and_jobs() -> Result<()> {
-    use crate::app::tenancy_config::setup;
+    use crate::app::tenancy_provider::setup;
     let (mut settings, manager) = open().await?;
     manager
         .central(async {
