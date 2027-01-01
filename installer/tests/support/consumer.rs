@@ -312,6 +312,20 @@ fn exercise(root: &Path, server: bool) {
             .unwrap()
     };
     build();
+    let standalone = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_stero-tenancy"))
+            .args(args)
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", super::fixture_target())
+            .output()
+            .unwrap()
+    };
+    let commands = success(standalone(&["list"]));
+    assert!(commands.contains("tenancy:skills") && commands.contains("tenancy:migrate"));
+    assert_eq!(
+        success(standalone(&["tenancy:fleet", "--help"])),
+        success(run(&["tenancy:fleet", "--help"]))
+    );
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
@@ -425,6 +439,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     let protection = root.join("private/protection");
     let install = || run(&["tenancy:install"]);
     let missing = install();
+    assert!(!standalone(&["tenancy:install", "--app"]).status.success());
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("migrate --database central"));
     assert!(!protection.exists());
@@ -462,6 +477,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         .collect();
     assert_eq!(ids.len(), 2);
     let implicit = run(&["tenancy:migrate"]);
+    let forwarded = standalone(&["tenancy:migrate"]);
+    assert_eq!(implicit.status.code(), forwarded.status.code());
+    assert_eq!(implicit.stderr, forwarded.stderr);
     let explicit = run(&["tenancy:migrate", "--all"]);
     assert!(!explicit.status.success());
     assert_eq!(implicit.status.code(), explicit.status.code());
@@ -471,7 +489,12 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             .status
             .success()
     );
-    success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
+    success(standalone(&[
+        "tenancy:migrate",
+        "--tenant",
+        ids[0],
+        "--preview",
+    ]));
     let changes = if root.join("src/lib.rs").exists() {
         3
     } else {

@@ -1,5 +1,13 @@
 # Tenant commands
 
+In a trusted application root, run `stero-tenancy list` or
+`stero-tenancy tenancy:migrate --preview`. Project commands use the host's
+locked Cargo build, provider, enabled features and authorization. The host
+needs a current Cargo.lock and a default binary. Listing and help can compile
+and boot the application. Never run them in an untrusted checkout.
+
+Use `stero-tenancy tenancy:install` for source publication and
+`stero-tenancy tenancy:install --app` for protected registry installation.
 Register the generated provider once. The source installer publishes files.
 Run `migrate --database central` and then `tenancy:install` as the authorized
 operator to initialize or verify the protected native registry. Tenant access

@@ -1,5 +1,6 @@
 //! Run independently of the host, including before its first provider boot.
 mod options;
+mod project;
 mod render;
 mod skills;
 mod source;
@@ -136,6 +137,12 @@ const LEGACY: &[Publication] = &[
 ];
 
 fn main() -> ExitCode {
+    if let Some(result) = project::dispatch(std::env::args_os().skip(1).collect()) {
+        return result.unwrap_or_else(|error| {
+            eprintln!("stero-tenancy: {error}");
+            ExitCode::FAILURE
+        });
+    }
     let result = match Cli::parse().command {
         Action::Install(a)
             if !a.yes
