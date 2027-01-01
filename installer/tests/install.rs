@@ -234,6 +234,7 @@ pub fn provisioner(
         ),
     ] {
         let source = probe.replace("DRIVER", driver).replace("FLAVOR", flavor);
+        let bare = format!("pub type Bare = stero_tenancy::database::{driver}Provisioner;");
         for sqlite in ["", r#", "sqlite""#] {
             let features = format!("\"{feature}\"{sqlite}");
             let dir = feature_fixture(&features);
@@ -241,6 +242,29 @@ pub fn provisioner(
             fs::write(root.join("src/lib.rs"), &source).unwrap();
             cargo(root, &["check", "--offline", "--lib"]);
             println!("Native provisioner annotations compile with [{features}]");
+
+            let main = root.join("src/main.rs");
+            let args = ["check", "--offline", "--bins"];
+            if sqlite.is_empty() {
+                fs::write(&main, format!("{bare}\nfn main() {{}}\n")).unwrap();
+                let output = cargo_output(root, &args);
+                let errors = String::from_utf8_lossy(&output.stderr);
+                assert!(!output.status.success(), "{driver} accepted a bare type");
+                assert!(errors.contains("error[E0107]"), "{driver}: {errors}");
+            } else {
+                fs::write(
+                    main,
+                    format!(
+                        r#"{bare}
+use stero_tenancy::{{database::{driver}Provisioner, persistent_registry::SqliteRegistry}};
+pub fn legacy(p: {driver}Provisioner<SqliteRegistry>) -> Bare {{ p }}
+fn main() {{}}
+"#
+                    ),
+                )
+                .unwrap();
+                cargo(root, &args);
+            }
         }
     }
 }
@@ -256,15 +280,17 @@ fn success(output: Output) -> String {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> String {
+    success(cargo_output(root, args))
+}
+
+fn cargo_output(root: &Path, args: &[&str]) -> Output {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-    success(
-        Command::new(env!("CARGO"))
-            .args(args)
-            .current_dir(root)
-            .env("CARGO_TARGET_DIR", target)
-            .output()
-            .unwrap(),
-    )
+    Command::new(env!("CARGO"))
+        .args(args)
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target)
+        .output()
+        .unwrap()
 }
 
 #[test]
