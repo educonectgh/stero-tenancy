@@ -165,8 +165,16 @@ impl MakeMigration {
 mod tests {
     use super::*;
     use clap::Parser;
-    #[test]
-    fn tenant_stubs_respect_model_choice_and_collisions() -> io::Result<()> {
+    #[tokio::test]
+    async fn tenant_stubs_respect_model_choice_and_collisions() -> io::Result<()> {
+        laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .create()
+            .scope(async || check_stubs())
+            .await
+    }
+
+    fn check_stubs() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let generate =
