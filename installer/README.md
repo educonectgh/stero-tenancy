@@ -13,7 +13,7 @@ reconcile the files and each tenant's migration history before publishing.
 New applications receive a unified [TenancyConfig](../docs/TENANCY_CONFIG.md)
 and a configured provider. The installer also publishes `src/models/tenant.rs`,
 `src/models/domain.rs`, `src/routes/tenant.rs`, three native central schema
-templates in `database/migrations/`, and an empty
+templates in `database/migrations/`, and a
 `database/migrations/tenant/` directory. Model and route modules are wired in
 the supported entry point; the route is not implicitly mounted. With the
 standard Laravel Rust `migrations!` registration, ordinary `migrate` discovers
@@ -207,6 +207,14 @@ to authorize specific commands. The standalone installer never boots the
 target application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
+
+The installer copies the scaffold users migration plus timestamped sessions,
+password_reset_tokens and personal_access_tokens table migrations where present.
+The central originals stay in place. Set `TENANCY_COPY_AUTH=false` in .env for
+central-only authentication. Set `TENANCY_MIGRATIONS_PATH=database/schools` for
+a different destination and use that same literal in your tenant migrations!
+registration. Publication stops on edited copies. Review each database history
+before changing paths or introducing auth migrations to existing tenants.
 
 ## Enable tenant migrations
 

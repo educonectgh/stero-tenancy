@@ -294,12 +294,18 @@ async fn verify_schools() -> Result<()> {
             db.schema().has_table("migrations").await?,
             central || migrated
         );
+        let scaffold = std::path::Path::new("src/lib.rs").exists();
+        if scaffold {
+            for table in ["users", "sessions"] {
+                assert_eq!(db.schema().has_table(table).await?, central || migrated);
+            }
+        }
         if migrated {
             assert_eq!(
                 db.query("SELECT COUNT(*) FROM migrations")
                     .scalar::<i64>()
                     .await?,
-                Some(1)
+                Some(if scaffold { 3 } else { 1 })
             );
         }
         if central && db.schema().has_table("tenancy_meta").await? {

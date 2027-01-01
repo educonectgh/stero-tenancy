@@ -244,6 +244,8 @@ fn rust_path(s: &str) -> bool {
     s.starts_with("crate::") && s.split("::").all(token) && syn::parse_str::<syn::Path>(s).is_ok()
 }
 pub struct Discovery {
+    pub tenant_path: String,
+    pub copy_auth: bool,
     pub driver: Option<&'static str>,
     central: String,
     pub services: String,
@@ -264,6 +266,26 @@ impl Discovery {
                 .ok()
                 .or_else(|| vars.get(k).cloned())
                 .filter(|v| !v.is_empty())
+        };
+        let tenant_path =
+            var("TENANCY_MIGRATIONS_PATH").unwrap_or_else(|| "database/migrations/tenant".into());
+        if !tenant_path.starts_with("database/")
+            || tenant_path == "database/migrations"
+            || tenant_path.split('/').any(|part| {
+                part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            })
+        {
+            return Err(fail(
+                "TENANCY_MIGRATIONS_PATH must be a separate directory under database/",
+            ));
+        }
+        let copy_auth = match var("TENANCY_COPY_AUTH").as_deref() {
+            None | Some("true" | "1") => true,
+            Some("false" | "0") => false,
+            _ => return Err(fail("TENANCY_COPY_AUTH must be true or false")),
         };
         let named = var("DB_CONNECTION").as_deref().and_then(engine);
         let url = var("DATABASE_URL");
@@ -324,6 +346,8 @@ impl Discovery {
             agents.push("other")
         }
         Ok(Self {
+            tenant_path,
+            copy_auth,
             driver: actual.or(named),
             central,
             services: if services.is_empty() {

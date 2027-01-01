@@ -305,6 +305,52 @@ fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(Pat
     Ok((path, present))
 }
 
+fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<()> {
+    let (central, present) = checked_path(root, "database/migrations", true)?;
+    if !present {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(central)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        for table in [
+            "users",
+            "sessions",
+            "password_reset_tokens",
+            "personal_access_tokens",
+        ] {
+            if let Some(prefix) = name.strip_suffix(&format!("_create_{table}_table.rs"))
+                && !prefix.is_empty()
+                && prefix.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+            {
+                names.push(name);
+                break;
+            }
+        }
+    }
+    if !names.iter().any(|n| n.ends_with("_create_users_table.rs")) {
+        return Ok(());
+    }
+    names.sort();
+    for name in names {
+        let source = read(root, &format!("database/migrations/{name}"))?
+            .ok_or_else(|| fail("Missing auth migration"))?;
+        let path = format!("{destination}/{name}");
+        match read(root, &path)? {
+            Some(existing) if existing != source => {
+                return Err(fail(&format!(
+                    "{path}: auth migration conflict. Preserve tenant edits and review the central source."
+                )));
+            }
+            Some(_) => (),
+            None => files.put(&path, None, source),
+        }
+    }
+    Ok(())
+}
+
 fn check_migration_layout(root: &Path) -> io::Result<()> {
     for relative in ["database/tenancy_migrations", "database/tenant_migrations"] {
         let (path, present) = checked_path(root, relative, true)?;
@@ -404,7 +450,6 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         && args.extension.is_empty();
     let adapter = check_manifest(&root, existing || plain && pending.is_none())?;
     check_migration_layout(&root)?;
-    let tenant_dir = checked_path(&root, "database/migrations/tenant", true)?;
     let (entry, function) = if read(&root, "src/app.rs")?.is_some() {
         ("src/app.rs", "configure")
     } else {
@@ -421,6 +466,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         source::check_provider(s).map_err(|e| at(Path::new(PROVIDER_PATH), e))?;
     }
     let discovery = Discovery::inspect(&root)?;
+    let tenant_dir = checked_path(&root, &discovery.tenant_path, true)?;
     if args.guided && !interactive {
         return Err(fail("Guided mode needs a terminal"));
     }
@@ -516,6 +562,9 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         };
         let mut files = Changes::default();
+        if discovery.copy_auth {
+            copy_auth(&root, &discovery.tenant_path, &mut files)?;
+        }
         let mut recovery = Changes::default();
         let mut completion = Changes::default();
         let manifest = read(&root, "Cargo.toml")?.ok_or_else(|| fail("Missing Cargo.toml"))?;
@@ -674,7 +723,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         files.show();
         completion.show();
         if !tenant_dir.1 {
-            println!("  Create     database/migrations/tenant/")
+            println!("  Create     {}/", discovery.tenant_path)
         }
         if args.dry_run {
             return Ok(());

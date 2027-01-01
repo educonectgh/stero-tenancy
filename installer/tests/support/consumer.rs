@@ -445,7 +445,12 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             .success()
     );
     success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
-    for count in [1, 0] {
+    let changes = if root.join("src/lib.rs").exists() {
+        3
+    } else {
+        1
+    };
+    for count in [changes, 0] {
         let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));
         assert!(output.contains(&format!("{count} changes")));
     }

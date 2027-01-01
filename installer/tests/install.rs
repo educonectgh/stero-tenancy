@@ -837,6 +837,47 @@ fn refuses_legacy_migration_locations_before_publishing() {
 }
 
 #[test]
+fn publishes_only_auth_copies_safely() {
+    let dir = fixture();
+    let root = dir.path();
+    let central = root.join("database/migrations");
+    fs::create_dir_all(&central).unwrap();
+    fs::write(
+        root.join(".env"),
+        "TENANCY_MIGRATIONS_PATH=database/schools",
+    )
+    .unwrap();
+    for table in [
+        "users",
+        "sessions",
+        "jobs",
+        "cache",
+        "password_reset_tokens",
+    ] {
+        fs::write(
+            central.join(format!("001_create_{table}_table.rs")),
+            format!("// {table}"),
+        )
+        .unwrap();
+    }
+    success(install(root));
+    success(install(root));
+    let tenant = root.join("database/schools");
+    assert_eq!(fs::read_dir(&tenant).unwrap().count(), 3);
+    let name = "001_create_users_table.rs";
+    assert_eq!(
+        fs::read(central.join(name)).unwrap(),
+        fs::read(tenant.join(name)).unwrap()
+    );
+    fs::write(tenant.join(name), "// edited").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("auth migration conflict"));
+    assert_eq!(fs::read_to_string(tenant.join(name)).unwrap(), "// edited");
+    assert_eq!(fs::read_to_string(central.join(name)).unwrap(), "// users");
+}
+
+#[test]
 fn preserves_existing_six_file_history() {
     let dir = fixture();
     let root = dir.path();
