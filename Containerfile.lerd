@@ -1,0 +1,5 @@
+# Lerd bind-mounts the checkout as the working directory.
+# Keep the container available for Cargo commands. The package has no HTTP server.
+
+FROM docker.io/library/rust:1.100.1-bookworm
+CMD ["sleep", "infinity"]
