@@ -1,12 +1,9 @@
-use std::{
-    collections::VecDeque,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use laravel::{
     config::queue::ConnectionConfig as QueueConnection,
     model::model,
-    queue::{__queueable::ModelRows, Driver, Job, Reservation, ReservedJob},
+    queue::{__queueable::ModelRows, Driver, Job, ReservedJob},
 };
 use serde_json::{Value, json};
 
@@ -58,103 +55,9 @@ impl NativeModelJob {
     }
 }
 
-#[derive(Default)]
-struct Transport {
-    pending: Mutex<VecDeque<(String, u32)>>,
-    rejected: Mutex<Vec<JobId>>,
-    lose_release: bool,
-}
-
-struct TestDriver {
-    transport: Arc<Transport>,
-    guarded: bool,
-}
-
-struct Reserved {
-    transport: Arc<Transport>,
-    queue: String,
-    payload: String,
-    attempts: u32,
-}
-
-impl Driver for TestDriver {
-    type Job = Reserved;
-
-    async fn push(&self, _queue: &str, payload: String, delay: Duration) -> laravel::Result<()> {
-        assert!(delay.is_zero());
-        self.transport
-            .pending
-            .lock()
-            .unwrap()
-            .push_back((payload, 0));
-        Ok(())
-    }
-
-    async fn reserve(&self, queues: &[String]) -> laravel::Result<Option<Reserved>> {
-        assert_eq!(queues, ["proof"]);
-        let Some((mut payload, attempts)) = self.transport.pending.lock().unwrap().pop_front()
-        else {
-            return Ok(None);
-        };
-        if self.guarded {
-            let header = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
-            if header.get("job").and_then(Value::as_str) != Some(ReadTenantRecord::NAME) {
-                let id = header
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| id.parse::<JobId>().ok());
-                self.transport.rejected.lock().unwrap().extend(id);
-                // Laravel's unreadable-payload path records the failure before
-                // resolving a job registration, including its failure hook.
-                payload = json!({"id": id.map(|id| id.to_string())}).to_string();
-            }
-        }
-        Ok(Some(Reserved {
-            transport: self.transport.clone(),
-            queue: queues[0].clone(),
-            payload,
-            attempts: attempts + 1,
-        }))
-    }
-
-    async fn clear(&self, _queue: &str) -> laravel::Result<u64> {
-        Ok(self.transport.pending.lock().unwrap().drain(..).count() as u64)
-    }
-}
-
-impl ReservedJob for Reserved {
-    fn queue(&self) -> &str {
-        &self.queue
-    }
-    fn payload(&self) -> &str {
-        &self.payload
-    }
-    fn attempts(&self) -> u32 {
-        self.attempts
-    }
-
-    async fn renew(&self) -> laravel::Result<Reservation> {
-        Ok(Reservation::Held)
-    }
-    async fn delete(&self) -> laravel::Result<Reservation> {
-        Ok(Reservation::Held)
-    }
-
-    async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
-        assert!(delay.is_zero());
-        // Model a delivery that reappears when its reservation expires.
-        self.transport
-            .pending
-            .lock()
-            .unwrap()
-            .push_back((self.payload.clone(), self.attempts));
-        Ok(if self.transport.lose_release {
-            Reservation::Lost
-        } else {
-            Reservation::Held
-        })
-    }
-}
+#[path = "../support/test_transport.rs"]
+mod broker;
+use broker::{TestDriver, Transport};
 
 #[tokio::test]
 async fn worker_can_reject_native_models_before_restoration() -> laravel::Result<()> {
@@ -177,7 +80,12 @@ async fn worker_can_reject_native_models_before_restoration() -> laravel::Result
                 move |app| {
                     app.queue().extend("proof", move |_, _| {
                         let transport = transport.clone();
-                        async move { Ok(TestDriver { transport, guarded }) }
+                        async move {
+                            Ok(TestDriver {
+                                transport,
+                                allowed_job: guarded.then_some(ReadTenantRecord::NAME),
+                            })
+                        }
                     });
                 }
             });
@@ -255,7 +163,7 @@ fn protected_app(database: &Path, service: Arc<IdQueue>, transport: Arc<Transpor
             app.queue().extend("proof", move |_, _| {
                 let driver = service.guard(TestDriver {
                     transport: transport.clone(),
-                    guarded: false,
+                    allowed_job: None,
                 });
                 async move { Ok(driver) }
             });
@@ -503,11 +411,11 @@ async fn standalone_queue_api_guards_reservations_and_replays_across_workers() -
     peer.register("report", JobScope::Central, |_| async { Ok(()) })?;
     let first = producer.guard(TestDriver {
         transport: transport.clone(),
-        guarded: false,
+        allowed_job: None,
     });
     let second = Arc::new(peer).guard(TestDriver {
         transport,
-        guarded: false,
+        allowed_job: None,
     });
     let queues = ["proof".into()];
     let (left, right) = tokio::try_join!(first.reserve(&queues), second.reserve(&queues))?;

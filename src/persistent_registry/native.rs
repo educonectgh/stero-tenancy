@@ -79,7 +79,7 @@ mod leases;
 mod migration;
 mod protection;
 mod receipts;
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
 mod fixture {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),

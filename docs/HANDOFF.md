@@ -22,7 +22,8 @@ The F work builds on PR #81 at `9fecea0`. Check `git status -sb` before editing.
 | E12–E15 | Initialization and teardown cover direct and durable execution. Bootstrap events are pipeline-only. Owner reported focused tests, strict Clippy, formatting and diff checks passed on Rust 1.100.1. |
 | E16 | Developer guide covers all 28 public events, including `DeletingTenant` and `TenantDeleted` on registry retirement. The registration doctest runs without a database driver. |
 | D01–D10 | Added 20 database and Fleet events. Activation now uses the registry tenant and domain sequence. See [project status](PROJECT_STATUS.md) for verification boundaries. |
-| F01–F07 | Queue middleware, Laravel cache store, session request guard, private uploads, route and Vite resolution, two sync events and four-driver checks. Pending owner review. |
+| F01–F07 | Queue middleware, Laravel cache store, session request guard, private uploads, route and Vite resolution, two sync events and four-driver checks. Merged in #82. |
+| Server runtime R01–R08 | Independent admission tests with SQLite disabled. See the [test matrix](../tests/README.md#server-only-runtime-acceptance). This numbering is separate from the completed conventions work. |
 
 Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and the pinned v4 snapshot supply behavioral references. Preserve Rust ownership, explicit authorization, revision fencing, lease settlement, synchronous cleanup and quarantine. Event payloads never grant access. Keep existing observers and durable receipts. Avoid a second dispatcher or ORM.
 
@@ -33,7 +34,8 @@ Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and th
 
 ## Next planned work
 
-Review PR #81 first, then review F01–F07 against its merged result. Preserve
+Review the server-only acceptance tests. Keep any new installed queue
+transport separate from this work. Preserve
 [durable receipts](../src/persistent_registry/database_events.rs), the
 [activation sequence](../src/persistent_registry/fleet/pool.rs) and mandatory
 cleanup. Keep publication disabled and Full verification manual.

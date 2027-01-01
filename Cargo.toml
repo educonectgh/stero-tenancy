@@ -11,8 +11,9 @@ license = "MIT OR Apache-2.0"
 include = [
     "/src/**/*.rs", "/installer/src/**/*.rs", "/templates/*.rs",
     "/examples/console_host.rs", "/examples/tenant_report/**/*.rs",
-    # The native registry's unit tests include this fixture directly.
+    # The native registry's unit tests include these fixtures directly.
     "/tests/support/native_writer.rs",
+    "/tests/support/test_transport.rs",
     "/README.md", "/CHANGELOG.md", "/SECURITY.md",
     "/build.rs",
     "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
