@@ -525,6 +525,25 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             .success()
     );
     test("verify_schools");
+    if !server && !root.join("src/lib.rs").exists() {
+        let nested = success(standalone(&[
+            "tenancy:run",
+            "--tenant",
+            "00000000-0000-4000-8000-000000000001",
+            "--",
+            "school:report",
+        ]));
+        assert!(nested.contains("school-a-only"));
+        test("prepare_partial_fixture");
+        let partial = standalone(&["tenancy:migrate"]);
+        let output = String::from_utf8_lossy(&partial.stdout);
+        assert_eq!(partial.status.code(), Some(1), "{output}");
+        assert!(
+            output.contains("0 changes") && output.contains("migration failed"),
+            "{output} {}",
+            String::from_utf8_lossy(&partial.stderr)
+        );
+    }
     if root.join("src/lib.rs").exists() {
         test("installed_service_inputs");
         test("school_http_and_jobs");

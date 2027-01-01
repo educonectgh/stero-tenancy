@@ -1,5 +1,20 @@
 # Project status
 
+## Tenant migrations and CLI review
+
+Review #93, #95, #96 and #97 in order. The combined stack covers configured
+Fleet setup, application columns, three fresh central migrations, legacy ledger
+preservation, auth copies, migration scaffolding and standalone commands.
+See [tenant commands](TENANT_COMMANDS.md) before running an unqualified
+`tenancy:migrate`. It now selects all eligible tenants.
+
+Local Rust 1.100.1 checks passed for the library, provider, native registry,
+phase5a and installer targets. PostgreSQL 17 checks covered registry upgrades,
+leases, fleet, receipts, import, published migrations and the generated Laravel
+0.7 application. SQLite covered both central layouts and standalone partial
+failure. Live MySQL and MariaDB and the full container matrix remain unverified.
+The application testing API and throughput target are tracked separately in #94.
+
 ## Resource synchronization events · 2027-01-01
 
 The [event guide](EVENTS.md#resource-synchronization) covers all seven
