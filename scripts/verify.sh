@@ -37,7 +37,7 @@ check_files() {
                 rustfmt --edition 2024 --config skip_children=true --emit stdout < "$scratch/input" > "$scratch/formatted"
                 diff -u --label "$path" --label "rustfmt $path" "$scratch/input" "$scratch/formatted"
                 ;;
-            scripts/*.sh|tests/support/native_admission.sh|tests/support/containers.sh|examples/deployment_lab.sh) bash -n "$scratch/input" ;;
+            scripts/*.sh|tests/support/native_admission.sh|tests/support/server_runtime.sh|tests/support/containers.sh|examples/deployment_lab.sh) bash -n "$scratch/input" ;;
             *.sh|.husky/*) sh -n "$scratch/input" ;;
             package*.json) node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))' < "$scratch/input" ;;
         esac

@@ -107,7 +107,10 @@ cargo test --locked --features inertia --test durable_admission feat_16_
 bash scripts/check-features.sh
 ```
 
-The first command skips ignored server tests. Run the native admission,
+The first command skips ignored server tests. Use the
+[server-only runner](../tests/README.md#server-only-runtime-acceptance)
+to exercise each server without SQLite. The installed queue still needs
+SQLite. Run the native admission,
 Fleet, receipt and physical isolation cases separately with disposable
 loopback databases as described in the [test guide](../tests/README.md).
 Full verification remains a separate manual step.

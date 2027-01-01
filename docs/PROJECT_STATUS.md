@@ -1,5 +1,20 @@
 # Project status
 
+## Server-only runtime acceptance · 2027-01-01
+
+After #82, the [R01–R08 runtime checks](../tests/README.md#server-only-runtime-acceptance)
+passed separately with PostgreSQL 18.7, MySQL 9.7.4 and MariaDB 12.3.4 on
+Rust 1.100.1. Each build excluded SQLite and the other server driver.
+The runs used disposable local binaries with the runner's SQL and Cargo
+checks. The Podman startup and cleanup path was unavailable here. The
+SQLite library, domains and durable admission suites passed 108 tests.
+
+Cache and sessions used process memory. Private files used temporary Unix
+directories. Laravel's database queue used the selected server. Guarded
+ID jobs used a test broker with durable server receipts. The installed
+queue still requires SQLite. The installer still enables it when that
+transport is selected.
+
 ## Resource synchronization events · 2027-01-01
 
 The [event guide](EVENTS.md#resource-synchronization) covers all seven
