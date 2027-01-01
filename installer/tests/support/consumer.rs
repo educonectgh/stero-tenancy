@@ -301,9 +301,7 @@ fn exercise(root: &Path, server: bool) {
     let build = || {
         cargo(root, &["build", "--locked"]);
         let bin = fixture_name(root);
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/debug")
-            .join(bin);
+        let path = super::fixture_target().join("debug").join(bin);
         fs::copy(path, root.join("artisan")).unwrap();
     };
     let run = |args: &[&str]| {

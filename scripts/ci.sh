@@ -4,6 +4,7 @@ set -Eeuo pipefail
 mode=$1 cache=$2 input=$3
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 export CARGO_TARGET_DIR="$PWD/target" TENANCY_CONTAINER_ENGINE=podman CARGO_TERM_COLOR=never
+export TENANCY_INSTALLER_TARGET_DIR="$CARGO_TARGET_DIR/installer-fixtures"
 unset TENANCY_SCAFFOLD TENANCY_POSTGRES_FLEET_CLI
 stage=setup
 trap 'echo "Failed during $stage: $BASH_COMMAND ($SECONDS seconds)" >&2' ERR
@@ -190,12 +191,14 @@ install_tests
 (
     trap cleanup EXIT
     trap 'exit 143' TERM
+    export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/postgres"
     pg_tests
 ) &
 pg_pid=$!
 (
     trap cleanup EXIT
     trap 'exit 143' TERM
+    export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/mysql"
     mysql_tests
 ) &
 mysql_pid=$!

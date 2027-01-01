@@ -283,12 +283,17 @@ fn cargo(root: &Path, args: &[&str]) -> String {
     success(cargo_output(root, args))
 }
 
+fn fixture_target() -> std::path::PathBuf {
+    std::env::var_os("TENANCY_INSTALLER_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
+}
+
 fn cargo_output(root: &Path, args: &[&str]) -> Output {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     Command::new(env!("CARGO"))
         .args(args)
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_TARGET_DIR", fixture_target())
         .output()
         .unwrap()
 }
@@ -406,12 +411,10 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     assert_eq!(fs::read_to_string(&path).unwrap(), configured);
 
     cargo(root, &["build", "--locked"]);
-    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/debug")
-        .join(format!(
-            "tenancy-install-fixture{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+    let built = fixture_target().join("debug").join(format!(
+        "tenancy-install-fixture{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     let runner = root.join(built.file_name().unwrap());
     fs::copy(built, &runner).unwrap();
     let run = |mode: &str, command: &str| {
@@ -752,10 +755,7 @@ fn minimal_host_keeps_existing_config_and_source_comments() {
     let output = Command::new(env!("CARGO"))
         .args(["run", "--locked", "--", "list"])
         .current_dir(root)
-        .env(
-            "CARGO_TARGET_DIR",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
-        )
+        .env("CARGO_TARGET_DIR", fixture_target())
         .output()
         .unwrap();
     assert!(!output.status.success());

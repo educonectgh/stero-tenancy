@@ -20,13 +20,16 @@ selected tree from the export.
 Disposable application and SQLite files use the system temporary directory
 or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
 
-Full has a ten-minute wall-clock limit. It stops the checks after 9 minutes and
+Full has a fifteen-minute wall-clock limit. It stops the checks after 14 minutes and
 50 seconds, with the remaining time reserved for cleanup. A timed-out run
 fails the release gate. Prepare the caches below before starting Full.
 Full checks that the library and installer compile with preview SQLite support
 on the minimum supported Rust 1.99.0 toolchain. All behavioral tests use
 Rust 1.100.1. The default test run covers both `sqlite` and `native-schema`
 because `sqlite` enables `native-schema`.
+Generated installer applications use a separate Cargo target directory from
+the test harness. Full uses separate caches for the concurrent PostgreSQL and
+MySQL-family stages.
 
 ```sh
 rustup toolchain install 1.99.0
