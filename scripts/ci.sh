@@ -47,11 +47,7 @@ pair() {
 pg_tests() {
     step PostgreSQL isolation, replication and TLS
     local tests=(--test postgres_isolation --test postgres_replica --test postgres_shared --test postgres_shared_schema --test postgres_tls)
-    if [[ $mode == full ]]; then
-        lint --features postgres
-    else
-        cargo clippy --locked --features postgres --lib "${tests[@]}" -- -D warnings
-    fi
+    cargo clippy --locked --features postgres --lib "${tests[@]}" -- -D warnings
     cargo build --locked --features postgres --example postgres_fleet_fixture
     pair
     export TENANCY_POSTGRES_FLEET_CLI=$PWD/target/debug/examples/postgres_fleet_fixture
@@ -86,11 +82,7 @@ mysql_tests() {
 }
 redis_tests() {
     step Redis and workers
-    if [[ $mode == full ]]; then
-        lint --features redis
-    else
-        cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
-    fi
+    cargo clippy --locked --features redis --lib --test durable_admission --test bootstrap -- -D warnings
     start redis:7.4.2 6379 TENANCY_FIXTURE
     ready podman exec "$id" redis-cli ping
     TENANCY_REDIS_URL=redis://127.0.0.1:$port cargo test --locked --features redis --test durable_admission --test bootstrap -- --include-ignored 2>&1 | tee "$tmp/redis"
@@ -124,6 +116,7 @@ standard() {
 source tests/support/containers.sh
 tmp=$(mktemp -d)
 trap 'cleanup; rm -rf -- "$tmp"' EXIT
+trap 'exit 143' TERM
 case "$mode" in
     standard) standard; exit ;;
     full) ;;

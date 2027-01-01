@@ -32,6 +32,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
+trap 'exit 143' TERM
 "$engine" network create "$network" >/dev/null
 "$engine" run -d --name "$writer" --network "$network" --network-alias writer \
     -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD=fixture-admin -e MARIADB_ROOT_PASSWORD=fixture-admin \

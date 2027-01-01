@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export RUSTUP_TOOLCHAIN=1.100.1
 mode=${1:-}
+if [[ $mode == full ]]; then
+    # Include lock acquisition and source export in the budget. Reserve the
+    # last ten seconds for fixture cleanup before forcing termination.
+    exec timeout --kill-after=10s 590s bash "$0" full-timed "${2:-HEAD}"
+fi
 stage=$mode
 scratch=$(mktemp -d)
 finish() {
@@ -16,6 +21,7 @@ finish() {
     fi
 }
 trap finish EXIT
+trap 'exit 143' TERM
 
 check_files() {
     while IFS= read -r -d '' path; do
@@ -83,7 +89,7 @@ case $mode in
         check_files worktree
         bash scripts/ci.sh standard "$PWD/target/verify" "$scratch/paths"
         ;;
-    full) level=full; revision "${2:-HEAD}" ;;
+    full-timed) level=full; revision "${2:-HEAD}" ;;
     range)
         level=range
         mode="range $2 $3"

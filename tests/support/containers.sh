@@ -6,6 +6,7 @@ cleanup() {
     done
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
 start() {
     local image=$1 port_number=$2 password="$3=${4:-lab_root}"
     shift 3
