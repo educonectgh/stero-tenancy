@@ -330,7 +330,11 @@ fn exercise(root: &Path, server: bool) {
     assert!(commands.contains("tenancy:skills") && commands.contains("tenancy:migrate"));
     assert_eq!(
         success(standalone(&["tenancy:fleet", "--help"])),
-        success(run(&["tenancy:fleet", "--help"]))
+        // The fixture copies the app to "artisan". Cargo runs its manifest name.
+        success(run(&["tenancy:fleet", "--help"])).replace(
+            "Usage: artisan ",
+            &format!("Usage: {} ", fixture_name(root))
+        )
     );
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
