@@ -50,7 +50,7 @@ quick() {
 }
 
 revision() {
-    local tree cache
+    local tree cache export_dir
     tree=$(git rev-parse --verify "$1^{tree}")
     mode="$level $*"
     stage="exporting $tree"
@@ -59,10 +59,18 @@ revision() {
     # Serialize access to the installer fixtures' shared target/debug binaries.
     exec 9>"$cache/lock"
     flock 9
-    source=$(mktemp -d "$cache/source.XXXXXXXX")
-    trap 'status=$?; rm -rf -- "$source"; finish "$status"; exit "$status"' EXIT
-    git archive "$tree" | tar -x -C "$source"
-    ln -s "$PWD/target" "$source/target"
+    export_dir=$(mktemp -d "$cache/source.XXXXXXXX")
+    trap 'status=$?; rm -rf -- "$export_dir"; finish "$status"; exit "$status"' EXIT
+    git archive "$tree" | tar -x -C "$export_dir"
+    source=$export_dir
+    if [[ $level == full ]]; then
+        # Keep Cargo's source paths and unchanged mtimes stable across runs.
+        # Refresh from Git and discard files left by an earlier run.
+        source=$cache/full-source
+        mkdir -p "$source"
+        rsync -rlpc --delete --exclude=/target -- "$export_dir/" "$source/"
+    fi
+    ln -sfnT "$PWD/target" "$source/target"
     stage="$level for $tree"
     (
         unset $(git rev-parse --local-env-vars)
@@ -76,7 +84,7 @@ revision() {
             bash scripts/ci.sh standard "$cache" "$scratch/paths"
         fi
     ) </dev/null 9>&-
-    rm -rf -- "$source"
+    rm -rf -- "$export_dir"
     trap finish EXIT
     exec 9>&-
 }

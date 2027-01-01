@@ -57,6 +57,7 @@ pg_tests() {
     export TENANCY_POSTGRES_PORT=$port
     cargo test --locked --features postgres --test postgres_isolation --test configured_install --test configured_run -- --ignored
     if [[ -n ${TENANCY_SCAFFOLD:-} ]]; then
+        step Fresh PostgreSQL application
         app postgres "$port"
         ln -s /usr/bin/psql "$tmp/psql"
         PATH="$tmp:$PATH" cargo test --locked "${installer[@]}" --test install freshly_scaffolded_postgres -- --ignored
@@ -97,8 +98,10 @@ redis_tests() {
 install_tests() {
     step Installer and SQLite application
     scaffold
+    step Installer lint and tests
     cargo clippy --locked "${installer[@]}" --bin stero-tenancy --test install -- -D warnings
     cargo test --locked "${installer[@]}" --bin stero-tenancy --test install
+    step Fresh SQLite application
     app sqlite 0
 }
 standard() {

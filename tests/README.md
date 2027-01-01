@@ -14,6 +14,10 @@ Use the smallest sufficient check during development. Avoid repeating checks unl
 
 Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
 
+Full uses rsync to refresh a stable export of the selected Git tree. This
+preserves Cargo's build cache across runs while removing files outside the
+selected tree from the export.
+
 Full has a ten-minute wall-clock limit. It stops the checks after 9 minutes and
 50 seconds, with the remaining time reserved for cleanup. A timed-out run
 fails the release gate. Prepare the caches below before starting Full.
