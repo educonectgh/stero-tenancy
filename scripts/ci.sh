@@ -163,6 +163,13 @@ if cmp -s "$tmp/key" "$cache/passed" && [[ -n $(find "$cache/passed" -mmin -1440
     exit
 fi
 rm -f "$cache/passed"
+# Native verification owns its own database fixtures. Start it before
+# the SQLite suite so the admission matrix gets the full run window.
+(
+    step Native registry, published migrations and all 16 dedicated database combinations
+    bash tests/support/native_admission.sh
+) &
+native_pid=$!
 step Formatting and toolchains
 cargo fmt --all --check
 step Rust 1.99.0 compatibility
@@ -205,13 +212,6 @@ pg_pid=$!
     mysql_tests
 ) &
 mysql_pid=$!
-# The native matrix provisions its own servers and can run while the
-# engine-specific stages exercise their independent fixtures.
-(
-    step Native registry, published migrations and all 16 dedicated database combinations
-    bash tests/support/native_admission.sh
-) &
-native_pid=$!
 (
     trap cleanup EXIT
     trap 'exit 143' TERM
