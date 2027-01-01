@@ -2,7 +2,7 @@
 containers=()
 cleanup() {
     for container in "${containers[@]}"; do
-        podman rm -fv "$container" >/dev/null || true
+        podman rm -fv --time 0 "$container" >/dev/null || true
     done
 }
 trap cleanup EXIT

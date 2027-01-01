@@ -185,8 +185,24 @@ while read -r profile suite filter; do
     ' "$tmp/$profile" || { echo "Missing passing test: $suite $filter" >&2; exit 1; }
 done < scripts/required-tests.txt
 install_tests
-pg_tests
-mysql_tests
+# These engines use independent fixtures and distinct scaffold binaries.
+# Let database startup and test execution overlap while Cargo serializes builds.
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    pg_tests
+) &
+pg_pid=$!
+(
+    trap cleanup EXIT
+    trap 'exit 143' TERM
+    mysql_tests
+) &
+mysql_pid=$!
+database_status=0
+wait "$pg_pid" || database_status=$?
+wait "$mysql_pid" || database_status=$?
+((database_status == 0)) || exit "$database_status"
 step All features with fresh fixtures
 pair
 sh tests/support/test_mysql_replica.sh mysql full
