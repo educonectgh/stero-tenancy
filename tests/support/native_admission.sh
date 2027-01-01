@@ -65,26 +65,31 @@ GRANT SELECT, UPDATE ON lab_$name.records TO 'runtime_$name'@'%';
 SQL
     done
 done
-for suffix in registry registry_legacy leases fleet receipts import published; do
-    psql_lab <<SQL
+suffixes=(registry registry_legacy leases fleet receipts import published)
+for suffix in "${suffixes[@]}"; do
+    cat <<SQL
 CREATE DATABASE tenancy_native_$suffix OWNER tenancy_native;
 REVOKE ALL ON DATABASE tenancy_native_$suffix FROM PUBLIC;
 GRANT CONNECT ON DATABASE tenancy_native_$suffix TO tenancy_writer;
 SQL
-    for engine in mysql maria; do
-        client=mysql
-        if [[ $engine == maria ]]; then client=mariadb; fi
-        podman exec -i "${!engine}" "$client" -uroot -plab_root <<SQL
+done | psql_lab
+for engine in mysql maria; do
+    client=mysql
+    if [[ $engine == maria ]]; then client=mariadb; fi
+    for suffix in "${suffixes[@]}"; do
+        cat <<SQL
 CREATE DATABASE tenancy_native_$suffix;
 GRANT ALL ON tenancy_native_$suffix.* TO 'tenancy_native'@'%' WITH GRANT OPTION;
 SQL
-    done
+    done | podman exec -i "${!engine}" "$client" -uroot -plab_root
 done
+admission=$(cargo test --locked --all-features --lib --no-run --message-format=json |
+    jq -ers 'map(select(.reason == "compiler-artifact" and .profile.test and .executable != null)) | if length == 1 then .[0].executable else error("expected one native test binary") end')
 for central in postgres mysql mariadb; do
     export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MYSQL_PORT
     if [[ $central == mariadb ]]; then export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MARIA_PORT; fi
     cargo test --locked --all-features --test native_registry "native_${central}_" -- --ignored
-    cargo test --locked --all-features --lib "native_${central}_" -- --ignored --skip admission
+    "$admission" "native_${central}_" --ignored --skip admission
     cargo test --locked --features installer --test install "published_${central}_v4" -- --ignored
 done
 for tenant in sqlite postgres mysql mariadb; do
@@ -100,11 +105,11 @@ for tenant in sqlite postgres mysql mariadb; do
         podman exec "$maria" mariadb -uroot -plab_root -e "UPDATE lab_first.records SET marker='first'"
     fi
     args=()
-    if [[ $central != sqlite ]]; then args=(-- --ignored); fi
+    if [[ $central != sqlite ]]; then args=(--ignored); fi
     export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MYSQL_PORT
     if [[ $central == mariadb ]]; then export TENANCY_NATIVE_MYSQL_PORT=$TENANCY_TENANT_MARIA_PORT; fi
     echo "Central $central with dedicated $tenant"
-    result=$(cargo test --offline --locked --all-features --lib "native_${central}_admission" "${args[@]}") || { echo "$result"; exit 1; }
+    result=$("$admission" "native_${central}_admission" "${args[@]}") || { echo "$result"; exit 1; }
     echo "$result"
     grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored;' <<<"$result"
     if [[ $tenant != mariadb && $central != sqlite ]]; then

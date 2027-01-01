@@ -14,7 +14,8 @@ Use the smallest sufficient check during development. Avoid repeating checks unl
 
 Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
 
-Full uses rsync to refresh a stable export of the selected Git tree. This
+Full uses rsync to refresh a stable export of the selected Git tree and jq to
+locate the compiled native test harness. The stable export
 preserves Cargo's build cache across runs while removing files outside the
 selected tree from the export.
 Disposable application and SQLite files use the system temporary directory

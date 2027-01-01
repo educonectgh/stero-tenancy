@@ -143,6 +143,7 @@ fingerprint() {
     cargo clippy -V
     rustfmt -V
     podman --version
+    jq --version
     for image in "${scaffold_images[@]}"; do
         podman image inspect --format '{{.Id}}' "docker.io/library/$image"
     done
@@ -202,16 +203,22 @@ pg_pid=$!
     mysql_tests
 ) &
 mysql_pid=$!
+# The native matrix provisions its own servers and can run while the
+# engine-specific stages exercise their independent fixtures.
+(
+    step Native registry, published migrations and all 16 dedicated database combinations
+    bash tests/support/native_admission.sh
+) &
+native_pid=$!
 database_status=0
 wait "$pg_pid" || database_status=$?
 wait "$mysql_pid" || database_status=$?
-((database_status == 0)) || exit "$database_status"
+((database_status == 0)) || { wait "$native_pid" || true; exit "$database_status"; }
 step All features with fresh fixtures
 pair
 sh tests/support/test_mysql_replica.sh mysql full
 cleanup
 containers=()
-step Native registry, published migrations and all 16 dedicated database combinations
-bash tests/support/native_admission.sh
+wait "$native_pid"
 mv "$tmp/key" "$cache/passed"
 step Complete
