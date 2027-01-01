@@ -232,6 +232,7 @@ impl<T: SqliteTemplate> Provisioner for SqliteFiles<T> {
         if path.try_exists()? {
             self.apply(id, None, None).await?;
             fs::remove_file(self.file(id)?)?;
+            permit.confirm_deleted();
         }
         Ok(())
     }
@@ -343,7 +344,7 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
             return Err(invalid());
         }
         let _guard = self.registry.lock_stopped_workers()?;
-        let owner = self.registry
+        let (owner, version) = self.registry
             .transact(async |tx| {
                 // Reserve the registry writer before checking lifecycle state.
                 if !preview {
@@ -358,13 +359,14 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
                         self.registry
                             .check_drained(tx, record.revision(), true, None)
                             .await?;
-                        Ok(Some(record.revision().clone()))
+                        Ok((Some(record.revision().clone()), allocation.version))
                     }
                     ("ready", None) if include_pending && allocation.created > self.cutoff()? => {
                         if !preview {
+                            DatabaseChange::allocation(id, allocation.version, DatabaseOperation::Migrate).before().await?;
                             transition(tx, &allocation, "preparing", EventKind::Preparing).await?;
                         }
-                        Ok(None)
+                        Ok((None, allocation.version))
                     }
                     _ => Err(stale()),
                 }
@@ -407,17 +409,26 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
             return maintain().await?;
         }
         if let Some(owner) = owner {
-            return recorded_fleet(
+            let (receipt, result) = recorded_fleet(
                 &self.registry,
                 &[&owner],
                 operation.into(),
+                true,
                 async |tx, receipts| {
                     let result = maintain().await;
                     record_transaction_result(tx, receipts[0], &result).await?;
-                    result
+                    // A lost acknowledgement must still roll back this outer
+                    // transaction, leaving the original pending receipt intact.
+                    Ok((receipts[0], result?))
                 },
             )
             .await?;
+            drop(_guard);
+            let report = result?;
+            DatabaseChange::registered(&owner, Some(receipt), operation.into())
+                .confirmed(&report)
+                .await;
+            return Ok(report);
         }
         let result = maintain().await?;
         self.registry
@@ -429,7 +440,12 @@ impl<T: SqliteTemplate> Pool<SqliteFiles<T>> {
                 transition(tx, &allocation, "ready", EventKind::Ready).await
             })
             .await?;
-        result
+        drop(_guard);
+        let report = result?;
+        DatabaseChange::allocation(id, version, DatabaseOperation::Migrate)
+            .confirmed(&report)
+            .await;
+        Ok(report)
     }
 
     /// Open the Phase 3 durable catalog only for a committed active tenant.

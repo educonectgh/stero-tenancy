@@ -174,14 +174,50 @@ async fn db_29_schema_load_and_compaction() -> laravel::Result<()> {
 #[tokio::test]
 async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
     use stero_tenancy::database::maintenance::{Migration, Operation::*};
+    use stero_tenancy::events::{DatabaseMigrated, MigratingDatabase};
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proposals = log.clone();
+    let confirmations = log.clone();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<MigratingDatabase>| {
+                let log = proposals.clone();
+                async move { log.lock().unwrap().push(("before", event.tenant.clone())) }
+            });
+            events.listen(move |event: Event<DatabaseMigrated>| {
+                let log = confirmations.clone();
+                async move { log.lock().unwrap().push(("after", event.tenant.clone())) }
+            });
+        })
+        .create();
     let fixture = Fixture::new().await;
     let node = &fixture.first;
     let catalog = node.catalog(&fixture.mappings).await;
-    let blocker = fixture_connection(&fixture.mappings[0].2)?;
-    blocker
-        .query("CREATE TABLE extra(id INTEGER)")
-        .statement()
-        .await?;
+    let veto = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let veto_completions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let veto_app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let veto = veto.clone();
+            let completions = veto_completions.clone();
+            move |events, _| {
+                events.listen(move |event: Event<MigratingDatabase>| {
+                    let veto = veto.clone();
+                    async move {
+                        veto.lock().unwrap().push(event.tenant.clone());
+                        Err::<(), laravel::Error>(std::io::Error::other("reject target").into())
+                    }
+                });
+                events.listen(move |event: Event<DatabaseMigrated>| {
+                    let log = completions.clone();
+                    async move {
+                        log.lock().unwrap().push(event.tenant.clone());
+                    }
+                });
+            }
+        })
+        .create();
     let steps = [Migration {
         name: "extra",
         up: |tx| {
@@ -201,6 +237,40 @@ async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
     }];
     run_central(node.issuer.grant_central()?, async {
         let ids = &fixture.ids;
+        veto_app
+            .scope(async || {
+                for targets in [&ids[..1], &ids[..]] {
+                    let outcomes = catalog
+                        .preview_fleet(targets, &steps, Migrate)
+                        .await?
+                        .confirm(1, Stop, |_, _| true)
+                        .await?;
+                    assert_eq!(outcomes.len(), targets.len());
+                    assert!(matches!(outcomes[0].1, Failed));
+                    assert!(
+                        outcomes[1..]
+                            .iter()
+                            .all(|(_, outcome)| matches!(outcome, Skipped))
+                    );
+                }
+                for id in ids {
+                    assert!(node.registry.database_events(id).await?.is_empty());
+                }
+                for (_, _, path) in &fixture.mappings {
+                    let untouched = fixture_connection(path)?;
+                    assert!(!untouched.schema().has_table("extra").await?);
+                    untouched.close().await;
+                }
+                assert_eq!(*veto.lock().unwrap(), [ids[0].clone(), ids[0].clone()]);
+                assert!(veto_completions.lock().unwrap().is_empty());
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
+        let blocker = fixture_connection(&fixture.mappings[0].2)?;
+        blocker
+            .query("CREATE TABLE extra(id INTEGER)")
+            .statement()
+            .await?;
         for cap in [0, 33] {
             assert!(
                 catalog
@@ -211,19 +281,39 @@ async fn db_28_partial_failure_and_retry() -> laravel::Result<()> {
                     .is_err()
             );
         }
-        let stopped = catalog
-            .preview_fleet(ids, &steps, Migrate)
-            .await?
-            .confirm(1, Stop, |_, _| true)
+        let stopped = app
+            .scope(async || {
+                catalog
+                    .preview_fleet(ids, &steps, Migrate)
+                    .await?
+                    .confirm(1, Stop, |_, _| true)
+                    .await
+            })
             .await?;
         assert!(matches!(stopped[1].1, Skipped));
-        let result = catalog
-            .preview_fleet(ids, &steps, Migrate)
-            .await?
-            .confirm(2, Continue, |_, _| true)
+        assert_eq!(
+            std::mem::take(&mut *log.lock().unwrap()),
+            [("before", ids[0].clone())]
+        );
+        let result = app
+            .scope(async || {
+                catalog
+                    .preview_fleet(ids, &steps, Migrate)
+                    .await?
+                    .confirm(2, Continue, |_, _| true)
+                    .await
+            })
             .await?;
         assert!(matches!(result[0].1, Failed));
         assert!(matches!(result[1].1, Completed(_)));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                ("before", ids[0].clone()),
+                ("before", ids[1].clone()),
+                ("after", ids[1].clone()),
+            ]
+        );
         blocker.query("DROP TABLE extra").statement().await?;
         let retry = catalog
             .preview_fleet(&ids[..1], &steps, Migrate)

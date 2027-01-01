@@ -1,4 +1,5 @@
 use super::*;
+use crate::{database::events::DatabaseChange, persistent_registry::DatabaseOperation};
 
 #[cfg(feature = "sqlite")]
 use crate::{Authority, resources::Disk, run_central};
@@ -46,15 +47,47 @@ pub trait Provisioner: Send + Sync + 'static {
         id: &TenantId,
         metadata: &TenantMetadata,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// Call `permit.confirm_deleted()` only after physical removal succeeds.
+    /// Returning success alone also allows an already absent slot to settle.
     fn destroy(&self, permit: Removal<'_>) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Issued only after a confirmed cleanup transaction reserves this allocation.
-pub struct Removal<'a>(&'a TenantId);
+pub struct Removal<'a> {
+    tenant: &'a TenantId,
+    outcome: &'a mut RemovalOutcome,
+}
 impl Removal<'_> {
     pub fn tenant_id(&self) -> &TenantId {
-        self.0
+        self.tenant
     }
+
+    /// Report a physical change. Delivery still waits for cleanup and settlement.
+    pub fn confirm_deleted(self) {
+        self.outcome.deleted = true;
+    }
+}
+
+#[derive(Default)]
+struct RemovalOutcome {
+    deleted: bool,
+}
+
+impl crate::database::events::Effect for RemovalOutcome {
+    fn changed(&self, _: &TenantId, operation: DatabaseOperation) -> bool {
+        operation == DatabaseOperation::Delete && self.deleted
+    }
+}
+
+async fn destroy_database(backend: &impl Provisioner, tenant: &TenantId) -> Result<RemovalOutcome> {
+    let mut outcome = RemovalOutcome::default();
+    backend
+        .destroy(Removal {
+            tenant,
+            outcome: &mut outcome,
+        })
+        .await?;
+    Ok(outcome)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +155,15 @@ struct Slot {
 impl Slot {
     fn id(&self) -> Result<TenantId> {
         Ok(TenantId::from_canonical_bytes(&self.identity)?)
+    }
+
+    async fn storage_created(&self, tx: &mut Transaction<'_>) -> Result<bool> {
+        Ok(tx
+            .query("SELECT 1 FROM tenancy_lifecycle WHERE identity=? AND kind='StorageCreated' LIMIT 1")
+            .bind(&self.identity)
+            .scalar::<i64>()
+            .await?
+            .is_some())
     }
 }
 
@@ -335,34 +377,88 @@ impl<P: Provisioner> Pool<P> {
     }
 
     async fn perform(&self, row: &Slot, id: &TenantId) -> Result<Option<RegistryRecord>> {
+        let assigned = row.request_id.is_some();
+        let create = DatabaseChange::allocation(id, row.version, DatabaseOperation::Create);
+        let version = row
+            .version
+            .checked_add(1)
+            .ok_or(RegistryError::RevisionExhausted)?;
+        // Both a rejected claim and an interrupted pending migration can
+        // return an existing allocation to preparing. Only claims are assigned.
+        let prepared = row.stage == "preparing"
+            && row.version > 1
+            && self
+                .registry
+                .transact(async |tx| row.storage_created(tx).await)
+                .await?;
+        let creating = row.stage == "preparing" && !prepared;
+        let pulling = assigned && (row.stage == "claiming" || prepared);
+        if row.stage == "preparing" {
+            if !assigned && creating {
+                lifecycle::proposal(crate::events::CreatingPendingTenant {
+                    tenant: id.clone(),
+                    version: row.version,
+                })
+                .await?;
+            }
+            if pulling {
+                lifecycle::proposal(crate::events::PullingPendingTenant {
+                    tenant: id.clone(),
+                    version: row.version,
+                })
+                .await?;
+            } else if creating {
+                create.before().await?;
+            }
+        }
+        let metadata = TenantMetadata::parse(&row.profile)?;
+        let names = row.domain.iter().cloned().collect::<Vec<_>>();
+        let mut events = Vec::new();
+        if assigned {
+            events.push(Mutation::Tenant {
+                tenant: id.clone(),
+                revision: 1,
+                kind: TenantMutation::Created,
+            });
+            events.extend(lifecycle::diff(&[(id, &[], &names)]));
+            lifecycle::dispatch_before(&events).await?;
+        }
+        self.registry.verifier().require_central()?;
         if row.stage == "preparing" {
             self.backend.prepare(id, &self.config.defaults).await?;
             self.disk.prepare_slot(id)?;
         }
-        let assigned = row.request_id.is_some();
-        let metadata = TenantMetadata::parse(&row.profile)?;
         if assigned {
             self.disk.check_slot(id)?;
             self.backend.personalize(id, &metadata).await?;
         }
-        self.registry.transact(async |tx|{
-            if row.stage=="preparing" && tx.query("SELECT 1 FROM tenancy_lifecycle WHERE identity=? AND kind='StorageCreated' LIMIT 1")
-                .bind(&row.identity).scalar::<i64>().await?.is_none(){
+        let published = self.registry.transact(async |tx|{
+            if creating {
                 emit(tx,id,EventKind::StorageCreated).await?;
             }
             if !assigned{
                 transition(tx,row,"ready",EventKind::Ready).await?;
                 return Ok(None)
             }
+            self.registry.notify(tx, events.clone()).await?;
             transition(tx,row,"active",EventKind::Activated).await?;
             tx.query("INSERT INTO tenancy_registry(identity,revision,active,metadata) VALUES(?,1,1,?)")
                 .bind(&row.identity).bind(metadata.encode()?).statement().await?;
-            let names=row.domain.iter().cloned().collect::<Vec<_>>();
             domains::write(tx,id,&names).await?;
-            let mut events=vec![Mutation::Tenant{tenant:id.clone(),revision:1,kind:TenantMutation::Created}];
-            events.extend(lifecycle::diff(&[(id,&[],&names)]));
-            self.registry.notify(tx,events).await?;
+            lifecycle::after_commit(tx, events).await?;
             Ok(Some(self.registry.read_record(tx,id).await?.ok_or_else(stale)?))
-        }).await
+        }).await?;
+        if creating {
+            create.confirmed(&()).await;
+        }
+        let tenant = id.clone();
+        if !assigned && creating {
+            lifecycle::dispatch_committed(crate::events::PendingTenantCreated { tenant, version })
+                .await;
+        } else if pulling {
+            lifecycle::dispatch_committed(crate::events::PendingTenantPulled { tenant, version })
+                .await;
+        }
+        Ok(published)
     }
 }

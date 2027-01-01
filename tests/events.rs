@@ -10,6 +10,60 @@ use stero_tenancy::{
     persistent_registry::DomainOwner,
 };
 
+#[tokio::test]
+async fn database_events_use_typed_laravel_listeners_without_a_driver() -> laravel::Result<()> {
+    use stero_tenancy::events::{CreatingDatabase, DatabaseCreated, DatabaseTarget};
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let log = log.clone();
+            move |events, _| {
+                let first = log.clone();
+                events.listen(move |event: Event<CreatingDatabase>| {
+                    let first = first.clone();
+                    async move {
+                        first
+                            .lock()
+                            .unwrap()
+                            .push((false, event.tenant.clone(), event.target));
+                    }
+                });
+                events.listen(move |event: Event<DatabaseCreated>| {
+                    let log = log.clone();
+                    async move {
+                        log.lock()
+                            .unwrap()
+                            .push((true, event.tenant.clone(), event.target));
+                    }
+                });
+            }
+        })
+        .create();
+    let tenant: TenantId = "event-school".parse()?;
+    let target = DatabaseTarget::Allocation { version: 7 };
+    app.scope(async || {
+        CreatingDatabase {
+            tenant: tenant.clone(),
+            target,
+        }
+        .dispatch()
+        .await?;
+        DatabaseCreated {
+            tenant: tenant.clone(),
+            target,
+        }
+        .dispatch()
+        .await
+    })
+    .await?;
+    assert_eq!(
+        *log.lock().unwrap(),
+        [(false, tenant.clone(), target), (true, tenant, target)]
+    );
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[path = "support/registry_creation_events.rs"]
 mod registry_creation_events;

@@ -72,7 +72,9 @@ impl Provisioner for NativeServer {
     }
     async fn destroy(&self, permit: Removal<'_>) -> laravel::Result<()> {
         self.structural(permit.tenant_id(), Structural::Delete)
-            .await
+            .await?;
+        permit.confirm_deleted();
+        Ok(())
     }
 }
 use std::{net::IpAddr, num::NonZeroU32, time::Duration};

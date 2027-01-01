@@ -1,8 +1,7 @@
 # Stero Tenancy handoff
 
-Updated 2026-12-31 after E16. The [events guide](EVENTS.md) and the
-registration doctest are in the working tree. The next planned work is
-D01–D10 database and fleet events.
+Updated 2027-01-01 for D01–D10. The [events guide](EVENTS.md) covers
+48 public events. Database and Fleet changes are pending owner review.
 
 ## How to continue with the owner
 
@@ -13,10 +12,7 @@ D01–D10 database and fleet events.
 
 ## Current state
 
-At handoff, `main` was at `159c77f` with tenant, domain and execution
-events committed. The logical deletion pair and E16 documentation are in
-the working tree. Check `git status -sb` before editing. Preserve the
-untracked [conventions audit](LARAVEL_RUST_CONVENTIONS_AUDIT.md) too.
+The D01–D10 work builds on `d7d43bd`. Check `git status -sb` before editing.
 
 | Work | Outcome |
 |---|---|
@@ -24,6 +20,7 @@ untracked [conventions audit](LARAVEL_RUST_CONVENTIONS_AUDIT.md) too.
 | E01–E09 | Native event definitions, tenant creation, metadata updates, rotation, retirement, domain replacement and transfer wired for both registries. E10–E11 covered by existing rollback, ordering and listener tests. |
 | E12–E15 | Initialization and teardown cover direct and durable execution. Bootstrap events are pipeline-only. Owner reported focused tests, strict Clippy, formatting and diff checks passed on Rust 1.100.1. |
 | E16 | Developer guide covers all 28 public events, including `DeletingTenant` and `TenantDeleted` on registry retirement. The registration doctest runs without a database driver. |
+| D01–D10 | Added 20 database and Fleet events. Activation now uses the registry tenant and domain sequence. See [project status](PROJECT_STATUS.md) for verification boundaries. |
 
 Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and the pinned v4 snapshot supply behavioral references. Preserve Rust ownership, explicit authorization, revision fencing, lease settlement, synchronous cleanup and quarantine. Event payloads never grant access. Keep existing observers and durable receipts. Avoid a second dispatcher or ORM.
 
@@ -34,6 +31,6 @@ Laravel Rust **0.7.0** supplies dispatch and subscription. Stancl v3.10.1 and th
 
 ## Next planned work
 
-Continue with D01–D10, grouping native database events for creation, migration, seeding, rollback and deletion, then fleet maintenance, pending tenants and storage links. Check [database receipts](../src/persistent_registry/database_events.rs) and [fleet operations](../src/persistent_registry/fleet.rs) before choosing dispatch points. Include the [fleet activation domain path](../src/persistent_registry/fleet/pool.rs) deferred from E08–E09. Subsequent F tasks cover queues, cache, sessions, storage, URLs and resource synchronization. These are planned, not verified parity.
+Review D01–D10 before selecting the first F task. Preserve [durable receipts](../src/persistent_registry/database_events.rs), the [activation sequence](../src/persistent_registry/fleet/pool.rs) and mandatory cleanup. F tasks cover queues, cache, sessions, storage, URLs and resource synchronization. These remain planned.
 
 Use [source responsibilities](../src/README.md), [verification guide](../tests/README.md), [research baseline](research/README.md) and [specification](../SPEC.md) for details. The conventions audit predates these changes. Current code and dated verification evidence take precedence over its recommendations.

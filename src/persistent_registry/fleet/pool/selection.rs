@@ -124,6 +124,9 @@ impl<P: Provisioner> Pool<P> {
                 }else{None};
                 let row=if let Some(raw)=ready{
                     let row=slot(tx,pool,&TenantId::from_canonical_bytes(&raw)?).await?;
+                    lifecycle::proposal(crate::events::PullingPendingTenant {
+                        tenant: row.id()?, version: row.version,
+                    }).await?;
                     transition(tx,&row,"claiming",EventKind::Claiming).await?;
                     row
                 }else if available && (supplied.is_some()||matches!(self.config.fallback,Fallback::Provision)){

@@ -217,7 +217,7 @@ impl SqliteRegistry {
         }).await
     }
 
-    pub(crate) async fn record_database_operation<T>(
+    pub(crate) async fn record_database_operation<T: crate::database::events::Effect>(
         &self,
         expected: &RegistryRevision,
         id: Uuid,
@@ -232,10 +232,16 @@ impl SqliteRegistry {
         let attempt = self
             .authority
             .attempt(action, Some(expected.tenant_id()), None);
-        attempt.finish(
+        let result = attempt.finish(
             self.try_record_database_operation(expected, id, operation, effect)
                 .await,
-        )
+        );
+        if let Ok(Recorded::Completed(value)) = &result {
+            crate::database::events::DatabaseChange::registered(expected, Some(id), operation)
+                .confirmed(value)
+                .await;
+        }
+        result
     }
 
     async fn try_record_database_operation<T>(
@@ -262,16 +268,9 @@ impl SqliteRegistry {
                     _ => Err(DatabaseEventError::PendingReview.into()),
                 };
             }
-            let record = self.read_record(tx, expected.tenant_id()).await?.ok_or(RegistryError::StaleRevision)?;
-            if record.revision() != expected || record.is_active() == (operation == DatabaseOperation::Delete) {
-                return Err(RegistryError::StaleRevision.into());
-            }
+            self.check_drained(tx, expected, operation != DatabaseOperation::Delete, None).await?;
             let owner = expected.tenant_id().canonical_bytes();
-            let unresolved = tx.query("SELECT COUNT(*) FROM tenancy_database_events WHERE identity = ? AND outcome IN (0, 2)")
-                .bind(owner.as_slice()).scalar::<i64>().await?;
-            if unresolved != Some(0) {
-                return Err(DatabaseEventError::PendingReview.into());
-            }
+            crate::database::events::DatabaseChange::registered(expected, Some(id), operation).before().await?;
             tx.query("INSERT INTO tenancy_database_events (operation_id, identity, revision, operation, outcome)
                 VALUES (?, ?, ?, ?, ?)")
                 .bind(id.to_string()).bind(owner.as_slice()).bind(expected.number())

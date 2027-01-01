@@ -1,5 +1,6 @@
 //! Scoped access to explicitly owned databases through Laravel Rust.
 
+pub(crate) mod events;
 pub mod maintenance;
 mod model;
 mod projection;

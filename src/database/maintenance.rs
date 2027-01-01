@@ -1,5 +1,7 @@
 //! Offline maintenance using transactionally applied native schema and data steps.
 
+#[cfg(feature = "sqlite")]
+use super::events::DatabaseChange;
 use super::*;
 use crate::persistent_registry::DatabaseOperation;
 #[cfg(feature = "sqlite")]
@@ -210,6 +212,7 @@ pub(crate) async fn recorded_fleet<T>(
     registry: &SqliteRegistry,
     revisions: &[&RegistryRevision],
     operation: DatabaseOperation,
+    propose_at_reservation: bool,
     work: impl AsyncFnOnce(&mut Transaction<'_>, &[Uuid]) -> laravel::Result<T>,
 ) -> laravel::Result<T> {
     registry.install_database_events().await?;
@@ -218,7 +221,15 @@ pub(crate) async fn recorded_fleet<T>(
             let mut receipts = Vec::with_capacity(revisions.len());
             for revision in revisions {
                 registry.check_drained(tx, revision, true, None).await?;
-                receipts.push(reserve_offline_receipt(tx, revision, operation).await?);
+                let id = reserve_offline_receipt(tx, revision, operation).await?;
+                // Standalone vetoes roll back the reservation. Parallel
+                // callers handle vetoes as per-target outcomes in each wave.
+                if propose_at_reservation {
+                    DatabaseChange::registered(revision, Some(id), operation)
+                        .before()
+                        .await?;
+                }
+                receipts.push(id);
             }
             Ok(receipts)
         })
@@ -236,6 +247,27 @@ pub(crate) async fn recorded_fleet<T>(
             work(tx, &receipts).await
         })
         .await
+}
+
+#[cfg(feature = "sqlite")]
+pub(crate) async fn recorded_target(
+    registry: &SqliteRegistry,
+    expected: &RegistryRevision,
+    operation: DatabaseOperation,
+    run: impl AsyncFnOnce() -> laravel::Result<laravel::Result<Report>>,
+) -> laravel::Result<(Uuid, laravel::Result<Report>)> {
+    recorded_fleet(
+        registry,
+        &[expected],
+        operation,
+        true,
+        async |tx, receipts| {
+            let result = run().await;
+            record_transaction_result(tx, receipts[0], &result).await?;
+            Ok((receipts[0], result.flatten()))
+        },
+    )
+    .await
 }
 
 #[cfg(feature = "sqlite")]
@@ -317,17 +349,16 @@ pub(super) async fn maintain_server_fleet_target(
                 .while_drained(expected, true, None, async { run(&plan).await? })
                 .await;
         }
-        recorded_fleet(
-            registry,
-            &[expected],
-            operation.into(),
-            async |tx, receipts| {
-                let result = run(&plan).await;
-                record_transaction_result(tx, receipts[0], &result).await?;
-                Ok(result.flatten())
-            },
-        )
-        .await?
+        let (id, result) = recorded_target(registry, expected, operation.into(), async || {
+            run(&plan).await
+        })
+        .await?;
+        drop(_exclusive);
+        let report = result?;
+        DatabaseChange::registered(expected, Some(id), operation.into())
+            .confirmed(&report)
+            .await;
+        Ok(report)
     }
     .await;
     attempt.finish(result)
@@ -386,12 +417,25 @@ impl TenantDatabases {
                 targets.push((fence, config));
             }
             let mut reports = Vec::new();
-            for (fence, config) in targets {
-                reports.push(
-                    self.maintain_sqlite_locked(fence, config, &plan, None)
-                        .await?,
-                );
+            let mut completed = Vec::new();
+            let work = async {
+                for (fence, config) in targets {
+                    reports.push(
+                        self.maintain_sqlite_locked(fence, config, &plan, None)
+                            .await?,
+                    );
+                    completed.push(&fence.revision);
+                }
+                Ok::<_, laravel::Error>(())
             }
+            .await;
+            drop(_exclusive);
+            for (expected, report) in completed.into_iter().zip(&reports) {
+                DatabaseChange::registered(expected, None, operation.into())
+                    .confirmed(report)
+                    .await;
+            }
+            work?;
             Ok(reports)
         }
         .await;
@@ -456,12 +500,15 @@ impl TenantDatabases {
         let connection = self.manager.connect(config)?;
         let registry = fence.registry.legacy()?;
         let result = registry
-            .while_drained(
-                &fence.revision,
-                true,
-                operation_id,
-                plan.execute(registry, fence.revision.tenant_id(), &connection),
-            )
+            .while_drained(&fence.revision, true, operation_id, async {
+                if operation_id.is_none() && plan.mode != Mode::Preview {
+                    DatabaseChange::registered(&fence.revision, None, plan.operation.into())
+                        .before()
+                        .await?;
+                }
+                plan.execute(registry, fence.revision.tenant_id(), &connection)
+                    .await
+            })
             .await;
         connection.close().await;
         result
@@ -534,8 +581,8 @@ pub struct Plan<'a> {
     pub(super) reviewed: Option<&'a [Change]>,
     migrations: &'a [Migration],
     seeders: &'a [Seeder],
-    operation: Operation,
-    mode: Mode,
+    pub(super) operation: Operation,
+    pub(super) mode: Mode,
 }
 
 impl<'a> Plan<'a> {

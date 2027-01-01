@@ -4,7 +4,7 @@ use crate::{
     audit::Action,
     durable::NativeAdmission,
     persistent_registry::{
-        DatabaseOperation, Recorded,
+        Recorded,
         native::{NativePending, NativePendingState as Stage, NativeRegistry},
     },
     scope::within_central,
@@ -112,14 +112,16 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         ready: &NativePending,
         profile: &TenantMetadata,
     ) -> Result<RegistryRecord> {
-        self.claim_with(ready, profile, async { Ok(()) }).await
+        self.claim_with(ready, profile, None, async { Ok(None) })
+            .await
     }
 
     async fn claim_with(
         &self,
         ready: &NativePending,
         profile: &TenantMetadata,
-        initialize: impl Future<Output = Result<()>>,
+        migration: Option<DatabaseChange<'_>>,
+        initialize: impl Future<Output = Result<Option<Report>>>,
     ) -> Result<RegistryRecord> {
         self.check(ready)?;
         let id = ready.tenant_id();
@@ -130,14 +132,21 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         attempt.finish(
             async {
                 let pending = registry
-                    .advance_pending(ready, Stage::Personalizing, Some(profile))
+                    .begin_pending_claim(ready, profile, migration)
                     .await?;
                 let result = within_central(registry.admission_verifier()?, async {
                     self.backend.personalize(id, profile).await?;
                     initialize.await
                 })
                 .await?;
+                let (result, report) = match result {
+                    Ok(report) => (Ok(()), report),
+                    Err(error) => (Err(error), None),
+                };
                 self.settle(&pending, result, Stage::Published).await?;
+                if let (Some(migration), Some(report)) = (migration, report) {
+                    migration.confirmed(&report).await;
+                }
                 registry
                     .get(id)
                     .await?
@@ -180,14 +189,17 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         attempt.finish(
             async {
                 let cleaning = registry.advance_pending(row, Stage::Cleaning, None).await?;
-                within_central(
+                let outcome = within_central(
                     registry.admission_verifier()?,
-                    self.backend.destroy(Removal(id)),
+                    destroy_database(&self.backend, id),
                 )
                 .await??;
                 registry
                     .advance_pending(&cleaning, Stage::Cleaned, None)
                     .await?;
+                DatabaseChange::allocation(id, cleaning.revision(), DatabaseOperation::Delete)
+                    .confirmed(&outcome)
+                    .await;
                 Ok(())
             }
             .await,
@@ -240,7 +252,7 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
         let id = expected.tenant_id();
         self.published(id).await?;
         self.registry()
-            .record_trusted_database_operation(
+            .record_effect(
                 expected,
                 operation,
                 DatabaseOperation::Migrate,
@@ -258,14 +270,19 @@ impl<'a, P: Provisioner> NativePool<'a, P> {
     ) -> Result<Recorded<()>> {
         let id = retired.tenant_id();
         self.published(id).await?;
-        self.registry()
-            .record_trusted_database_operation(
+        let result = self
+            .registry()
+            .record_effect(
                 retired,
                 operation,
                 DatabaseOperation::Delete,
-                self.backend.destroy(Removal(id)),
+                destroy_database(&self.backend, id),
             )
-            .await
+            .await?;
+        Ok(match result {
+            Recorded::Completed(_) => Recorded::Completed(()),
+            Recorded::AlreadyCompleted => Recorded::AlreadyCompleted,
+        })
     }
 }
 
@@ -282,9 +299,10 @@ impl NativePool<'_, crate::database::NativeServer> {
         let id = ready.tenant_id();
         let steps = migrations.for_target(self.admission.issuer(), id)?;
         let plan = Plan::fleet(steps, &[], Operation::Migrate, Mode::Apply)?;
-        self.claim_with(ready, profile, async {
-            self.backend.maintain(id, &plan).await?;
-            Ok(())
+        let migration =
+            DatabaseChange::allocation(id, ready.revision(), DatabaseOperation::Migrate);
+        self.claim_with(ready, profile, Some(migration), async {
+            self.backend.maintain(id, &plan).await.map(Some)
         })
         .await
     }

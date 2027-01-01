@@ -1,7 +1,7 @@
 # Tenancy events
 
 Register listeners with Laravel Rust’s `Application::configure().with_events(...)`.
-The event payloads are available from `stero_tenancy::events`, including in
+All 48 public events are available from `stero_tenancy::events`, including in
 builds with every database driver disabled. Automatic delivery requires an
 active Laravel application context. Standalone registry and execution calls
 still work outside that context.
@@ -82,7 +82,7 @@ async fn reject_reserved_tenant(event: Event<CreatingTenant>) -> laravel::Result
 | Change owner or primary status | `SavingDomain`, `UpdatingDomain` | `DomainUpdated`, `DomainSaved` |
 | Remove a binding | `DeletingDomain` | `DomainDeleted` |
 
-The domain payload has `domain: String`, `before: Option<DomainOwner>`,
+The domain payload has `name: String`, `before: Option<DomainOwner>`,
 and `after: Option<DomainOwner>`. Each owner has a typed `tenant` ID and a
 `primary` flag. Creation has no previous owner. Deletion has no next
 owner. An unchanged binding emits no events.
@@ -110,9 +110,12 @@ async fn domain_changed(event: Event<DomainUpdated>) {
 }
 ```
 
-These tables cover registry writes that use the event dispatch path.
-Fleet provisioning can activate domain bindings through a separate path.
-That activation currently emits no domain events.
+Fleet activation uses this same sequence when it publishes a tenant with
+a domain. Tenant and domain proposals run before physical preparation or
+personalization. A rejected binding prevents publication of both records. An
+idempotent replay of an active claim emits nothing. Native pending tenant
+publication creates a tenant without a domain and emits only the tenant
+sequence for that registry change.
 
 ### Delivery and failures
 
@@ -132,6 +135,69 @@ That activation currently emits no domain events.
   and concurrent batches may arrive out of commit order. Use durable
   application records for workflows that require reliable delivery. A
   listener failure alone is insufficient reason to replay a mutation.
+
+## Database operations
+
+| Operation | Before work | After confirmation |
+| --- | --- | --- |
+| Provision storage | `CreatingDatabase` | `DatabaseCreated` |
+| Apply migrations | `MigratingDatabase` | `DatabaseMigrated` |
+| Apply seeders | `SeedingDatabase` | `DatabaseSeeded` |
+| Apply supported down steps | `RollingBackDatabase` | `DatabaseRolledBack` |
+| Remove storage | `DeletingDatabase` | `DatabaseDeleted` |
+
+Each event carries `tenant: TenantId` and `target: DatabaseTarget`.
+`Registered` identifies the revision and optional durable operation UUID.
+`Allocation` identifies a slot version. Neither grants access. A trusted
+provisioner confirms structural work. Migration and seed confirmations
+require an applied report with matching changes for that tenant.
+
+- A preview, receipt replay, manual review or history compaction emits no
+  database pair. A proposal may yield an empty report and no confirmation.
+  A confirmed fresh run reports only the down and up steps it applied.
+  Laravel Rust 0.7 file migrations remain forward-only.
+- A proposal can veto work. Batch proposals run only for started targets.
+  Follow the receipt protocol for failed or interrupted operations. A
+  pending or unconfirmed receipt never certifies success.
+- Recorded work dispatches success only after settlement. A listener failure
+  cannot rewrite a receipt. Application-defined futures passed to
+  `record_trusted_database_operation` retain receipt-only behavior because
+  their return values provide no typed evidence of physical changes.
+- Fleet cleanup can succeed when an allocation is already absent. A
+  `DeletingDatabase` proposal can therefore settle without `DatabaseDeleted`.
+  Custom Fleet provisioners should call `permit.confirm_deleted()` in
+  `Provisioner::destroy` only after removing the owned database. The pool
+  waits for successful settlement before notifying listeners.
+
+## Fleet operations
+
+| Operation | Before work | After confirmation |
+| --- | --- | --- |
+| Enter maintenance | — | `TenantMaintenanceModeEnabled` |
+| Leave maintenance | — | `TenantMaintenanceModeDisabled` |
+| Prepare a pending tenant | `CreatingPendingTenant` | `PendingTenantCreated` |
+| Claim a prepared tenant | `PullingPendingTenant` | `PendingTenantPulled` |
+| Create a storage link | `CreatingStorageSymlink` | `StorageSymlinkCreated` |
+| Remove a storage link | `RemovingStorageSymlink` | `StorageSymlinkRemoved` |
+
+Maintenance events carry the tenant ID and committed registry `revision`.
+Repeated requests for the same state are silent. Pending and link events
+carry the tenant ID and slot `version` at the observed stage. Readiness
+confirms preparation. Recovery of a previously prepared slot skips creation
+notifications. Publication confirms a pull.
+
+For a native claim, `PullingPendingTenant`, `SavingTenant`, `CreatingTenant`
+and the optional `MigratingDatabase` proposal run before personalization.
+A veto leaves the same ready version available for retry. An interruption
+during personalization still requires offline reconciliation. Tenant and pull
+confirmations wait for publication.
+
+Link notifications apply to the pool that manages filesystem links.
+An ordinary proposal can reject a change. During mandatory purge a removal
+listener failure is reported and cleanup continues. A persisted link intent
+that matches the observed filesystem change can confirm an interrupted
+operation without repeating the physical change.
+Always use the registry and resource journals to determine recovery state.
 
 ## Tenant execution
 

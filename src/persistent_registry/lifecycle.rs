@@ -145,7 +145,17 @@ impl TenantMutation {
     }
 }
 
-async fn dispatch_committed(event: impl Send + Sync + 'static) {
+pub(crate) async fn proposal(event: impl Send + Sync + 'static) -> laravel::Result<()> {
+    if Context::current().is_some() {
+        event::dispatch(event).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn dispatch_committed(event: impl Send + Sync + 'static) {
+    if Context::current().is_none() {
+        return;
+    }
     // Keep listener errors and panics from turning a successful commit into a write error.
     let result = laravel::task::spawn(event::dispatch(event)).await;
     if let Err(error) = result
@@ -161,6 +171,14 @@ pub(super) async fn prepare(
     tx: &mut Transaction<'_>,
     events: &[Mutation],
 ) -> laravel::Result<()> {
+    dispatch_before(events).await?;
+    if observer.is_some() {
+        notify(observer, tx, events.to_vec()).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn dispatch_before(events: &[Mutation]) -> laravel::Result<()> {
     if Context::current().is_some() {
         for event in events {
             match event.clone() {
@@ -218,9 +236,6 @@ pub(super) async fn prepare(
                 }
             }
         }
-    }
-    if observer.is_some() {
-        notify(observer, tx, events.to_vec()).await?;
     }
     Ok(())
 }
@@ -305,15 +320,23 @@ impl SqliteRegistry {
         events: Vec<Mutation>,
     ) -> laravel::Result<()> {
         prepare(self.observer.as_ref(), tx, &events).await?;
-        if !events.is_empty() && Context::current().is_some() {
-            tx.after_commit(move || async move {
-                dispatch_after(events).await;
-                Ok(())
-            })
-            .await?;
-        }
-        Ok(())
+        after_commit(tx, events).await
     }
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) async fn after_commit(
+    tx: &mut Transaction<'_>,
+    events: Vec<Mutation>,
+) -> laravel::Result<()> {
+    if !events.is_empty() && Context::current().is_some() {
+        tx.after_commit(move || async move {
+            dispatch_after(events).await;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 impl NativeRegistry {

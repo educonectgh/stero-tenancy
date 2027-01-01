@@ -127,9 +127,39 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         AdmissionStore::acquire_execution(&registry, &owner, record.revision(), None),
     )
     .await??;
+    use crate::events::{TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled};
+    use laravel::{Application, config::Env, event::Event};
+    use std::sync::{Arc, Mutex};
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let changes = changes.clone();
+            move |events, _| {
+                let down = changes.clone();
+                events.listen(move |event: Event<TenantMaintenanceModeEnabled>| {
+                    let down = down.clone();
+                    async move {
+                        down.lock()
+                            .unwrap()
+                            .push((true, event.tenant.clone(), event.revision));
+                    }
+                });
+                events.listen(move |event: Event<TenantMaintenanceModeDisabled>| {
+                    let changes = changes.clone();
+                    async move {
+                        changes
+                            .lock()
+                            .unwrap()
+                            .push((false, event.tenant.clone(), event.revision));
+                    }
+                });
+            }
+        })
+        .create();
     let on = run_central(
         issuer.grant_central()?,
-        second.set_maintenance(record.revision(), true),
+        app.scope(async || second.set_maintenance(record.revision(), true).await),
     )
     .await??;
     assert_eq!(on.revision().number(), record.revision().number() + 1);
@@ -153,18 +183,28 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         Ok::<_, laravel::Error>(())
     })
     .await??;
-    let off = run_central(issuer.grant_central()?, async {
-        assert!(registry.in_maintenance(&active).await?);
-        assert!(
-            registry
-                .set_maintenance(record.revision(), false)
-                .await
-                .is_err()
-        );
-        assert_eq!(registry.set_maintenance(on.revision(), true).await?, on);
-        second.set_maintenance(on.revision(), false).await
-    })
+    let off = run_central(
+        issuer.grant_central()?,
+        app.scope(async || {
+            assert!(registry.in_maintenance(&active).await?);
+            assert!(
+                registry
+                    .set_maintenance(record.revision(), false)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(registry.set_maintenance(on.revision(), true).await?, on);
+            second.set_maintenance(on.revision(), false).await
+        }),
+    )
     .await??;
+    assert_eq!(
+        *changes.lock().unwrap(),
+        [
+            (true, active.clone(), on.revision().number()),
+            (false, active.clone(), off.revision().number()),
+        ]
+    );
     run_tenant(issuer.grant_tenant(owner.clone())?, async {
         let lease =
             AdmissionStore::acquire_execution(&registry, &owner, off.revision(), None).await?;

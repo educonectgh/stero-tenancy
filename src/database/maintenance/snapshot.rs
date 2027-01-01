@@ -189,12 +189,12 @@ impl TenantDatabases {
         let registry = fence.registry.legacy()?;
         let _guard = registry.lock_stopped_workers()?;
         let db = self.manager.connect(config)?;
-        recorded_fleet(
+        let (receipt, result) = recorded_target(
             registry,
-            &[&fence.revision],
+            &fence.revision,
             DatabaseOperation::Migrate,
-            async |central, receipts| {
-                let result = observed_transaction(registry, &db, async |tx| {
+            async || {
+                observed_transaction(registry, &db, async |tx| {
                     let empty = snapshot(tx, steps).await?;
                     if tx.schema().has_table(LEDGER).await?
                         || !empty.definitions.is_empty()
@@ -203,18 +203,25 @@ impl TenantDatabases {
                     {
                         return Err(ScopeError::Conflict.into());
                     }
-                    plan.run_steps(tx, &id.canonical_bytes()).await?;
+                    let report = plan.run_steps(tx, &id.canonical_bytes()).await?;
                     if snapshot(tx, steps).await? != expected {
                         return Err(ScopeError::Conflict.into());
                     }
-                    Ok(())
+                    Ok(Report {
+                        tenant: id.clone(),
+                        applied: report.applied,
+                        changes: report.changes,
+                    })
                 })
-                .await;
-                record_transaction_result(central, receipts[0], &result).await?;
-                Ok(result.and_then(|result| result))
+                .await
             },
         )
-        .await?
+        .await?;
+        drop(_guard);
+        DatabaseChange::registered(&fence.revision, Some(receipt), DatabaseOperation::Migrate)
+            .confirmed(&result?)
+            .await;
+        Ok(())
     }
 
     /// Authorize the complete catalog. Reject pending, missing, lagging or
@@ -258,7 +265,7 @@ impl TenantDatabases {
             })
             .await?;
         let revisions: Vec<_> = targets.iter().map(|(fence, _)| &fence.revision).collect();
-        recorded_fleet(registry, &revisions, DatabaseOperation::CompactHistory, async |central, receipts| {
+        recorded_fleet(registry, &revisions, DatabaseOperation::CompactHistory, false, async |central, receipts| {
             let mut error = check_compaction_fleet(central, &ids).await.err();
             for ((fence, config), receipt) in targets.iter().zip(receipts) {
                 if error.is_some() {

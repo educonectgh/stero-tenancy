@@ -1,4 +1,7 @@
 use super::*;
+use crate::events::{
+    CreatingStorageSymlink, RemovingStorageSymlink, StorageSymlinkCreated, StorageSymlinkRemoved,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purge {
@@ -180,7 +183,7 @@ impl<P: Provisioner> Pool<P> {
                 }
                 self.apply_link(tx, &row, id, on).await
             })
-            .await
+            .await?
     }
 
     async fn prepare_link(
@@ -190,6 +193,11 @@ impl<P: Provisioner> Pool<P> {
         id: &TenantId,
         on: bool,
     ) -> Result<()> {
+        let previous = tx
+            .query("SELECT enabled FROM tenancy_link_intents WHERE identity=?")
+            .bind(&row.identity)
+            .scalar::<i64>()
+            .await?;
         tx.query(
             "INSERT INTO tenancy_link_intents(identity,enabled) VALUES(?,?)
             ON CONFLICT(identity) DO UPDATE SET enabled=excluded.enabled",
@@ -200,7 +208,9 @@ impl<P: Provisioner> Pool<P> {
         .await?;
         // Reconcile a previous filesystem operation whose journal write failed
         // before applying or superseding its intent.
-        self.record_link(tx, row, self.disk.link_present(id)?).await
+        let present = self.disk.link_present(id)?;
+        self.record_link(tx, row, present, previous == Some(i64::from(present)))
+            .await
     }
 
     async fn apply_link(
@@ -209,7 +219,7 @@ impl<P: Provisioner> Pool<P> {
         row: &Slot,
         id: &TenantId,
         on: bool,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         // Take the registry write lock before touching the filesystem. A
         // rollback restores the intent for reconciliation on the next call.
         let matched = tx
@@ -225,16 +235,48 @@ impl<P: Provisioner> Pool<P> {
                 .scalar::<i64>()
                 .await?;
             return if other.is_none() && row.link == i64::from(on) {
-                Ok(())
+                Ok(Ok(()))
             } else {
                 Err(stale())
             };
         }
+        let changed = self.disk.link_present(id)? != on;
+        if changed {
+            let tenant = id.clone();
+            let version = row.version;
+            let proposal = if on {
+                self.disk.check_slot(id)?;
+                lifecycle::proposal(CreatingStorageSymlink { tenant, version }).await
+            } else {
+                let removing = RemovingStorageSymlink { tenant, version };
+                if row.stage == "purging" {
+                    // Mandatory cleanup has already been authorized and reserved.
+                    // Report listener failures without interrupting the purge.
+                    lifecycle::dispatch_committed(removing).await;
+                    Ok(())
+                } else {
+                    lifecycle::proposal(removing).await
+                }
+            };
+            // Commit removal of a rejected intent. Only interrupted physical
+            // work should leave an intent for later reconciliation.
+            if let Err(error) = proposal {
+                return Ok(Err(error));
+            }
+            self.registry.verifier().require_central()?;
+        }
         self.disk.set_link(id, on)?;
-        self.record_link(tx, row, on).await
+        self.record_link(tx, row, on, changed).await?;
+        Ok(Ok(()))
     }
 
-    async fn record_link(&self, tx: &mut Transaction<'_>, row: &Slot, on: bool) -> Result<()> {
+    async fn record_link(
+        &self,
+        tx: &mut Transaction<'_>,
+        row: &Slot,
+        on: bool,
+        confirmed: bool,
+    ) -> Result<()> {
         if row.link == i64::from(on) {
             return Ok(());
         }
@@ -248,11 +290,28 @@ impl<P: Provisioner> Pool<P> {
         } else {
             EventKind::Unlinked
         };
-        if row.stage == "purging" {
-            emit(tx, &row.id()?, event).await
+        let tenant = row.id()?;
+        let version = if row.stage == "purging" {
+            emit(tx, &tenant, event).await?;
+            row.version
         } else {
-            transition(tx, row, &row.stage, event).await
+            transition(tx, row, &row.stage, event).await?;
+            row.version
+                .checked_add(1)
+                .ok_or(RegistryError::RevisionExhausted)?
+        };
+        if !confirmed {
+            return Ok(());
         }
+        tx.after_commit(move || async move {
+            if on {
+                lifecycle::dispatch_committed(StorageSymlinkCreated { tenant, version }).await;
+            } else {
+                lifecycle::dispatch_committed(StorageSymlinkRemoved { tenant, version }).await;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Only unassigned resources can be selected for age-based removal.
@@ -280,11 +339,22 @@ impl<P: Provisioner> Pool<P> {
                         {
                             return Err(stale());
                         }
+                        DatabaseChange::allocation(
+                            &item.id,
+                            row.version,
+                            DatabaseOperation::Delete,
+                        )
+                        .before()
+                        .await?;
                         transition(tx, &row, "purging", EventKind::Purging).await?;
                         slot(tx, &self.config.name, &item.id).await
                     })
                     .await?;
-                self.destroy(row).await?;
+                let outcome = self.destroy(row).await?;
+                drop(_guard);
+                DatabaseChange::allocation(&item.id, item.version, DatabaseOperation::Delete)
+                    .confirmed(&outcome)
+                    .await;
             }
             selected.push(item.id);
         }
@@ -329,19 +399,26 @@ impl<P: Provisioner> Pool<P> {
                 if mode == Purge::Preview {
                     return Ok(None);
                 }
+                DatabaseChange::registered(expected, None, DatabaseOperation::Delete)
+                    .before()
+                    .await?;
                 transition(tx, &row, "purging", EventKind::Purging).await?;
                 Ok(Some(slot(tx, &self.config.name, id).await?))
             })
             .await?;
         if let Some(row) = row {
-            self.destroy(row).await?;
+            let outcome = self.destroy(row).await?;
+            drop(_guard);
+            DatabaseChange::registered(expected, None, DatabaseOperation::Delete)
+                .confirmed(&outcome)
+                .await;
         }
         Ok(())
     }
 
-    async fn destroy(&self, row: Slot) -> Result<()> {
+    async fn destroy(&self, row: Slot) -> Result<RemovalOutcome> {
         let id = row.id()?;
-        let outcome: Result<()> = async {
+        let outcome: Result<RemovalOutcome> = async {
             self.registry
                 .transact(async |tx| self.prepare_link(tx, &row, &id, false).await)
                 .await?;
@@ -350,15 +427,21 @@ impl<P: Provisioner> Pool<P> {
                     let current = slot(tx, &self.config.name, &id).await?;
                     self.apply_link(tx, &current, &id, false).await
                 })
-                .await?;
-            self.backend.destroy(Removal(&id)).await?;
+                .await??;
+            let removed = destroy_database(&self.backend, &id).await?;
             self.disk.delete_slot(&id)?;
-            Ok(())
+            Ok(removed)
         }
         .await;
         self.registry.transact(async |tx|{
-            if outcome.is_err(){return transition(tx,&row,"blocked",EventKind::Failed).await}
-            emit(tx,&id,EventKind::StorageDeleted).await?;
+            let Ok(effect) = &outcome else {
+                return transition(tx, &row, "blocked", EventKind::Failed).await;
+            };
+            // A vetoed reservation has no storage lifecycle to close. A
+            // recovered purge can still finish an earlier StorageCreated.
+            if effect.deleted || row.storage_created(tx).await? {
+                emit(tx,&id,EventKind::StorageDeleted).await?;
+            }
             transition(tx,&row,"purged",EventKind::Purged).await?;
             tx.query("UPDATE tenancy_slots SET external=NULL,domain=NULL,profile='{}',link=0 WHERE identity=?")
                 .bind(&row.identity).statement().await?;

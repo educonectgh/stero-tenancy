@@ -4,6 +4,21 @@ use super::*;
 use crate::durable::execution::{FailurePolicy, Outcome};
 use std::task::Poll;
 
+async fn confirm_changes(
+    revisions: &[&RegistryRevision],
+    operation: Operation,
+    receipts: &[Uuid],
+    results: &[(TenantId, Outcome<Report>)],
+) {
+    for ((revision, id), (_, outcome)) in revisions.iter().zip(receipts).zip(results) {
+        if let Outcome::Completed(report) = outcome {
+            DatabaseChange::registered(revision, Some(*id), operation.into())
+                .confirmed(report)
+                .await;
+        }
+    }
+}
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub struct ServerRun<'a> {
     pub targets: &'a [RegistryRevision],
@@ -61,7 +76,7 @@ impl ServerRun<'_> {
                 })
                 .await?;
             let revisions: Vec<_> = targets.iter().collect();
-            recorded_fleet(registry, &revisions, self.operation.into(), async |tx, receipts| {
+            let (results, ids) = recorded_fleet(registry, &revisions, self.operation.into(), false, async |tx, receipts| {
                     let mut output = Vec::new();
                     let mut stopped = false;
                     for ((chunk, reports), receipts) in targets.chunks(self.limit)
@@ -76,11 +91,17 @@ impl ServerRun<'_> {
                         let mut jobs: Vec<_> = chunk
                             .iter()
                             .zip(reports)
-                            .map(|(rev, report)| Some(Box::pin(async {
+                            .zip(receipts)
+                            .map(|((rev, report), receipt)| Some(Box::pin(async {
                                 let mut apply = Plan::new(
                                     self.migrations, self.seeders, self.operation, Mode::ConfirmDestructive
                                 )?;
                                 apply.reviewed = Some(&report.changes);
+                                if let Err(error) = DatabaseChange::registered(
+                                    rev, Some(*receipt), self.operation.into()
+                                ).before().await {
+                                    return Ok(Err(error));
+                                }
                                 run(rev, &apply).await
                             })))
                             .collect();
@@ -114,9 +135,12 @@ impl ServerRun<'_> {
                             output.push((rev.tenant_id().clone(), outcome));
                         }
                     }
-                    Ok(output)
+                    Ok((output, receipts.to_vec()))
                 })
-                .await
+                .await?;
+            drop(_guard);
+            confirm_changes(&revisions, self.operation, &ids, &results).await;
+            Ok(results)
         }
         .await;
         attempt.finish(result)
@@ -217,10 +241,11 @@ impl Preview<'_> {
         let result = async {
             let targets = targets?;
             let revisions: Vec<_> = targets.iter().map(|(fence, _)| &fence.revision).collect();
-            recorded_fleet(
+            let (results, ids) = recorded_fleet(
                 registry,
                 &revisions,
                 self.operation.into(),
+                false,
                 async |tx, receipts| {
                     let mut output = Vec::new();
                     let mut stop = false;
@@ -234,9 +259,20 @@ impl Preview<'_> {
                         }
                         let mut tasks: Vec<_> = wave
                             .iter()
-                            .map(|(fence, config)| {
+                            .zip(receipts)
+                            .map(|((fence, config), receipt)| {
                                 Some(Box::pin(async {
                                     let id = fence.revision.tenant_id();
+                                    if let Err(error) = DatabaseChange::registered(
+                                        &fence.revision,
+                                        Some(*receipt),
+                                        self.operation.into(),
+                                    )
+                                    .before()
+                                    .await
+                                    {
+                                        return Ok(Err(error));
+                                    }
                                     let connection = match catalog.manager.connect(config.clone()) {
                                         Ok(connection) => connection,
                                         Err(error) => return Ok(Err(error)),
@@ -280,10 +316,13 @@ impl Preview<'_> {
                             output.push((fence.revision.tenant_id().clone(), outcome));
                         }
                     }
-                    Ok(output)
+                    Ok((output, receipts.to_vec()))
                 },
             )
-            .await
+            .await?;
+            drop(_guard);
+            confirm_changes(&revisions, self.operation, &ids, &results).await;
+            Ok(results)
         }
         .await;
         attempt.finish(result)
