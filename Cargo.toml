@@ -4,6 +4,7 @@ version = "0.1.0-alpha.1"
 description = "Multi-tenancy for Laravel Rust with a central tenant registry, scoped execution and dedicated tenant databases"
 readme = "README.md"
 documentation = "https://docs.rs/stero-tenancy"
+repository = "https://github.com/educonectgh/stero-tenancy"
 keywords = ["laravel", "tenancy", "multitenancy", "multi-tenant", "tenant-isolation"]
 categories = ["web-programming", "database"]
 license = "MIT OR Apache-2.0"
