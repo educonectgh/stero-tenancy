@@ -13,7 +13,7 @@ case "$engine" in
 esac
 args=(--locked --no-default-features --features "$feature")
 graph=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none --format '{p}')
-root=$(cargo tree "${args[@]}" --depth 0 --format '{f}')
+root=$(cargo tree "${args[@]}" --edges normal --depth 0 --format '{f}')
 if [[ ,$root, == *,sqlite,* ]] || ! grep -Eq "^$required " <<<"$graph" ||
    grep -Eq "^(rusqlite|libsqlite3-sys|$forbidden) " <<<"$graph"; then
     echo "Unexpected database dependencies for $engine ($root)" >&2

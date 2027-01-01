@@ -128,7 +128,7 @@ pub(super) async fn guarded(
     keys: QueueKeys,
     pipeline: impl FnOnce(&crate::AuthorityVerifier) -> Result<Pipeline>,
     configure: impl FnOnce(&mut IdQueue) -> Result<()>,
-) -> Result<ConfiguredTenancyProvider> {
+) -> Result<(ConfiguredTenancyProvider, impl Fn() -> usize)> {
     let service = admission
         .central(async {
             let mut q = IdQueue::new(admission.runtime(), keys, "proof".into(), "proof".into())?;
@@ -138,7 +138,8 @@ pub(super) async fn guarded(
         })
         .await?;
     let transport = Arc::new(broker::Transport::default());
-    Ok(provider.extension(Facility::Queue, "proof", move |app, _| {
+    let probe = transport.clone();
+    let provider = provider.extension(Facility::Queue, "proof", move |app, _| {
         app.instance(service.clone());
         let service = service.clone();
         let transport = transport.clone();
@@ -150,7 +151,8 @@ pub(super) async fn guarded(
             async move { Ok(driver) }
         });
         Ok(())
-    }))
+    });
+    Ok((provider, move || probe.pending.lock().unwrap().len()))
 }
 
 struct Access;

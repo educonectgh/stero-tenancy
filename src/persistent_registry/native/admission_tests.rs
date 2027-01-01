@@ -1853,19 +1853,22 @@ async fn runtime(
         current_tenant,
         identification::*,
         lifecycle::Pipeline,
-        provider::{ConfiguredTenancyProvider, Facility, Selection},
+        provider::{ConfiguredTenancyProvider, Facility, RunPermission, Selection},
         queue::{IdQueue, JobScope, QueueKeys},
         require_central,
         resources::Store,
     };
     use laravel::{
         Application,
-        config::{Env, queue::ConnectionConfig as QueueConnection},
+        config::{Env, Section, queue::ConnectionConfig as QueueConnection},
         crypt::{Cipher, Encrypter},
         testing::{MakesConsoleRequests, MakesHttpRequests},
     };
     use std::{
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
     struct Membership;
@@ -1874,8 +1877,9 @@ async fn runtime(
             require_central()?;
             Ok(r.header("x-member") == Some("yes"))
         }
-        async fn central(&self, _: &laravel::http::Request) -> laravel::Result<bool> {
-            Ok(true)
+        async fn central(&self, r: &laravel::http::Request) -> laravel::Result<bool> {
+            require_central()?;
+            Ok(r.header("x-fixture-operator") == Some("central"))
         }
     }
     #[cfg(feature = "sqlite")]
@@ -1892,7 +1896,8 @@ async fn runtime(
         transport
     };
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let central_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let central_calls = Arc::new(AtomicUsize::new(0));
+    let central_requests = Arc::new(AtomicUsize::new(0));
     let disk = tempfile::tempdir()?;
     let lifecycle = Arc::new(Mutex::new(Vec::new()));
     #[cfg(feature = "sqlite")]
@@ -1978,7 +1983,7 @@ async fn runtime(
             let central = central.clone();
             async move {
                 require_central()?;
-                central.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                central.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
         })?;
@@ -1989,7 +1994,8 @@ async fn runtime(
         .queue("proof", "proof", keys, &transport, pipeline, configure)
         .await?;
     #[cfg(not(feature = "sqlite"))]
-    let provider = server::guarded(admission, provider, keys, pipeline, configure).await?;
+    let (provider, pending) =
+        server::guarded(admission, provider, keys, pipeline, configure).await?;
     #[cfg(feature = "sqlite")]
     let adapter = DatabaseAdapter::Sqlite;
     #[cfg(not(feature = "sqlite"))]
@@ -2030,13 +2036,20 @@ async fn runtime(
     use laravel::console::clap;
     #[derive(clap::Parser)]
     #[command(name = "school:report")]
-    struct Report;
+    struct Report {
+        #[arg(long)]
+        label: String,
+    }
     #[laravel::console::command]
     impl Report {
         async fn handle(
             self,
             db: laravel::container::Inject<crate::provider::ConfiguredTenantConnection>,
+            count: Section<AtomicUsize>,
         ) -> laravel::Result<u8> {
+            count.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(current_tenant()?.as_str(), "77");
+            assert_eq!(self.label, "daily");
             assert_eq!(
                 db.find::<Marker>("records", 1).await?.unwrap().marker,
                 "native"
@@ -2044,14 +2057,11 @@ async fn runtime(
             Ok(0)
         }
     }
-    settings
-        .reports
-        .permissions
-        .push(crate::provider::RunPermission::new::<Report>(
-            rustix::process::geteuid().as_raw(),
-            "77",
-            &[],
-        ));
+    let uid = rustix::process::geteuid().as_raw();
+    settings.reports.permissions = vec![
+        RunPermission::new::<Report>(uid, "77", &["--label", "daily"]),
+        RunPermission::new::<Report>(uid ^ 1, "77", &["--label", "private"]),
+    ];
     settings.identification = Some(Config {
         central: vec!["central.test".into()],
         routes: vec![
@@ -2114,6 +2124,7 @@ async fn runtime(
                 laravel::config::cache::StoreConfig::custom("tenant"),
             );
             c.set(settings);
+            c.set(AtomicUsize::new(0));
             c.database.default = "worker".into();
             c.database.connections.insert("worker".into(), worker);
             c.queue.default = "proof".into();
@@ -2126,6 +2137,7 @@ async fn runtime(
         .with_routing({
             let owner = owner.clone();
             let stale = stale.clone();
+            let requests = central_requests.clone();
             move |r, _| {
                 r.routes(move |router| {
                     router.get("/send", move || async move {
@@ -2170,6 +2182,7 @@ async fn runtime(
                         "ok"
                     });
                     router.get("/central", move || {
+                        requests.fetch_add(1, Ordering::SeqCst);
                         let owner = owner.clone();
                         let stale = stale.clone();
                         async move {
@@ -2231,12 +2244,37 @@ async fn runtime(
         .await?;
     #[cfg(not(feature = "sqlite"))]
     Box::pin(server::native_jobs(admission, owner, config)).await?;
-    app.command("tenancy:run --tenant 77 -- school:report")
+    // Each command is well-formed. Only the tenant, operator or arguments
+    // differ from an allowed rule. Reject before resolving a connection.
+    let reports = app.config().section::<AtomicUsize>();
+    for command in [
+        "tenancy:run --tenant stale-job -- school:report --label daily",
+        "tenancy:run --tenant 77 -- school:report --label private",
+        "tenancy:run --tenant 77 -- school:report --label unlisted",
+    ] {
+        let denied = app.command(command).await;
+        denied.assert_failed();
+        assert!(denied.error_output().contains("tenancy:run denied"));
+        assert_eq!(reports.load(Ordering::SeqCst), 0);
+        assert_eq!(current_tenant(), Err(crate::ScopeError::Missing));
+    }
+    app.command("tenancy:run --tenant 77 -- school:report --label daily")
         .await
         .assert_successful();
-    app.command("tenancy:run --tenant 77 -- school:report --denied")
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+
+    // Check before /send puts the first legitimate job on the queue.
+    let central = || app.get("/central").header("host", "central.test");
+    central().await.assert_not_found();
+    central()
+        .header("x-member", "yes")
+        .header("x-fixture-operator", "tenant")
         .await
-        .assert_failed();
+        .assert_not_found();
+    assert_eq!(central_requests.load(Ordering::SeqCst), 0);
+    assert!(facts.lock().unwrap().is_empty());
+    #[cfg(not(feature = "sqlite"))]
+    assert_eq!(pending(), 0);
     app.get("/send")
         .header("host", "school.test")
         .await
@@ -2246,10 +2284,15 @@ async fn runtime(
         .header("x-member", "yes")
         .await
         .assert_ok();
-    app.get("/central")
-        .header("host", "central.test")
+    #[cfg(not(feature = "sqlite"))]
+    let before_central = pending();
+    central()
+        .header("x-fixture-operator", "central")
         .await
         .assert_ok();
+    assert_eq!(central_requests.load(Ordering::SeqCst), 1);
+    #[cfg(not(feature = "sqlite"))]
+    assert!(pending() > before_central);
     app.scope(async || {
         assert!(
             laravel::resolve::<Store>()
@@ -2283,7 +2326,7 @@ async fn runtime(
             ("ack", 42, 2, Some(id.clone())),
         ]
     );
-    assert_eq!(central_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(central_calls.load(Ordering::SeqCst), 1);
     assert_eq!(*calls.lock().unwrap(), vec![id.clone(); 4]);
     use crate::lifecycle::Event::{Ended, Ending, Failed, Initializing, Ready};
     // Exhaustion runs inside the retry. Only the claimed projection enters tenant scope.
