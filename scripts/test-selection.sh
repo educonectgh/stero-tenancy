@@ -67,7 +67,10 @@ queue='durable_admission bootstrap recovery'
 everything='postgres mysql mariadb redis installer testing'
 
 check '' ''
-check '' testing tests/fixtures/testing/tenant/0001_users.rs
+for path in src/testing.rs src/testing/refresh.rs testing-macros/src/lib.rs testing-macros/Cargo.toml \
+    tests/tenant_testing.rs tests/tenant_testing/reuse.rs tests/fixtures/testing/tenant/0001_users.rs scripts/benchmark-tenancy.sh; do
+    check '' testing "$path"
+done
 for path in README.md .github/workflows/postgres.yml .husky/pre-push package.json \
     scripts/{affected,ci,verify,test-selection,test-hooks}.sh scripts/required-tests.txt \
     tests/support/{containers,native_admission,server_runtime}.sh examples/deployment_lab.sh; do

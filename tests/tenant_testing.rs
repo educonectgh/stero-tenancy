@@ -20,6 +20,8 @@ db::migrations!(fn failing = "tests/fixtures/testing/failing");
 
 #[path = "tenant_testing/credentials.rs"]
 mod credentials;
+#[path = "tenant_testing/reuse.rs"]
+mod reuse;
 #[path = "tenant_testing/workload.rs"]
 mod workload;
 
@@ -91,9 +93,12 @@ async fn show_student(
 
 mod app {
     use super::*;
+    use stero_tenancy::testing::RefreshTenancy;
+    pub static TENANCY: std::sync::LazyLock<RefreshTenancy> =
+        std::sync::LazyLock::new(|| RefreshTenancy::new(configure, central(), tenant()).unwrap());
 
     pub async fn testing() -> Result<TenancyTest> {
-        TenancyTest::new(configure, central(), tenant()).await
+        TENANCY.test().await
     }
 }
 
@@ -130,7 +135,10 @@ fn configure() -> ApplicationBuilder {
 }
 
 async fn schools() -> Result<(TenancyTest, TenantSnapshot, TenantSnapshot)> {
-    let app = app::testing().await?;
+    with_schools(app::testing().await?).await
+}
+
+async fn with_schools(app: TenancyTest) -> Result<(TenancyTest, TenantSnapshot, TenantSnapshot)> {
     let a = app.create_tenant_as("north".parse()?).await?.snapshot();
     let b = app.create_tenant_as("south".parse()?).await?.snapshot();
     Ok((app, a, b))
@@ -145,9 +153,8 @@ async fn seed(name: &str) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn teachers_cannot_access_another_school() -> Result<()> {
-    let app = app::testing().await?;
+#[stero_tenancy::testing::tenant_test]
+async fn teachers_cannot_access_another_school(app: TenancyTest) {
     let north = app.create_tenant().await?;
     let south = app.create_tenant().await?;
     let teacher = north.factory::<User>().create().await?;

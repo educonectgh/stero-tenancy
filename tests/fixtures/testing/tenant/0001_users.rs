@@ -1,6 +1,7 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    println!("Built tenant test schema");
     tx.schema()
         .create("users", |table| {
             table.id();

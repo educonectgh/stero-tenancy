@@ -8,7 +8,67 @@ as your regular Stero dependency. For a sibling checkout of this branch, add
 stero-tenancy = { path = "../stero-tenancy", features = ["testing"] }
 ```
 
-## First test
+## Reuse migrations across tests
+
+Declare the suite once in the test binary. This example uses the two
+migration directories from the application. Include related tests as
+modules of one integration test target so they share the same static.
+
+```rust
+use stero_tenancy::testing::{TestApp, tenant_test};
+
+mod app {
+    use laravel::{Application, db};
+    use std::sync::LazyLock;
+    use stero_tenancy::testing::RefreshTenancy;
+
+    db::migrations!(fn central = "database/migrations/central");
+    db::migrations!(fn tenant = "database/migrations/tenant");
+
+    pub static TENANCY: LazyLock<RefreshTenancy> = LazyLock::new(|| {
+        RefreshTenancy::new(Application::configure, central(), tenant()).unwrap()
+    });
+}
+
+#[tenant_test]
+async fn a_school_starts_empty(app: TestApp) {
+    use laravel::testing::InteractsWithDatabase;
+    let north = app.create_tenant().await?;
+    app.as_tenant(&north, async |school| {
+        school.assert_database_empty("students").await;
+        Ok(())
+    }).await
+}
+```
+
+Use your application's test-safe builder in place of `Application::configure`
+for routes and providers. The attribute uses Laravel's async test runner
+and injects a fixture from `crate::app::TENANCY`. Use
+`#[tenant_test(crate::support::SCHOOLS)]` for a different static or call
+`suite.test().await?` from an ordinary async test.
+
+Each suite owns a private temporary directory. Laravel builds a central
+database and a database for each typed tenant ID on first use. A concurrent
+test takes another numbered copy when one is busy. Keep fixture IDs stable
+across tests to reuse those copies. Generated IDs start at `tenant-1` in each
+test. A new process, a different suite or a new tenant ID starts a new pool
+or baseline. Separate Cargo integration binaries and isolated nextest
+processes cannot share this static.
+
+Laravel wraps each database in a rollback transaction. Application
+transactions use savepoints. The next test gets clean data, fresh services,
+an independent issuer, key, cache and session store. A retained connection
+can keep its slot busy until released. The temporary SQLite files are
+removed when a local suite and its handles drop or at normal process exit
+for static suites. Laravel manages its own temporary lock files.
+
+The pooled builder uses the suite directory as its base path to keep host
+schema dumps out. Use explicit paths for application assets. Avoid external
+side effects in migrations and keep per-test data in factories or seeders.
+For schema changes, explicit transaction control or tests requiring a real
+commit boundary, use the fresh mode below.
+
+## Fresh in-memory test
 
 Paste this into a Laravel Rust 0.7 integration test with Tokio test macros.
 The two empty migration sets give you a blank central database and a blank
@@ -79,9 +139,8 @@ returns 403 for a teacher from another school. Both schools have a user
 and a student with the same local IDs.
 
 ```rust
-#[tokio::test]
-async fn teachers_cannot_access_another_school() -> laravel::Result<()> {
-    let app = app::testing().await?;
+#[tenant_test]
+async fn teachers_cannot_access_another_school(app: TestApp) {
     let north = app.create_tenant().await?;
     let south = app.create_tenant().await?;
 
@@ -108,17 +167,6 @@ feature. Rust requires the trait implementation to live with the model.
 
 ```rust
 stero_tenancy::tenant_factories!(User, Student);
-```
-
-Define `app::testing()` in your application's test support module using
-your existing builder and migration functions.
-
-```rust
-pub async fn testing() -> laravel::Result<stero_tenancy::testing::TenancyTest> {
-    stero_tenancy::testing::TenancyTest::new(
-        configure, central_files(), school_files(),
-    ).await
-}
 ```
 
 The factory runs inside its school. Give the teacher a real membership
@@ -200,18 +248,17 @@ Run your seeder inside the same closure before making requests. The
 seed function and migration directories. Run it from this checkout with
 `cargo test --locked --features testing --test tenant_testing -- --skip workload::`.
 
-Each database runs its explicit migrations once and keeps its schema and
-rows across requests. Bind the fixture with `let mut app` and call
-`app.refresh().await?` between scenarios to
-rebuild central and invalidate every tenant handle. Dropping the fixture
-releases its applications. Scope exit restores the caller even on error,
-panic or cancellation. It does not roll back committed writes. A central
+Each fixture keeps its schema and rows across requests. Bind the fixture
+with `let mut app` and call `app.refresh().await?` between scenarios to
+replace central and invalidate every tenant handle. Scope exit restores
+the caller even on error, panic or cancellation. Committed changes remain
+visible within the test until the fixture is refreshed or dropped. A central
 scope can enter a tenant. Inside a tenant, only that same tenant may nest.
 
 ## Boundaries
 
 Use one fixture per test and synthetic data. Each Laravel application gets
-a private single-connection SQLite database in memory. This lets ordinary
+a private single-connection SQLite database. This lets ordinary
 models and HTTP handlers use Laravel's default connection. The low-level
 SQLite catalog alone cannot bind that connection for Laravel factories.
 Query and transaction hooks check the current scope. Keep raw driver
@@ -234,32 +281,43 @@ MySQL and MariaDB admission matrix with `bash tests/support/native_admission.sh`
 Run `scripts/benchmark-tenancy.sh` on Linux with GNU timeout. For a cold
 compile, set `CARGO_TARGET_DIR` to a fresh directory. The script times
 compilation separately and enforces 600 seconds for the test command.
-`TENANCY_TEST_THREADS` defaults to four.
+`TENANCY_TEST_THREADS` defaults to four. Run
+`TENANCY_BENCH_MODE=fresh scripts/benchmark-tenancy.sh` for the original
+in-memory setup with the same scenarios, assertions and thread count.
 
 ```text
-Each benchmark case
-    ├── Create a private authority and migrate central in memory
-    ├── Create North and South and migrate each database
-    ├── Seed records and reuse databases across requests
-    └── Drop applications and release databases
+One RefreshTenancy suite per test process
+    ├── Prepare each SQLite slot on first use
+    ├── Each test gets a private authority and applications
+    │   ├── Borrow central, North and South slots
+    │   ├── Seed records and process requests
+    │   └── Roll back changes and release slots
+    └── Remove the suite directory at process exit
 ```
 
-The 1,000 cases start with 3,000 fresh databases. In 100 refresh cases
-the test rebuilds central and recreates one school, for 3,200 database
-setups overall. The three credential integration tests run separately.
+The 1,000 cases borrow three databases each. In 100 refresh cases the
+test replaces central and recreates one school, for 3,200 leases overall.
+The script counts migration runs separately. The four credential
+integration tests run outside this benchmark.
 
 Rust reports ten scenarios for each of 100 fixture pairs. Each test creates
-its runtime, migrates three databases, seeds overlapping student IDs,
+its runtime, borrows three databases, seeds overlapping student IDs,
 checks both rows and drops the fixture. Scenarios cover parallel HTTP,
 authentication, central restoration, updates, deletes, escaped connections,
 nesting, unknown tenants, refresh and rollback. This measures throughput
 for a small schema. Larger application migrations will change the result.
 
 On Linux x86_64 with a Xeon Platinum 8573C, a four-CPU quota, four test
-threads and Rust 1.100.1, all 1,000 cases passed with zero failures in
-28.41 seconds. The timed Cargo command took 28.79 seconds including build
-checks. All 100 authentication cases used matching teacher and student
-IDs across schools. The earlier baseline before fluent requests compiled
+threads and Rust 1.100.1, both modes passed 1,000 cases with zero failures.
+
+| Mode | Central builds | Tenant builds | Test time | Timed Cargo command |
+|---|---:|---:|---:|---:|
+| Fresh | 1,100 | 2,100 | 26.90 s | 27.31 s |
+| Pooled | 5 | 9 | 18.30 s | 18.70 s |
+
+Concurrency and refresh timing affect the counts. All 100 authentication
+cases used matching teacher and student IDs across schools.
+The earlier baseline before fluent requests compiled
 into an empty target directory in 149.70 seconds with cached dependencies
 and debug information disabled
 (`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0`).

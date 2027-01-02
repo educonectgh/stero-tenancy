@@ -15,8 +15,9 @@ unchanged. Domain labels follow the hostname through reorder and transfer.
 Deleting a domain deletes its application data. Avoid storing tenant secrets there.
 
 For application tests, enable the development-only [tenant testing helper](docs/TESTING.md).
-Run factories, authenticated requests and database assertions against isolated
-in-memory schools without starting a database server.
+Use `#[tenant_test]` to reuse migrated SQLite databases across tests with
+automatic rollback. Factories, authenticated requests and database assertions
+run without a database server.
 
 ## How access works
 

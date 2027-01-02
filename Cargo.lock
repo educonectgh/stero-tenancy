@@ -3540,6 +3540,7 @@ dependencies = [
  "getrandom 0.4.4",
  "laravel-rust",
  "laravel-rust-database",
+ "libc",
  "percent-encoding",
  "proc-macro2",
  "rustix",
@@ -3547,6 +3548,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "stero-tenancy-test-macros",
  "subtle",
  "syn 2.0.119",
  "tempfile",
@@ -3556,6 +3558,14 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "stero-tenancy-test-macros"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

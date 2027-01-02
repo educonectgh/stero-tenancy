@@ -132,7 +132,10 @@ struct School {
 }
 
 async fn build() -> Result<(Application, School, School)> {
-    let world = TenancyTest::new(tenant_app, central(), tenant()).await?;
+    use stero_tenancy::testing::RefreshTenancy;
+    static HTTP: std::sync::LazyLock<RefreshTenancy> =
+        std::sync::LazyLock::new(|| RefreshTenancy::new(tenant_app, central(), tenant()).unwrap());
+    let world = HTTP.test().await?;
     let mut routers = HashMap::new();
     let mut seed_school = async |key: &str, host: &'static str| -> Result<School> {
         let school = world.create_tenant_as(key.parse()?).await?;
@@ -189,6 +192,34 @@ async fn sign_in(edge: &Application, school: &School, password: &str) -> TestRes
         .header("accept", "application/json")
         .json(json!({"email": school.email, "password": password}))
         .await
+}
+
+#[tokio::test]
+async fn fresh_clients_cannot_replay_a_previous_tests_credentials() -> Result<()> {
+    let (session, token) = {
+        let (edge, north, _) = build().await?;
+        let session = sign_in(&edge, &north, "fixture-password").await;
+        session.assert_no_content();
+        (session, north.token)
+    };
+    let (edge, north, _) = build().await?;
+    edge.get(WEB)
+        .header("host", NORTH)
+        .header("accept", "application/json")
+        .with_cookies_from(&session)
+        .await
+        .assert_unauthorized();
+    edge.get(API)
+        .header("host", NORTH)
+        .token(token)
+        .await
+        .assert_unauthorized();
+    edge.get(API)
+        .header("host", NORTH)
+        .token(&north.token)
+        .await
+        .assert_ok();
+    Ok(())
 }
 
 #[tokio::test]

@@ -28,9 +28,15 @@ use std::{
 
 type Configure = Arc<dyn Fn() -> ApplicationBuilder + Send + Sync>;
 
+mod refresh;
+pub use refresh::RefreshTenancy;
+pub use stero_tenancy_test_macros::tenant_test;
+pub type TestApp = TenancyTest;
+
 /// A disposable test world. Only explicitly supplied migrations run. The builder
 /// should register test-safe providers and routes without reading external secrets.
 pub struct TenancyTest {
+    pool: Option<Arc<refresh::Pool>>,
     configure: Configure,
     central_files: Migrations,
     tenant_files: Migrations,
@@ -49,24 +55,30 @@ impl TenancyTest {
     ) -> Result<Self> {
         TenantMigrations::Laravel(tenants.clone()).validate(Operation::Migrate, false)?;
         central.validate().map_err(std::io::Error::other)?;
-        Self::build(Arc::new(configure), central, tenants).await
+        Self::build(Arc::new(configure), central, tenants, None).await
     }
 
     async fn build(
         configure: Configure,
         central_files: Migrations,
         tenant_files: Migrations,
+        pool: Option<Arc<refresh::Pool>>,
     ) -> Result<Self> {
         let authority = Authority::new();
         let verifier = authority.verifier();
         let central = run_central(
             authority.grant_central()?,
-            application(&configure, "central", &central_files, move || {
-                verifier.require_central()
-            }),
+            application(
+                &configure,
+                "central",
+                &central_files,
+                pool.as_ref().map(|p| (p.clone(), p.central())),
+                move || verifier.require_central(),
+            ),
         )
         .await??;
         Ok(Self {
+            pool,
             configure,
             central_files,
             tenant_files,
@@ -83,6 +95,7 @@ impl TenancyTest {
             self.configure.clone(),
             self.central_files.clone(),
             self.tenant_files.clone(),
+            self.pool.clone(),
         )
         .await?;
         Ok(())
@@ -117,9 +130,16 @@ impl TenancyTest {
         let guard = owner.clone();
         let app = run_tenant(
             self.authority.grant_tenant(owner.clone())?,
-            application(&self.configure, "tenant", &self.tenant_files, move || {
-                guard.require_current()
-            }),
+            application(
+                &self.configure,
+                "tenant",
+                &self.tenant_files,
+                self.pool
+                    .as_ref()
+                    .map(|p| p.tenant(&id).map(|path| (p.clone(), path)))
+                    .transpose()?,
+                move || guard.require_current(),
+            ),
         )
         .await??;
         self.tenants
@@ -331,10 +351,13 @@ async fn application(
     configure: &Configure,
     name: &'static str,
     files: &Migrations,
+    slot: Option<(Arc<refresh::Pool>, std::path::PathBuf)>,
     check: impl Fn() -> std::result::Result<(), ScopeError> + Clone + Send + Sync + 'static,
 ) -> Result<Application> {
     // Laravel's for_testing reads .env. Replace the entire environment and
     // connection map, including any connections added by host configuration.
+    let (pool, slot) = slot.unzip();
+    let pooled = pool.is_some();
     let app = configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
@@ -350,7 +373,16 @@ async fn application(
         ]))
         .with_env("APP_KEY", Encrypter::generate_key(Cipher::Aes256Cbc))
         .with_config(move |config, _| {
-            let mut connection = ConnectionConfig::sqlite(SqliteOptions::new().in_memory(true));
+            let options = match slot {
+                Some(path) => {
+                    // Laravel also looks for on-disk schema dumps under the
+                    // base path. Never import the host's schema into a slot.
+                    config.app.base_path = path.parent().unwrap().to_owned();
+                    SqliteOptions::new().filename(path)
+                }
+                None => SqliteOptions::new().in_memory(true),
+            };
+            let mut connection = ConnectionConfig::sqlite(options);
             connection.max_connections = 1;
             connection.idle_timeout = None;
             connection.max_lifetime = None;
@@ -363,8 +395,27 @@ async fn application(
     app.boot().await?;
     let manager = app.resolve::<DatabaseManager>().await;
     let query = check.clone();
-    manager.before_executing(move |_| Ok(query()?));
+    manager.before_executing(move |_| {
+        // A cloned router or connection may outlive its test world.
+        let _keep_directory_alive = &pool;
+        Ok(query()?)
+    });
     manager.before_starting_transaction(move |_, _| Ok(check()?));
+    if pooled {
+        // Laravel's own slot lease, rollback transaction and nested savepoints.
+        // Only this role's explicit migration set may build the slot.
+        app.scope(async || {
+            laravel_migrations::db::migrations::refresh::refresh(
+                &manager,
+                files,
+                &Default::default(),
+                None,
+            )
+            .await
+        })
+        .await?;
+        return Ok(app);
+    }
     let connection = manager.connection(name)?;
     // The facade migrate command also discovers package and application migrations.
     // Use the same explicit-set runner as tenant maintenance instead.

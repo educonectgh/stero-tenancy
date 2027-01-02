@@ -6,8 +6,9 @@ The crate root exports `TenancyConfig`, `DatabaseAdapter` and
 provider alone in generated applications.
 
 The optional [testing module](testing.rs) builds isolated Laravel applications
-for the [tenant testing helper](../docs/TESTING.md). Its private authority
-and in-memory databases belong to a single test.
+for the [tenant testing helper](../docs/TESTING.md). Each test gets its
+own authority. [RefreshTenancy](testing/refresh.rs) shares prepared schemas
+through Laravel's transactional SQLite slots.
 
 ## Internal runtime
 

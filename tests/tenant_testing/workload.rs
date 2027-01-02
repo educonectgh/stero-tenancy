@@ -2,7 +2,11 @@
 use super::*;
 
 async fn scenario(case: &str, marker: &str) -> Result<()> {
-    let (mut app, a, b) = schools().await?;
+    let (mut app, a, b) = if std::env::var("TENANCY_BENCH_MODE").as_deref() == Ok("fresh") {
+        with_schools(TenancyTest::new(configure, central(), tenant()).await?).await?
+    } else {
+        schools().await?
+    };
     let north = format!("Ama-{marker}");
     let south = format!("Kofi-{marker}");
     let insert = async |owner: &TenantSnapshot, name: &str| {
