@@ -196,8 +196,10 @@ async fn installed_queue_requires_its_own_connection_and_defers_trusted_inputs()
         let app = Application::configure()
             .replace_env(Env::default())
             .with_config(move |config, _| {
-                let mut tenancy =
-                    TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(DatabaseAdapter::Sqlite);
+                let mut tenancy = TenancyConfig::text::<tenant::Tenant, domain::Domain>(
+                    DatabaseAdapter::Sqlite,
+                    tenant::Tenant::id_generation(),
+                );
                 if selected {
                     tenancy
                         .extensions
@@ -234,8 +236,9 @@ async fn explicit_console_cannot_shadow_configured_schema() {
             let app = Application::configure()
                 .replace_env(Env::default())
                 .with_config(|config, _| {
-                    config.set(TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(
+                    config.set(TenancyConfig::text::<tenant::Tenant, domain::Domain>(
                         DatabaseAdapter::Sqlite,
+                        tenant::Tenant::id_generation(),
                     ));
                 })
                 .with_providers(move |providers| {

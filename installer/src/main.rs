@@ -127,7 +127,15 @@ fn application_migration(source: &str, template: &str) -> bool {
     keys.split(';')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .all(|key| statements.any(|s| s == key))
+        .all(|key| {
+            statements.any(|s| {
+                s == key
+                    || (key == "table . id ()"
+                        && s.starts_with("table . ")
+                        && s.contains("(\"id\")")
+                        && (s.ends_with(". primary ()") || s.ends_with("increments (\"id\")")))
+            })
+        })
 }
 
 fn main() -> ExitCode {
@@ -646,25 +654,6 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 continue;
             }
             let application = path == CENTRAL[0].0 || path == CENTRAL[1].0;
-            let rendered;
-            let template = if application {
-                let column = if path == CENTRAL[0].0 {
-                    "id"
-                } else {
-                    "tenant_id"
-                };
-                let key = match choice.as_ref().map(|p| p.key.as_str()) {
-                    Some("signed") => format!("big_integer(\"{column}\")"),
-                    Some("unsigned") => format!("big_integer(\"{column}\").unsigned()"),
-                    Some("ulid") => format!("ulid(\"{column}\")"),
-                    Some("text") => format!("string(\"{column}\").length(256)"),
-                    _ => format!("uuid(\"{column}\")"),
-                };
-                rendered = template.replace(&format!("uuid(\"{column}\")"), &key);
-                rendered.as_str()
-            } else {
-                template
-            };
             if let Some(s) = read(&root, path)? {
                 if symbol == "migrate" {
                     if !(same_source(&s, template)
@@ -677,24 +666,19 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 } else {
                     source::check_published(&s, symbol, model)
                         .map_err(|e| at(Path::new(path), e))?;
-                    if model
-                        && !existing
-                        && choice
-                            .as_ref()
-                            .is_some_and(|p| !source::matches_key(&s, symbol, p.types().0))
-                    {
+                    if model && !source::matches_key(&s, symbol, "String") {
                         return Err(fail(
-                            "Existing model key needs review. Use --tenant-model and --domain-model for explicit bindings.",
+                            "Tenant and domain models must use String for their tenant key. Review existing models before continuing.",
                         ));
                     }
                 }
                 println!("  Preserve   {path}");
             } else {
-                let body = choice
-                    .as_ref()
-                    .filter(|_| model)
-                    .map(|p| p.model(template))
-                    .unwrap_or_else(|| template.into());
+                let body = match &choice {
+                    Some(plan) if symbol == "Tenant" => plan.render_generation(template,
+                        "IdGeneration::Builtin(stero_tenancy::persistent_registry::BuiltinIdGenerator::UuidV7)"),
+                    _ => template.into(),
+                };
                 files.put(path, None, body);
             }
         }

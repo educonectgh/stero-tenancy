@@ -921,10 +921,20 @@ async fn application_tenant_and_domain_ownership() -> laravel::Result<()> {
         let registry = StoreFormat::Identity
             .initialize(&protection, &issuer.verifier(), &config, &[])
             .await?;
-        let first =
-            TenantId::parse_key::<laravel::str::Uuid>("971ad30f-2614-4ba6-adb3-84c50469babc")?;
-        let second =
-            TenantId::parse_key::<laravel::str::Uuid>("971ad30f-2614-4ba6-adb3-84c50469babd")?;
+        let first: TenantId = "971ad30f-2614-4ba6-adb3-84c50469babc".parse()?;
+        let second: TenantId = "school-east".parse()?;
+        for invalid in [
+            TenantId::from_key(&42_i64)?,
+            "a".repeat(37).parse()?,
+            TenantId::parse_key::<laravel::str::Uuid>(first.as_str())?,
+        ] {
+            assert!(
+                registry
+                    .create(&invalid, &TenantMetadata::default())
+                    .await
+                    .is_err()
+            );
+        }
         db.query("INSERT INTO tenants (id,name) VALUES (?, 'school')")
             .bind(first.as_str())
             .statement()

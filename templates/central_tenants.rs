@@ -5,7 +5,7 @@ use laravel::db::Connection;
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     db.schema()
         .create("tenants", |table| {
-            table.uuid("id").primary();
+            table.string("id").length(36).primary();
         })
         .await?;
     Ok(())

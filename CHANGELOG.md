@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Generated tenants and domain references use string keys up to 36 characters.
+  Choose the format in `Tenant::id_generation()`. UUID v7 remains the default.
+- Removed `BuiltinIdGenerator::RandomInteger` and integer installer choices.
+  Direct UUID and ULID generators now return text identities. Review existing
+  typed registry bindings before upgrading. Existing records are never rekeyed automatically.
+
 ## 0.1.0-alpha.2
 
 - Run tenancy commands through the Laravel application and use the authorized

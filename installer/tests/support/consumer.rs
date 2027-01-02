@@ -479,7 +479,12 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     let ids: Vec<_> = listed
         .lines()
         .filter_map(|line| line.split_whitespace().next())
-        .filter(|id| id.starts_with("key:"))
+        .filter(|id| {
+            matches!(
+                *id,
+                "00000000-0000-4000-8000-000000000001" | "00000000-0000-4000-8000-000000000002"
+            )
+        })
         .collect();
     assert_eq!(ids.len(), 2);
     let implicit = run(&["tenancy:migrate"]);

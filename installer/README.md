@@ -77,13 +77,15 @@ run writes nothing. The wizard never requests a database password.
    connection name, PostgreSQL options and schema tuples. Use a separate
    restricted role per tenant. Existing providers must explicitly call
    `setup::schema_provider` for that mode.
-3. Choose UUID v7 (default), UUID v4, ULID, random integer, random string,
-   random hex, application-assigned or custom IDs. Generated model keys match
-   the policy. Use `--tenant-model` and `--domain-model` with paths under
+3. Choose UUID v7 (default), UUID v4, ULID, random string, random hex,
+   application-assigned or custom IDs. The installer sets the format in
+   `Tenant::id_generation()` in `src/models/tenant.rs`. UUIDs have 36 characters
+   with hyphens and ULIDs have 26. Both model keys use `String`. Use `--tenant-model` and `--domain-model` with paths under
    `crate::` to bind existing types. A custom generator can use the working
    example in `src/generators/tenant_id_generator.rs` with a configurable
    prefix and random suffix. Alternatively, supply a zero-argument factory
-   returning your `Arc<dyn TenantIdGenerator + Send + Sync>` and its key kind.
+   returning your `Arc<dyn TenantIdGenerator + Send + Sync>`. Return text IDs
+   of at most 36 characters including any prefix (18 random bytes for hex).
 4. Domain or subdomain is the default. Verify ownership before calling
    `setup::bind_verified_domains` with one primary hostname followed by
    aliases. Use `setup::primary_host` for outbound links. Register full DNS
@@ -347,9 +349,11 @@ the saved service configuration and existing migrations. It never removes
 tables or requires re-enrollment. If a previous combined migration already
 created these tables, retain its ledger entry and avoid duplicate DDL.
 
-Only `tenants` (typed primary key `id`) and `domains` (auto-incrementing `id`,
-foreign key `tenant_id` and unique `domain`) are customizable. Preserve the
-generated keys. Add columns and indexes in the create closures before first
+Only `tenants` and `domains` are customizable. Both `tenants.id` and
+`domains.tenant_id` are `VARCHAR(36)`. Keep the foreign key and unique hostname.
+The independent `domains.id` defaults to an auto-incrementing integer. If you
+choose a different primary key without a database default, supply the domain
+row before binding its hostname. Add columns and indexes in the create closures before first
 use or in later migrations. Leave package migrations and every internal
 tenancy table unchanged. See the [mapping and upgrade guide](../docs/NATIVE_CENTRAL_REGISTRY.md#application-records-and-upgrades-from-alpha2).
 Use a fresh central database for this alpha layout. Preserve existing files

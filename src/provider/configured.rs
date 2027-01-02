@@ -136,8 +136,20 @@ impl Tenancy {
 }
 
 impl TenancyConfig {
-    /// Bind the generated UUID models with UUIDv7 allocation and dedicated
-    /// tenant databases. Laravel supplies the central connection separately.
+    /// Generated applications store every tenant key as text, including UUIDs.
+    pub fn text<M, D>(adapter: DatabaseAdapter, generation: super::IdGeneration) -> Self
+    where
+        M: crate::TenantModel<Key = String> + 'static,
+        D: crate::TenantDomain<Key = String> + 'static,
+    {
+        Self::new(TenancyProfile::new::<M, D>(
+            adapter,
+            crate::TenantKeyKind::Text,
+            generation,
+        ))
+    }
+
+    /// Compatibility constructor for existing UUID-typed models.
     pub fn uuid<M, D>(adapter: DatabaseAdapter) -> Self
     where
         M: crate::TenantModel<Key = laravel::str::Uuid> + 'static,

@@ -111,7 +111,9 @@ fn reinstall_preserves_application_columns_and_indexes() {
         let path = root.join(format!("database/migrations/{name}.rs"));
         let original = fs::read_to_string(&path).unwrap();
         assert!(!original.contains("identity_hash"));
-        let custom = original.replace("|table| {", "|table| { table.string(\"label\").index();");
+        let custom = original
+            .replace("table.id();", "table.uuid(\"id\").primary();")
+            .replace("|table| {", "|table| { table.string(\"label\").index();");
         assert_ne!(original, custom);
         fs::write(&path, &custom).unwrap();
         success(install(root));
@@ -548,7 +550,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
         let registry = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
-        let id = TenantId::parse_key::<laravel::str::Uuid>("971ad30f-2614-4ba6-adb3-84c50469babc")?;
+        let id: TenantId = "971ad30f-2614-4ba6-adb3-84c50469babc".parse()?;
         let record = registry.create(&id, &TenantMetadata::default()).await?;
         let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
         let reopened = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
@@ -678,7 +680,7 @@ pub fn configure() -> ApplicationBuilder {
     assert!(!registered.contains("TenancyConsoleProvider"));
     assert!(registered.contains("routing.health"));
     let generated = fs::read_to_string(&config).unwrap();
-    assert!(generated.contains("TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)"));
+    assert!(generated.contains("TenancyConfig::text::<Tenant, Domain>("));
     assert_eq!(generated.matches("config.set(").count(), 1);
     for internal in [
         "CentralTenancy",

@@ -93,12 +93,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
                 assert!(opened.is_err());
                 assert!(protection.incident(&authority.verifier()).await?.is_some());
             } else {
-                opened?
-                    .create(
-                        &stero_tenancy::TenantId::parse_key::<laravel::str::Uuid>(&name)?,
-                        &Default::default(),
-                    )
-                    .await?;
+                opened?.create(&name.parse()?, &Default::default()).await?;
             }
             Ok::<_, laravel::Error>(())
         })
@@ -174,8 +169,9 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     );
     grants::grant(&db).await?;
     let protection = NativeProtection::provision(&journal, grants::writer(&owner)?)?;
-    let mut settings = TenancyConfig::uuid::<models::tenant::Tenant, models::domain::Domain>(
+    let mut settings = TenancyConfig::text::<models::tenant::Tenant, models::domain::Domain>(
         DatabaseAdapter::Sqlite,
+        models::tenant::Tenant::id_generation(),
     );
     settings.database.central_connection = Some("central".into());
     settings.database.central_adapter = Some(adapter);
@@ -217,7 +213,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
                 .await?,
             Some(2)
         );
-        let tenant = stero_tenancy::TenantId::parse_key::<laravel::str::Uuid>(FIRST)?;
+        let tenant = FIRST.parse()?;
         assert!(active.get(&tenant).await?.is_some());
         db.query("UPDATE tenancy_meta SET serial=12")
             .update()

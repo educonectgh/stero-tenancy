@@ -26,7 +26,7 @@ whether the caller may act for that tenant. Only then should it authorize a
 tenant operation. Central work, such as managing the registry, requires
 separate authorization.
 
-The generated configuration uses UUIDv7 tenant keys and dedicated SQLite
+The generated configuration uses UUIDv7 strings for tenant keys and dedicated SQLite
 databases. It starts with no authorized operators, tenant routes or command
 grants. Installing the provider alone gives nobody access to tenant data.
 
@@ -83,7 +83,7 @@ let central = ConnectionConfig::sqlite(
 );
 config.database.add_connection("central", central);
 
-let mut tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+let mut tenancy = TenancyConfig::text::<Tenant, Domain>(DatabaseAdapter::Sqlite, Tenant::id_generation());
 tenancy.database.central_connection = Some("central".into());
 tenancy.protection_directory = private.join("protection");
 tenancy.installation.install_uids = vec![1000];

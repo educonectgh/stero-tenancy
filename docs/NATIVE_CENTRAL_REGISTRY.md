@@ -308,7 +308,7 @@ migration or destructive changes.
 
 ## Public table names and registry identity
 
-- `tenants`: application records keyed by the configured `id`.
+- `tenants`: application records keyed by a string `id`.
 - `domains`: application records with a stable `id`, unique `domain` and
   `tenant_id` referencing `tenants.id`.
 - `tenancy_revisions`: canonical typed identity encoding, indexed identity digest,
@@ -426,7 +426,7 @@ and add fields and indexes in the create closures before the first migration,
 or use subsequent Laravel migrations. All other tenancy tables and migration
 bodies are package-owned. Keep registry credentials out of application models.
 
-Use the configured key type to convert `tenants.id` to a typed `TenantId`.
+Parse `tenants.id` as an unnamespaced text `TenantId` even when the value is a UUID or ULID.
 Authorized creation reuses the matching tenant or inserts its ID. Verified
 binding reuses a matching domain or inserts the hostname and tenant key.
 For required business fields without defaults, populate those rows first.
@@ -442,20 +442,24 @@ unapproved application row. Do not modify the protected tables manually.
 Grant the registry writer SELECT and INSERT on both application tables,
 UPDATE on `domains.tenant_id` and PostgreSQL USAGE on the domain ID sequence.
 Restrict application writes to business columns where possible.
-PostgreSQL and SQLite signed BIGINT storage limits unsigned keys to the signed range.
+Both tenant key columns are `VARCHAR(36)`. A change of generator format requires no column change.
 
 For an initialized alpha.2 store with protected `tenants` and `domains`:
 
 1. Stop all writers and workers. Back up and restore-test the database,
    migration ledger and protection journal together. Inventory custom columns,
    grants, referencing keys, revisions, retired records and ordered host ownership.
+   Continue only for unnamespaced text keys up to 36 characters. Typed UUID,
+   ULID, integer, namespaced or longer keys require a separate reviewed migration.
+   Do not truncate or stringify them in place. The registry digest includes the
+   identity kind and namespace.
 2. In a reviewed forward migration, rename the original tables in place to
    `tenancy_revisions` and `tenancy_domain_order` respectively.
    Verify all inbound keys, including leases, pending allocations and receipts.
    Reapply restricted writer grants on the new names. Keep the marker and
    journal unchanged. Never rerun enrollment or replay applied migration files.
 3. Create the application tables in that forward migration. Backfill
-   typed IDs from the authorized registry inventory, matching each domain by
+   text IDs from the authorized registry inventory, matching each domain by
    its original owner digest. Stop on key-type conflicts or duplicate hosts.
    Copy any business columns to the application tables and verify values before
    removing extras from the protected schema. Preserve retired records without
