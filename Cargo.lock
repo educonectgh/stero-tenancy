@@ -3540,6 +3540,7 @@ dependencies = [
  "getrandom 0.4.4",
  "laravel-rust",
  "laravel-rust-database",
+ "libc",
  "percent-encoding",
  "proc-macro2",
  "rustix",

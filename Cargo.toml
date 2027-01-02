@@ -15,7 +15,7 @@ include = [
     "/tests/support/native_writer.rs",
     "/tests/support/test_transport.rs",
     "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/installer/README.md",
-    "/docs/EVENTS.md",
+    "/docs/EVENTS.md", "/docs/TESTING.md",
     "/build.rs",
     "/Cargo.lock", "/LICENSE-MIT", "/LICENSE-APACHE",
 ]
@@ -38,6 +38,7 @@ required-features = ["installer"]
 
 [features]
 default = ["sqlite"]
+testing = ["sqlite", "dep:tempfile", "dep:libc"]
 installer = [
     "dep:dotenvy", "dep:proc-macro2", "dep:serde",
     "dep:sha2", "dep:syn", "dep:tempfile", "dep:toml_edit",
@@ -75,6 +76,7 @@ mysql = [
 ]
 
 [dependencies]
+libc = { version = "=0.2.192", optional = true }
 dotenvy = { version = "=0.15.7", optional = true }
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
 syn = { version = "=2.0.119", features = ["full", "visit"], optional = true }

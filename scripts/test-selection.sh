@@ -64,9 +64,13 @@ core="$sqlite authority typed_identity foundation lifecycle safety bootstrap pro
 http='http_tenancy identification domains automatic authority bootstrap'
 configured='configured_install configured_run'
 queue='durable_admission bootstrap recovery'
-everything='postgres mysql mariadb redis installer'
+everything='postgres mysql mariadb redis installer testing'
 
 check '' ''
+for path in src/testing.rs src/testing/refresh.rs \
+    tests/tenant_testing.rs tests/tenant_testing/reuse.rs tests/fixtures/testing/tenant/0001_users.rs scripts/benchmark-tenancy.sh; do
+    check '' testing "$path"
+done
 for path in README.md .github/workflows/postgres.yml .husky/pre-push package.json \
     scripts/{affected,ci,verify,test-selection,test-hooks}.sh scripts/required-tests.txt \
     tests/support/{containers,native_admission,server_runtime}.sh examples/deployment_lab.sh; do
