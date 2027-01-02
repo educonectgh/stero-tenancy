@@ -67,12 +67,28 @@ lock_cache() {
     flock 9
 }
 
+cargo_impact() {
+    local base=$1 path found=false
+    while IFS= read -r -d '' path; do
+        case "$path" in Cargo.toml|Cargo.lock|src/lib.rs) found=true ;; esac
+    done < "$scratch/paths"
+    $found || return 1
+    mkdir "$scratch/cargo-base" "$scratch/cargo-base/src"
+    for path in Cargo.toml Cargo.lock src/lib.rs; do
+        git show "$base:$path" > "$scratch/cargo-base/$path" || return 1
+    done
+}
+
 revision() {
+    local impact_base=
     local tree cache source
     tree=$(git rev-parse --verify "$1^{tree}")
     mode="$level $*"
     stage="exporting $tree"
-    if [[ $level == range ]]; then save_required_tests "$2"; fi
+    if [[ $level == range ]]; then
+        save_required_tests "$2"
+        if cargo_impact "$2" 2>/dev/null; then impact_base=$scratch/cargo-base; fi
+    fi
     lock_cache
     export_dir=$(mktemp -d "$cache/source.XXXXXXXX")
     trap 'status=$?; rm -rf -- "$export_dir"; finish "$status"; exit "$status"' EXIT
@@ -94,7 +110,7 @@ revision() {
             bash scripts/ci.sh full "$cache" "$tree" 2>&1 | tee "$cache/manual.log"
         else
             check_files worktree
-            bash scripts/ci.sh standard "$cache" "$scratch/paths" "$scratch/required-tests"
+            bash scripts/ci.sh standard "$cache" "$scratch/paths" "$scratch/required-tests" "${impact_base:-}"
         fi
     ) </dev/null 9>&-
     rm -rf -- "$export_dir"

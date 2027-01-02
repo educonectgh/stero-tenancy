@@ -2,6 +2,13 @@
 
 ## Local verification and Git workflow
 
+Outgoing Standard checks package creation when `Cargo.toml` or `Cargo.lock`
+changes. With Python 3.11+ available, it compares the two revisions and narrows
+provably isolated `testing` feature changes to the tenancy testing suite.
+Source-path selections still apply. Shared dependencies, other feature changes,
+and unavailable or inconclusive comparisons retain broad Standard. Full remains
+manual.
+
 Run `npm ci` in each clone. Confirm `git config --local core.hooksPath` prints `.husky/_`. Use Conventional Commits such as `fix(scope): reject stale leases`, including for merges and amendments. Husky adds `[skip ci]` when missing.
 
 - `./scripts/verify.sh quick` automatically checks staged content before commit.

@@ -12,6 +12,7 @@ git remote add origin "$dir/remote"
 mkdir .husky scripts
 cp "$root"/.husky/{pre-commit,commit-msg,pre-push} .husky/
 cp "$root"/scripts/{verify.sh,affected.sh,ci.sh,test-selection.sh,required-tests.txt} scripts/
+cp "$root/scripts/cargo-impact.py" scripts/
 mkdir -p tests/support
 cp "$root/tests/support/containers.sh" tests/support/
 "$root/node_modules/.bin/husky"

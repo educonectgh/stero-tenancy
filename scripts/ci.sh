@@ -164,9 +164,13 @@ tenant_testing() {
 }
 
 standard() {
-    check_selector "$@"
+    check_selector "${1:-}"
     source scripts/affected.sh
-    affected "$input"
+    affected "$input" "${2:-}"
+    if $package; then
+        step 'Package creation'
+        cargo package --locked --no-verify --allow-dirty
+    fi
     if [[ ${services[testing]:-} ]]; then tenant_testing; fi
     if (( ${#targets[@]} )); then
         step 'Affected package lint'
