@@ -11,7 +11,7 @@ git config user.email fixture@example.invalid
 git remote add origin "$dir/remote"
 mkdir .husky scripts
 cp "$root"/.husky/{pre-commit,commit-msg,pre-push} .husky/
-cp "$root"/scripts/{verify,affected,ci}.sh scripts/
+cp "$root"/scripts/{verify.sh,affected.sh,ci.sh,test-selection.sh,required-tests.txt} scripts/
 mkdir -p tests/support
 cp "$root/tests/support/containers.sh" tests/support/
 "$root/node_modules/.bin/husky"
@@ -21,6 +21,7 @@ mkdir "$dir/bin"
 printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$calls"' 'exit 23' > "$dir/bin/cargo"
 chmod +x "$dir/bin/cargo"
 ln -s cargo "$dir/bin/podman"
+ln -s cargo "$dir/bin/gh"
 export calls=$dir/calls PATH="$dir/bin:$PATH"
 git add .
 git commit -qm 'chore: fixture'
@@ -32,7 +33,44 @@ git commit -qm 'docs(readme): update' -m 'body'
 [[ $(git log -1 --format=%b) == body ]]
 git commit --amend --no-edit -q
 [[ $(git log -1 --format=%s) == 'docs(readme): update [skip ci]' ]]
-git push origin main
+git push origin main > "$dir/initial" 2>&1
+[[ $(grep -cx 'Selector checks passed' "$dir/initial") == 1 ]]
+
+# Quick reads the index. Outgoing Standard must test the committed scripts,
+# even if the working copy would fail. Stale untracked exports must disappear.
+echo 'if' >> scripts/affected.sh
+git add scripts/affected.sh
+git restore --worktree --source=HEAD scripts/affected.sh
+if ./scripts/verify.sh quick; then exit 1; fi
+echo '# verification edit' >> scripts/affected.sh
+git add scripts/affected.sh
+git commit -qm 'test: change verification only'
+echo 'exit 29' >> scripts/test-selection.sh
+if ./scripts/verify.sh standard; then exit 1; fi
+touch target/verify/range-source/stale
+git push origin main > "$dir/outgoing" 2>&1
+[[ $(grep -cx 'Selector checks passed' "$dir/outgoing") == 1 ]]
+test ! -e target/verify/range-source/stale
+git restore scripts/test-selection.sh
+# Two tips with identical trees and the same base need one verification.
+git commit -qm 'chore: same tree' --allow-empty
+base=$(git rev-parse HEAD~2)
+printf 'refs/heads/%s %s refs/heads/%s %s\n' \
+    a "$(git rev-parse HEAD)" a "$base" b "$(git rev-parse HEAD~)" b "$base" |
+    ./scripts/verify.sh push origin > "$dir/duplicate"
+[[ $(grep -cx 'Selector checks passed' "$dir/duplicate") == 1 ]]
+sed -i '1d' scripts/required-tests.txt
+if ./scripts/verify.sh standard; then exit 1; fi
+git restore scripts/required-tests.txt
+for row in 'bad suite filter' 'default suite' 'default domains feat_01_'; do
+    echo "$row" >> scripts/required-tests.txt
+    if bash scripts/test-selection.sh; then exit 1; fi
+    git restore scripts/required-tests.txt
+done
+echo 'docs only' >> README.md
+./scripts/verify.sh standard > "$dir/docs"
+if grep -q 'Selector checks passed' "$dir/docs"; then exit 1; fi
+git restore README.md
 test ! -e "$calls"
 mkdir src
 echo 'fn  bad() {}' > src/queue.rs
@@ -56,4 +94,45 @@ git commit -qm 'chore: move queue source'
 if ./scripts/verify.sh range HEAD HEAD~; then exit 1; fi
 test "$(wc -l < "$calls")" = 3
 grep -q 'clippy .*durable_admission' <(tail -1 "$calls")
+
+# Both families must reach Clippy before either continues. A failing PostgreSQL
+# worker must fail Standard, while the other worker finishes both flavors.
+export rendezvous=$dir/ready
+mkfifo "$rendezvous"
+cat > "$dir/bin/cargo" <<'STUB'
+#!/bin/sh
+set -eu
+echo "$*" >> "$calls"
+case "$*" in
+    'clippy --locked --features postgres '*) echo ready > "$rendezvous"; exit 23 ;;
+    'clippy --locked --features mysql '*) read -r _ < "$rendezvous" ;;
+    'test --locked --features mysql --test mysql_isolation -- --ignored') ;;
+    *) exit 24 ;;
+esac
+STUB
+rm "$dir/bin/podman"
+cat > "$dir/bin/podman" <<'STUB'
+#!/bin/sh
+set -eu
+case "$1" in
+    run) echo "fixture-$$" ;;
+    port) echo 127.0.0.1:12345 ;;
+    exec) exit 0 ;;
+    rm) echo "cleanup $*" >> "$calls" ;;
+    *) exit 24 ;;
+esac
+STUB
+chmod +x "$dir/bin/podman"
+echo 'echo "replica $1" >> "$calls"' > tests/support/test_mysql_replica.sh
+touch tests/support/enable_postgres_tls.sh
+printf '%s\0' tests/support/{enable_postgres_tls,test_mysql_replica}.sh > "$dir/paths"
+status=0
+timeout 15s bash scripts/ci.sh standard "$dir/cache" "$dir/paths" > "$dir/services" 2>&1 || status=$?
+[[ $status == 23 ]]
+[[ $(grep -cx 'Selector checks passed' "$dir/services") == 1 ]]
+[[ $(grep -c '^clippy --locked --features mysql ' "$calls") == 1 ]]
+grep -qx 'replica mysql' "$calls"
+grep -qx 'replica mariadb' "$calls"
+[[ $(grep -c '^cleanup ' "$calls") == 2 ]]
+test ! -e target/verify/passed
 echo 'Hook smoke tests passed'

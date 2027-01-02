@@ -49,31 +49,44 @@ quick() {
     check_files staged
 }
 
+# Keep the base outside the exported tree. A new branch can have an empty base.
+save_required_tests() {
+    local entry
+    entry=$(git ls-tree "$1" -- scripts/required-tests.txt)
+    : > "$scratch/required-tests"
+    if [[ -n $entry ]]; then
+        git show "$1:scripts/required-tests.txt" > "$scratch/required-tests"
+    fi
+}
+
+lock_cache() {
+    cache=$PWD/target/verify
+    mkdir -p "$cache"
+    # Exports and generated installer binaries must not change under another run.
+    exec 9>"$cache/lock"
+    flock 9
+}
+
 revision() {
-    local tree cache
+    local tree cache source
     tree=$(git rev-parse --verify "$1^{tree}")
     mode="$level $*"
     stage="exporting $tree"
-    cache=$PWD/target/verify
-    mkdir -p "$cache"
-    # Serialize access to the installer fixtures' shared target/debug binaries.
-    exec 9>"$cache/lock"
-    flock 9
+    if [[ $level == range ]]; then save_required_tests "$2"; fi
+    lock_cache
     export_dir=$(mktemp -d "$cache/source.XXXXXXXX")
     trap 'status=$?; rm -rf -- "$export_dir"; finish "$status"; exit "$status"' EXIT
     git archive "$tree" | tar -x -C "$export_dir"
-    source=$export_dir
-    if [[ $level == full ]]; then
-        # Keep Cargo's source paths and unchanged mtimes stable across runs.
-        # Refresh from Git and discard files left by an earlier run.
-        source=$cache/full-source
-        mkdir -p "$source"
-        rsync -rlpc --delete --exclude=/target -- "$export_dir/" "$source/"
-    fi
+    # Keep Cargo paths and unchanged mtimes stable. Refresh bytes and permissions
+    # from this exact tree, pruning deletions and leftovers from failed runs.
+    source=$cache/$level-source
+    [[ ! -L $source ]] || { echo "Refusing symlinked export: $source" >&2; exit 1; }
+    mkdir -p "$source"
+    rsync -rlpc --delete --exclude=/target -- "$export_dir/" "$source/"
     ln -sfnT "$PWD/target" "$source/target"
     stage="$level for $tree"
     (
-        unset $(git rev-parse --local-env-vars)
+        while IFS= read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
         # Husky prepends a relative Node bin path. Full uses only system tools.
         export PATH=${PATH#node_modules/.bin:}
         cd "$source"
@@ -81,7 +94,7 @@ revision() {
             bash scripts/ci.sh full "$cache" "$tree" 2>&1 | tee "$cache/manual.log"
         else
             check_files worktree
-            bash scripts/ci.sh standard "$cache" "$scratch/paths"
+            bash scripts/ci.sh standard "$cache" "$scratch/paths" "$scratch/required-tests"
         fi
     ) </dev/null 9>&-
     rm -rf -- "$export_dir"
@@ -95,7 +108,9 @@ case $mode in
         git diff --check HEAD
         { git diff --name-only -z --no-renames HEAD; git ls-files --others --exclude-standard -z; } > "$scratch/paths"
         check_files worktree
-        bash scripts/ci.sh standard "$PWD/target/verify" "$scratch/paths"
+        save_required_tests HEAD
+        lock_cache
+        bash scripts/ci.sh standard "$cache" "$scratch/paths" "$scratch/required-tests" 9>&-
         ;;
     full-timed) level=full; revision "${2:-HEAD}" ;;
     range)
@@ -110,14 +125,17 @@ case $mode in
         remote_name=${2:-origin}
         declare -A seen=()
         cat > "$scratch/refs"
-        while read -r ref oid remote old; do
+        while read -r ref oid _remote old; do
             [[ $oid =~ ^0+$ ]] && continue
             if [[ $old =~ ^0+$ ]]; then
                 # New branch. Compare with the fork point, or check the whole tree.
                 old=$(git merge-base "$oid" "refs/remotes/$remote_name/main" 2>/dev/null ||
                     git hash-object -t tree --stdin </dev/null)
             fi
-            key="$old:$oid"
+            # Distinct refs may carry identical before/after trees in one push.
+            base_tree=$(git rev-parse --verify "$old^{tree}")
+            tip_tree=$(git rev-parse --verify "$oid^{tree}")
+            key="$base_tree:$tip_tree"
             [[ ${seen[$key]:-} ]] && continue
             seen[$key]=1
             stage="Standard for $ref"

@@ -14,10 +14,11 @@ Use the smallest sufficient check during development. Avoid repeating checks unl
 
 Linux prerequisites include Bash, flock, GNU tools, rustup, SQLite CLI, OpenSSL, /usr/bin/psql, rootless Podman and authenticated gh for the pinned Laravel Rust v0.7.0 archive. Prepare the local caches once.
 
-Full uses rsync to refresh a stable export of the selected Git tree and jq to
-locate the compiled native test harness. The stable export
-preserves Cargo's build cache across runs while removing files outside the
-selected tree from the export.
+Outgoing Standard and manual Full use rsync to refresh separate stable exports
+of the selected Git tree. The verification lock protects exports and shared
+installer binaries. Unchanged files retain their timestamps for Cargo. Changed
+contents, mode changes and deletions follow the selected tree. Full uses jq to
+locate the compiled native test harness.
 Disposable application and SQLite files use the system temporary directory
 or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
 
@@ -30,8 +31,38 @@ on the minimum supported Rust 1.99.0 toolchain. All behavioral tests use
 Rust 1.100.1. The default test run covers both `sqlite` and `native-schema`
 because `sqlite` enables `native-schema`.
 Generated installer applications use a separate Cargo target directory from
-the test harness. Full uses separate caches for the concurrent PostgreSQL and
+the test harness. Both levels use separate caches for the concurrent PostgreSQL and
 MySQL-family stages.
+
+### Standard timing and selector checks
+
+Aim for 5–8 minutes on warm multi-service pushes. Cold builds and broad changes
+can take longer. Standard has no deadline that skips tests or turns a timeout
+into a pass. It always runs the selected checks, even on a warm build.
+After package checks and any installer setup, PostgreSQL, MySQL-family and
+Redis checks can overlap. MySQL and MariaDB run separately within one worker.
+All workers must finish successfully. The stage log shows elapsed seconds.
+
+Changes under `scripts/`, `.husky/`, support shell scripts and the deployment
+lab run the Bash selector tests once in Standard. They compare exact package
+and service selections and protect required filters against removal from the
+base. TLS or standby helper changes also run PostgreSQL. Replica helper
+changes run MySQL and MariaDB. Registry domain, URL and impersonation changes
+include the domains suite alongside the core authorization tests.
+
+For a local timing comparison, use the same nonempty outgoing range twice.
+Check that the printed selection includes the intended suites and services.
+The second run measures warm artifacts. A docs-only diff cannot measure
+database performance.
+
+```bash
+base=$(git merge-base HEAD origin/main)
+git diff --stat "$base" HEAD
+time ./scripts/verify.sh range HEAD "$base"
+time ./scripts/verify.sh range HEAD "$base"
+```
+
+### Preparing local caches
 
 ```sh
 rustup toolchain install 1.99.0
