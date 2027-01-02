@@ -153,8 +153,9 @@ async fn seed(name: &str) -> Result<()> {
     Ok(())
 }
 
-#[stero_tenancy::testing::tenant_test]
-async fn teachers_cannot_access_another_school(app: TenancyTest) {
+#[laravel::test]
+async fn teachers_cannot_access_another_school() -> Result<()> {
+    let app = app::TENANCY.test().await?;
     let north = app.create_tenant().await?;
     let south = app.create_tenant().await?;
     let teacher = north.factory::<User>().create().await?;

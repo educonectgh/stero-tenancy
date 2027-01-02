@@ -15,8 +15,6 @@ migration directories from the application. Include related tests as
 modules of one integration test target so they share the same static.
 
 ```rust
-use stero_tenancy::testing::{TestApp, tenant_test};
-
 mod app {
     use laravel::{Application, db};
     use std::sync::LazyLock;
@@ -30,9 +28,10 @@ mod app {
     });
 }
 
-#[tenant_test]
-async fn a_school_starts_empty(app: TestApp) {
+#[laravel::test]
+async fn a_school_starts_empty() -> laravel::Result<()> {
     use laravel::testing::InteractsWithDatabase;
+    let app = app::TENANCY.test().await?;
     let north = app.create_tenant().await?;
     app.as_tenant(&north, async |school| {
         school.assert_database_empty("students").await;
@@ -42,10 +41,8 @@ async fn a_school_starts_empty(app: TestApp) {
 ```
 
 Use your application's test-safe builder in place of `Application::configure`
-for routes and providers. The attribute uses Laravel's async test runner
-and injects a fixture from `crate::app::TENANCY`. Use
-`#[tenant_test(crate::support::SCHOOLS)]` for a different static or call
-`suite.test().await?` from an ordinary async test.
+for routes and providers. Call `suite.test().await?` from a Laravel test
+or an ordinary async test to create its fixture.
 
 Each suite owns a private temporary directory. Laravel builds a central
 database and a database for each typed tenant ID on first use. A concurrent
@@ -62,9 +59,10 @@ can keep its slot busy until released. The temporary SQLite files are
 removed when a local suite and its handles drop or at normal process exit
 for static suites. Laravel manages its own temporary lock files.
 
-The pooled builder uses the suite directory as its base path to keep host
-schema dumps out. Use explicit paths for application assets. Avoid external
-side effects in migrations and keep per-test data in factories or seeders.
+The fixture keeps the application's base path for assets and gives Laravel's
+database manager a private schema-dump lookup directory. The explicit fixture
+migrations run before application boot callbacks. Avoid external side effects
+in migrations and keep per-test data in factories or seeders.
 For schema changes, explicit transaction control or tests requiring a real
 commit boundary, use the fresh mode below.
 
@@ -139,8 +137,9 @@ returns 403 for a teacher from another school. Both schools have a user
 and a student with the same local IDs.
 
 ```rust
-#[tenant_test]
-async fn teachers_cannot_access_another_school(app: TestApp) {
+#[laravel::test]
+async fn teachers_cannot_access_another_school() -> laravel::Result<()> {
+    let app = app::TENANCY.test().await?;
     let north = app.create_tenant().await?;
     let south = app.create_tenant().await?;
 
@@ -307,7 +306,7 @@ authentication, central restoration, updates, deletes, escaped connections,
 nesting, unknown tenants, refresh and rollback. This measures throughput
 for a small schema. Larger application migrations will change the result.
 
-On Linux x86_64 with a Xeon Platinum 8573C, a four-CPU quota, four test
+The initial PR #98 run on Linux x86_64 with a Xeon Platinum 8573C, a four-CPU quota, four test
 threads and Rust 1.100.1, both modes passed 1,000 cases with zero failures.
 
 | Mode | Central builds | Tenant builds | Test time | Timed Cargo command |
@@ -321,3 +320,19 @@ The earlier baseline before fluent requests compiled
 into an empty target directory in 149.70 seconds with cached dependencies
 and debug information disabled
 (`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0`).
+
+### PR #98 review fixes, 2027-01-02
+
+Both modes passed 1,000 individually reported cases with zero failures on
+Linux x86_64, Intel Core i5-7200U, Rust 1.100.1 and four test threads.
+
+| Mode | Central builds | Tenant builds | Test time | Timed Cargo command |
+|---|---:|---:|---:|---:|
+| Fresh | 1,100 | 2,100 | 24.17 s | 24.66 s |
+| Pooled | 5 | 9 | 13.34 s | 14.44 s |
+
+Cold compilation took **315.93 seconds**, measured separately with
+`cargo test --locked --features testing --test tenant_testing --no-run`.
+The target directory was empty, dependency sources were cached, Cargo ran
+offline with four build jobs, and dev and test debug information was
+disabled. The fresh run reused the compiled test binary.

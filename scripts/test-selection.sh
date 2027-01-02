@@ -67,7 +67,7 @@ queue='durable_admission bootstrap recovery'
 everything='postgres mysql mariadb redis installer testing'
 
 check '' ''
-for path in src/testing.rs src/testing/refresh.rs testing-macros/src/lib.rs testing-macros/Cargo.toml \
+for path in src/testing.rs src/testing/refresh.rs \
     tests/tenant_testing.rs tests/tenant_testing/reuse.rs tests/fixtures/testing/tenant/0001_users.rs scripts/benchmark-tenancy.sh; do
     check '' testing "$path"
 done

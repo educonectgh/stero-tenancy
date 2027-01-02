@@ -50,7 +50,7 @@ transport is selected.
 ## Laravel Rust testing helper · #94
 
 The opt-in [testing feature](TESTING.md) supplies private SQLite applications
-with explicit central and tenant migrations. Seventeen focused tests cover scope
+with explicit central and tenant migrations. Eighteen focused tests cover scope
 restoration, connection guards, authentication, refresh and failed setup.
 The fluent request helper preserves the original teacher while selecting
 a destination school. Tests verify both directions with matching user
@@ -59,11 +59,14 @@ Four HTTP integration tests exercise hostname resolution, password login,
 session cookies and personal access tokens with matching IDs. Credential
 replay across the two hosts returned 401. Logout and revocation at one
 school preserved the other school's access.
-The `#[tenant_test]` attribute borrows a fixture from a `RefreshTenancy`
-suite. Tests verify rollback, recovery after cancellation and panic,
-and rejection of credentials from the previous test. The four-thread
-benchmark passed 1,000 cases in 18.30 seconds with 14 schema builds.
-Fresh mode passed the same cases in 26.90 seconds with 3,200 builds.
+A test borrows its fixture with `RefreshTenancy::test`. Laravel runs the
+guarded fixture migrations before application boot callbacks while preserving
+the application base path. Tests verify rollback, recovery after cancellation
+and panic, a clean retry after interrupted pooled provisioning, and rejection
+of credentials from the previous test. The pooled benchmark passed 1,000
+cases in 13.34 seconds with 14 schema builds. The separate cold compile
+took 315.93 seconds. See [benchmark results](TESTING.md#measuring-1000-cases)
+for the host, build settings and fresh run.
 Server-specific acceptance remains separate.
 
 ## Resource synchronization events · 2027-01-01

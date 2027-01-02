@@ -16,7 +16,6 @@ use laravel::{
     foundation::ApplicationBuilder,
     testing::{MakesHttpRequests, TestResponse},
 };
-use laravel_migrations::db::migrations::Migrator;
 use std::{
     collections::HashMap,
     ops::Deref,
@@ -30,8 +29,6 @@ type Configure = Arc<dyn Fn() -> ApplicationBuilder + Send + Sync>;
 
 mod refresh;
 pub use refresh::RefreshTenancy;
-pub use stero_tenancy_test_macros::tenant_test;
-pub type TestApp = TenancyTest;
 
 /// A disposable test world. Only explicitly supplied migrations run. The builder
 /// should register test-safe providers and routes without reading external secrets.
@@ -357,7 +354,19 @@ async fn application(
     // Laravel's for_testing reads .env. Replace the entire environment and
     // connection map, including any connections added by host configuration.
     let (pool, slot) = slot.unzip();
-    let pooled = pool.is_some();
+    // Give only the database manager a private schema-dump lookup directory.
+    // Keep the application's paths available to providers, routes and views.
+    let private_directory = if slot.is_none() {
+        Some(tempfile::tempdir()?)
+    } else {
+        None
+    };
+    let database_base = match (&slot, &private_directory) {
+        (Some(path), _) => path.parent().expect("slot has a private parent").to_owned(),
+        (_, Some(directory)) => directory.path().to_owned(),
+        _ => unreachable!(),
+    };
+    let files = files.clone();
     let app = configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "testing"),
@@ -374,12 +383,7 @@ async fn application(
         .with_env("APP_KEY", Encrypter::generate_key(Cipher::Aes256Cbc))
         .with_config(move |config, _| {
             let options = match slot {
-                Some(path) => {
-                    // Laravel also looks for on-disk schema dumps under the
-                    // base path. Never import the host's schema into a slot.
-                    config.app.base_path = path.parent().unwrap().to_owned();
-                    SqliteOptions::new().filename(path)
-                }
+                Some(path) => SqliteOptions::new().filename(path),
                 None => SqliteOptions::new().in_memory(true),
             };
             let mut connection = ConnectionConfig::sqlite(options);
@@ -391,42 +395,21 @@ async fn application(
             config.database.default = name.into();
             config.database.add_connection(name, connection);
         })
+        .with_services(move |services| {
+            let manager = DatabaseManager::new(&services.config().database, database_base);
+            let query = check.clone();
+            manager.before_executing(move |_| {
+                // A cloned router or connection may outlive its test world.
+                let _keep_directory_alive = (&pool, &private_directory);
+                Ok(query()?)
+            });
+            manager.before_starting_transaction(move |_, _| Ok(check()?));
+            services.instance(manager);
+            *services.migrations() = files;
+        })
+        .with_schema(Default::default())
+        .refresh_database()
         .try_create()?;
     app.boot().await?;
-    let manager = app.resolve::<DatabaseManager>().await;
-    let query = check.clone();
-    manager.before_executing(move |_| {
-        // A cloned router or connection may outlive its test world.
-        let _keep_directory_alive = &pool;
-        Ok(query()?)
-    });
-    manager.before_starting_transaction(move |_, _| Ok(check()?));
-    if pooled {
-        // Laravel's own slot lease, rollback transaction and nested savepoints.
-        // Only this role's explicit migration set may build the slot.
-        app.scope(async || {
-            laravel_migrations::db::migrations::refresh::refresh(
-                &manager,
-                files,
-                &Default::default(),
-                None,
-            )
-            .await
-        })
-        .await?;
-        return Ok(app);
-    }
-    let connection = manager.connection(name)?;
-    // The facade migrate command also discovers package and application migrations.
-    // Use the same explicit-set runner as tenant maintenance instead.
-    app.scope(async || {
-        Migrator {
-            connection,
-            migrations: files,
-        }
-        .migrate(|_| {})
-        .await
-    })
-    .await?;
     Ok(app)
 }

@@ -1,9 +1,75 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use stero_tenancy::testing::{RefreshTenancy, TestApp, tenant_test};
+use stero_tenancy::testing::RefreshTenancy;
 
 pub(crate) static BUILDS: AtomicUsize = AtomicUsize::new(0);
 db::migrations!(fn counted = "tests/fixtures/testing/count");
+db::migrations!(fn interrupted = "tests/fixtures/testing/interrupted");
+
+pub(crate) static PROVISIONING_BUILDS: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static PROVISIONING_PAUSED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+#[tokio::test]
+async fn pooled_provisioning_removes_partial_schema_on_retry() -> Result<()> {
+    let suite = RefreshTenancy::new(configure, central(), interrupted())?;
+    let app = suite.test().await?;
+    let id: stero_tenancy::TenantId = "north".parse()?;
+    let mut provisioning = Box::pin(app.create_tenant_as(id.clone()));
+    tokio::select! {
+        result = &mut provisioning => panic!("provisioning returned before interruption: {:?}", result.err()),
+        () = PROVISIONING_PAUSED.notified() => {}
+    }
+    drop(provisioning);
+    assert!(app.tenant(&id).is_err());
+
+    let school = app.create_tenant_as(id).await?;
+    app.as_tenant(&school, async |db| {
+        db.assert_database_empty("partial_records").await;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(PROVISIONING_BUILDS.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fixtures_boot_against_migrated_databases_and_keep_application_paths() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let application_path = project.path().to_owned();
+    let schema_path = application_path.join("database/schema");
+    std::fs::create_dir_all(&schema_path)?;
+    std::fs::write(
+        schema_path.join("central-schema.dump"),
+        "invalid fixture dump",
+    )?;
+    std::fs::write(
+        schema_path.join("tenant-schema.dump"),
+        "invalid fixture dump",
+    )?;
+    let configure = move || {
+        let path = application_path.clone();
+        let expected_path = path.clone();
+        configure()
+            .with_config(move |config, _| config.app.base_path = path)
+            .booted(move |_| async move {
+                assert_eq!(laravel::config().app.base_path, expected_path);
+                let connection = db::default_connection()?;
+                let table = if require_central().is_ok() {
+                    "schools"
+                } else {
+                    "students"
+                };
+                assert!(connection.schema().has_table(table).await?);
+                Ok::<_, laravel::Error>(())
+            })
+    };
+
+    let fresh = TenancyTest::new(configure.clone(), central(), tenant()).await?;
+    fresh.create_tenant().await?;
+    let suite = RefreshTenancy::new(configure, central(), tenant())?;
+    suite.test().await?.create_tenant().await?;
+    Ok(())
+}
 
 async fn database_file() -> Result<String> {
     Ok(db::default_connection()?
@@ -54,7 +120,7 @@ async fn overlapping_leases_of_the_same_school_are_private() -> Result<()> {
     let (first, second) = tokio::try_join!(suite.test(), suite.test())?;
     let (a, b) = tokio::try_join!(first.create_tenant(), second.create_tenant())?;
     assert_eq!(a.tenant_id(), b.tenant_id());
-    let visit = async |app: &TestApp, school: &TenantSnapshot, name: &str| {
+    let visit = async |app: &TenancyTest, school: &TenantSnapshot, name: &str| {
         app.as_tenant(school, async |db| {
             seed(name).await?;
             db.get("/student").await.assert_ok().assert_see(name);
@@ -65,13 +131,6 @@ async fn overlapping_leases_of_the_same_school_are_private() -> Result<()> {
     let (north, south) = tokio::try_join!(visit(&first, &a, "Ama"), visit(&second, &b, "Esi"))?;
     assert_ne!(north, south);
     assert!(first.as_tenant(&b, async |_| Ok(())).await.is_err());
-    Ok(())
-}
-
-#[tenant_test(crate::app::TENANCY)]
-async fn automatic_fixture_supports_explicit_suite(app: TestApp) -> Result<()> {
-    let tenant = app.create_tenant().await?;
-    assert_eq!(tenant.factory::<Student>().create().await?.id, 1);
     Ok(())
 }
 
