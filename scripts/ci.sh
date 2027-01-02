@@ -119,8 +119,10 @@ check_selector() {
 standard_services() {
     local engine pid status=0
     local -a workers=()
-    # Drain outstanding workers before the parent removes their temporary files.
-    trap 'if ((${#workers[@]})); then kill "${workers[@]}" 2>/dev/null || :; wait; fi; exit 143' TERM INT
+    # Give each worker a process group so cancellation reaches its commands.
+    # Drain workers before the parent removes their temporary files.
+    trap 'if ((${#workers[@]})); then kill -TERM -- "${workers[@]/#/-}" 2>/dev/null || :; wait; fi; exit 143' TERM INT
+    set -m
     # Each child owns its containers. Keep the two MySQL flavors sequential
     # so they can share one Clippy pass and the same installer build artifacts.
     for engine in postgres mysql redis; do
@@ -128,6 +130,7 @@ standard_services() {
             [[ $engine == mysql && ${services[mariadb]:-} ]] || continue
         fi
         (
+            set +m
             trap cleanup EXIT
             trap 'exit 143' TERM
             export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/$engine"
@@ -144,6 +147,7 @@ standard_services() {
         ) &
         workers+=("$!")
     done
+    set +m
     # Always collect every status, including an early failure followed by success.
     for pid in "${workers[@]}"; do
         wait "$pid" || status=$?

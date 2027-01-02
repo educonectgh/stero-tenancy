@@ -105,11 +105,11 @@ revision() {
 case $mode in
     quick) quick ;;
     standard)
+        lock_cache
         git diff --check HEAD
         { git diff --name-only -z --no-renames HEAD; git ls-files --others --exclude-standard -z; } > "$scratch/paths"
         check_files worktree
         save_required_tests HEAD
-        lock_cache
         bash scripts/ci.sh standard "$cache" "$scratch/paths" "$scratch/required-tests" 9>&-
         ;;
     full-timed) level=full; revision "${2:-HEAD}" ;;
