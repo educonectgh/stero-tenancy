@@ -323,17 +323,17 @@ fn exercise(root: &Path, server: bool) {
     assert!(!list.contains("tenancy:rollback"));
     success(run(&[
         "tenancy:make-migration",
-        "create_students_table",
+        "create_audit_log_table",
         "--model",
     ]));
-    assert!(root.join("src/models/student.rs").is_file());
+    assert!(root.join("src/models/audit_log.rs").is_file());
     let tenant = root.join("database/migrations/tenant");
     let migration = fs::read_dir(&tenant)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
             path.to_string_lossy()
-                .ends_with("_create_students_table.rs")
+                .ends_with("_create_audit_log_table.rs")
         })
         .unwrap();
     assert!(
@@ -342,8 +342,6 @@ fn exercise(root: &Path, server: bool) {
             .join(migration.file_name().unwrap())
             .exists()
     );
-    // Keep the existing school migration counts independent of this generator check.
-    fs::remove_file(migration).unwrap();
     let unavailable = run(&["tenancy:migrate", "--all"]);
     assert!(!unavailable.status.success());
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
@@ -479,9 +477,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     );
     success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
     let changes = if root.join("src/lib.rs").exists() {
-        3
+        4
     } else {
-        1
+        2
     };
     for count in [changes, 0] {
         let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));
