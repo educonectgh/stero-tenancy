@@ -314,6 +314,24 @@ fn exercise(root: &Path, server: bool) {
             .unwrap()
     };
     build();
+    let standalone = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_stero-tenancy"))
+            .args(args)
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", super::fixture_target())
+            .output()
+            .unwrap()
+    };
+    let commands = success(standalone(&["list"]));
+    assert!(commands.contains("tenancy:skills") && commands.contains("tenancy:migrate"));
+    assert_eq!(
+        success(standalone(&["-n", "tenancy:fleet", "--help"])),
+        // The fixture copies the app to "artisan". Cargo runs its manifest name.
+        success(run(&["-n", "tenancy:fleet", "--help"])).replace(
+            "Usage: artisan ",
+            &format!("Usage: {} ", fixture_name(root))
+        )
+    );
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
@@ -425,8 +443,11 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     let protection = root.join("private/protection");
     let install = || run(&["tenancy:install"]);
     let missing = install();
+    let forwarded = standalone(&["tenancy:install", "--app"]);
+    assert_eq!(forwarded.status.code(), missing.status.code());
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("migrate --database central"));
+    assert!(forwarded.stderr.ends_with(&missing.stderr));
     assert!(!protection.exists());
     for pass in 0..2 {
         success(run(&["migrate", "--database", "central", "--force"]));
@@ -444,7 +465,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     assert!(!install().status.success());
     assert!(!protection.join("state").exists());
     fs::remove_dir(&protection).unwrap();
-    success(install());
+    success(standalone(&["tenancy:install", "--app"]));
     let state = protection.join("state");
     let evidence = fs::read(&state).unwrap();
     success(install());
@@ -462,6 +483,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         .collect();
     assert_eq!(ids.len(), 2);
     let implicit = run(&["tenancy:migrate"]);
+    let forwarded = standalone(&["tenancy:migrate"]);
+    assert_eq!(implicit.status.code(), forwarded.status.code());
+    assert!(forwarded.stderr.ends_with(&implicit.stderr));
     let explicit = run(&["tenancy:migrate", "--all"]);
     assert!(!explicit.status.success());
     assert_eq!(implicit.status.code(), explicit.status.code());
@@ -471,7 +495,12 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             .status
             .success()
     );
-    success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
+    success(standalone(&[
+        "tenancy:migrate",
+        "--tenant",
+        ids[0],
+        "--preview",
+    ]));
     let changes = if root.join("src/lib.rs").exists() {
         4
     } else {
@@ -492,6 +521,25 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             .success()
     );
     test("verify_schools");
+    if !server && !root.join("src/lib.rs").exists() {
+        let nested = success(standalone(&[
+            "tenancy:run",
+            "--tenant",
+            "00000000-0000-4000-8000-000000000001",
+            "--",
+            "school:report",
+        ]));
+        assert!(nested.contains("school-a-only"));
+        test("prepare_partial_fixture");
+        let partial = standalone(&["tenancy:migrate"]);
+        let output = String::from_utf8_lossy(&partial.stdout);
+        assert_eq!(partial.status.code(), Some(1), "{output}");
+        assert!(
+            output.contains("0 changes") && output.contains("migration failed"),
+            "{output} {}",
+            String::from_utf8_lossy(&partial.stderr)
+        );
+    }
     if root.join("src/lib.rs").exists() {
         test("installed_service_inputs");
         test("school_http_and_jobs");

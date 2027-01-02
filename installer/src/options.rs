@@ -9,7 +9,11 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Configure tenancy in a Laravel Rust application")]
+#[command(
+    version,
+    about = "Configure tenancy in a Laravel Rust application",
+    after_help = "Run stero-tenancy list in a trusted Laravel project to discover app commands. Use tenancy:install --app for protected registry installation."
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Action,

@@ -1,5 +1,6 @@
 //! Run independently of the host, including before its first provider boot.
 mod options;
+mod project;
 mod render;
 mod skills;
 mod source;
@@ -85,6 +86,12 @@ fn same_source(a: &str, b: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    if let Some(result) = project::dispatch(std::env::args_os().skip(1).collect()) {
+        return result.unwrap_or_else(|error| {
+            eprintln!("stero-tenancy: {error}");
+            ExitCode::FAILURE
+        });
+    }
     let result = match Cli::parse().command {
         Action::Install(a)
             if !a.yes
@@ -127,7 +134,7 @@ impl Install {
     }
 }
 
-fn check_manifest(root: &Path, ensure_features: bool) -> io::Result<Option<&'static str>> {
+fn application_package(root: &Path) -> io::Result<Value> {
     let manifest = root.join("Cargo.toml");
     let result = Command::new("cargo")
         .current_dir(root)
@@ -157,6 +164,10 @@ fn check_manifest(root: &Path, ensure_features: bool) -> io::Result<Option<&'sta
         .ok_or_else(|| {
             io::Error::other("unsupported layout: select the application package directory")
         })?;
+    Ok(package.clone())
+}
+
+fn check_manifest(package: &Value, ensure_features: bool) -> io::Result<Option<&'static str>> {
     let mut adapter = None;
     for name in ["laravel-rust", "stero-tenancy"] {
         let declared = package["dependencies"].as_array().and_then(|deps| {
@@ -383,7 +394,10 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         && !args.dry_run
         && args.choices == Default::default()
         && args.extension.is_empty();
-    let adapter = check_manifest(&root, existing || plain && pending.is_none())?;
+    let adapter = check_manifest(
+        &application_package(&root)?,
+        existing || plain && pending.is_none(),
+    )?;
     check_migration_layout(&root)?;
     let (entry, function) = if read(&root, "src/app.rs")?.is_some() {
         ("src/app.rs", "configure")

@@ -152,7 +152,12 @@ impl Operator for Schools {
         }
         match name {
             "list" => args == ["active"] && tenant.is_none_or(|t| t == &id(A) || t == &id(B)),
-            "migrate" => tenant == Some(&id(A)) && (args.is_empty() || args == ["--preview"]),
+            "migrate" => {
+                let partial_fixture =
+                    cfg!(not(feature = "servers")) && root().join("partial-fixture").is_file();
+                (tenant == Some(&id(A)) || (partial_fixture && tenant == Some(&id(B))))
+                    && (args.is_empty() || args == ["--preview"])
+            }
             _ => false,
         }
     }
@@ -217,6 +222,19 @@ pub fn operations(
 async fn prepare_schools() -> Result<()> {
     #[cfg(feature = "servers")]
     servers::prepare().await?;
+    Ok(())
+}
+
+#[cfg(all(test, not(feature = "servers")))]
+#[tokio::test]
+async fn prepare_partial_fixture() -> Result<()> {
+    // Only after the isolation checks, simulate a conflicting table on B.
+    let db = DatabaseManager::new(&Database::default(), ".").connect(sqlite(file(B)))?;
+    db.query("CREATE TABLE records (id INTEGER PRIMARY KEY)")
+        .statement()
+        .await?;
+    db.close().await;
+    std::fs::write(root().join("partial-fixture"), [])?;
     Ok(())
 }
 

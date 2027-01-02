@@ -100,6 +100,21 @@ fn assert_install_generates_files(features: &str) {
 }
 
 #[test]
+fn standalone_rejects_missing_application() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_stero-tenancy"))
+            .arg(command)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert!(success(run("list")).contains("tenancy:install"));
+    assert!(!run("tenancy:migrate").status.success());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn inertia_alone_does_not_enable_tenancy_database_support() {
     assert_install_requires_sqlite(r#""inertia""#);
 }

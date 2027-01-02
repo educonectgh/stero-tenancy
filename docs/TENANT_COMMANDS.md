@@ -1,9 +1,20 @@
 # Tenant commands
 
+In a trusted application root, run `stero-tenancy list` or
+`stero-tenancy tenancy:migrate --preview`. The launcher uses
+`cargo run --locked` so project commands inherit the application's Cargo
+configuration, provider, enabled features and authorization. Cargo may print
+build diagnostics on stderr. The host needs a current Cargo.lock and a default
+binary. Listing and help can compile and boot the application. Never run them
+in an untrusted checkout.
+
+Use `stero-tenancy tenancy:install` for source publication and
+`stero-tenancy tenancy:install --app` for protected registry installation.
 Register the generated provider once. The source installer publishes files.
-Run `migrate --database central` and then `tenancy:install` as the authorized
-operator to initialize or verify the protected native registry. Tenant access
-still requires application authorization.
+Run the app's `migrate --database central` and then run
+`stero-tenancy tenancy:install --app` as the authorized operator to initialize
+or verify the protected native registry. Tenant access still requires
+application authorization.
 
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.

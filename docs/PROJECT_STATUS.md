@@ -1,5 +1,13 @@
 # Project status
 
+## Standalone tenant commands
+
+PR #97 forwards project commands through the application's locked Cargo run.
+Bare `tenancy:install` publishes source files. Use `tenancy:install --app`
+for authorized registry setup. The standalone SQLite fixture covers
+successful setup, denied migration and partial fleet failure.
+See [tenant commands](TENANT_COMMANDS.md).
+
 ## PR #82 follow-up · 2027-01-01
 
 The guarded typed tenant cache replaces the native Laravel cache-driver
