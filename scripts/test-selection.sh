@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 selector=$PWD/scripts/affected.sh
+classifier=$PWD/scripts/cargo-impact.py
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 
@@ -22,7 +23,8 @@ fi
 
 # Keep root-existence and deletion cases independent of the developer's tree.
 cd "$fixture"
-mkdir tests
+mkdir tests scripts src base
+cp "$classifier" scripts/cargo-impact.py
 touch tests/authority.rs tests/domains.rs
 check() (
     local expected=$1 engines=$2
@@ -119,4 +121,43 @@ for path in Cargo.toml Cargo.lock src/unmapped.rs tests/deleted.rs; do
     check --tests "$everything" "$path"
 done
 check --tests "$everything" src/secrets.rs Cargo.toml
+
+if command -v python3 >/dev/null && python3 -c 'import tomllib' 2>/dev/null; then
+    mkdir base/src
+    touch base/src/lib.rs
+    cp base/src/lib.rs src/lib.rs
+    cat > base/Cargo.toml <<'EOF'
+[package]
+name = "fixture"
+[features]
+default = []
+EOF
+    cat > base/Cargo.lock <<'EOF'
+version = 4
+[[package]]
+name = "fixture"
+version = "0.1.0"
+EOF
+    cp base/Cargo.toml Cargo.toml
+    printf 'testing = []\n' >> Cargo.toml
+    cp base/Cargo.lock Cargo.lock
+    printf '#[cfg(feature = "testing")]\npub mod testing;\n' > src/lib.rs
+    check_cargo() (
+        source "$selector"
+        printf '%s\0' Cargo.toml Cargo.lock src/lib.rs > paths
+        affected paths base > plan
+        trap 'cat plan >&2' ERR
+        $package
+        [[ $all == "$1" ]]
+        if ! $all; then
+            [[ ${!services[*]} == testing && ${#targets[@]} == 0 ]]
+        fi
+    )
+    check_cargo false
+    printf 'installer = ["testing"]\n' >> Cargo.toml
+    check_cargo true
+    sed -i '$d' Cargo.toml
+    printf '\n[[package]]\nname = "changed-shared-dependency"\nversion = "1.0.0"\n' >> Cargo.lock
+    check_cargo true
+fi
 echo 'Selector checks passed'

@@ -2,6 +2,7 @@
 # Keep service selection separate from the package test targets.
 declare -A suites=() services=()
 all=false
+package=false
 select_tests() { for suite in "$@"; do suites[$suite]=1; done; }
 service() { for engine in "$@"; do services[$engine]=1; done; }
 sqlite_tests() {
@@ -12,8 +13,18 @@ core_tests() {
     select_tests authority typed_identity foundation lifecycle safety bootstrap provider automatic http_tenancy identification
 }
 affected() {
+    local path impact engine classified=false
+    if [[ -n ${2:-} ]] && impact=$(python3 scripts/cargo-impact.py "$2" "$PWD"); then
+        for engine in $impact; do service "$engine"; done
+        classified=true
+    fi
     while IFS= read -r -d '' path; do
         case "$path" in
+            Cargo.toml|Cargo.lock)
+                package=true
+                if ! $classified; then all=true; fi ;;
+            src/lib.rs)
+                if ! $classified; then all=true; fi ;;
             tests/support/enable_postgres_tls.sh|tests/support/start_postgres_standby.sh) service postgres ;;
             tests/support/test_mysql_replica.sh) service mysql mariadb ;;
             src/testing.rs|src/testing/*|tests/tenant_testing.rs|tests/tenant_testing/*|tests/fixtures/testing/*|scripts/benchmark-tenancy.sh)
@@ -65,4 +76,5 @@ affected() {
         for suite in "${!suites[@]}"; do targets+=(--test "$suite"); done
     fi
     echo "Standard: diff and syntax ${targets[*]} ${!services[*]}"
+    if $package; then echo 'Standard: package creation'; fi
 }
