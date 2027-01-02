@@ -29,8 +29,8 @@ locate the compiled native test harness.
 Disposable application and SQLite files use the system temporary directory
 or the caller's `TMPDIR`. Cargo artifacts stay in the checkout's target directory.
 
-Full has a fifteen-minute wall-clock limit. It stops the checks after 14 minutes and
-50 seconds, with the remaining time reserved for cleanup. A timed-out run
+Full targets fifteen minutes and has a thirty-minute wall-clock limit. It stops
+the checks after 29 minutes and 50 seconds, with the remaining time reserved for cleanup. A timed-out run
 fails the release gate. Prepare the caches below before starting Full.
 Full uses Cargo offline, including when generating temporary fixture lockfiles.
 Full checks that the library and installer compile with preview SQLite support

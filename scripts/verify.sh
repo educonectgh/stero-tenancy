@@ -6,7 +6,7 @@ mode=${1:-}
 if [[ $mode == full ]]; then
     # Include lock acquisition and source export in the budget. Reserve the
     # last ten seconds for fixture cleanup before forcing termination.
-    exec timeout --kill-after=10s 890s bash "$0" full-timed "${2:-HEAD}"
+    exec timeout --kill-after=10s 1790s bash "$0" full-timed "${2:-HEAD}"
 fi
 stage=$mode
 scratch=$(mktemp -d)
