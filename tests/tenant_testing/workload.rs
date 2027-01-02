@@ -32,22 +32,35 @@ async fn scenario(case: &str, marker: &str) -> Result<()> {
             tokio::try_join!(read(&a, &north), read(&b, &south))?;
         }
         "authenticated" => {
-            app.as_tenant(&a, async |school| {
-                let user = User::factory().create().await?;
-                school
-                    .get("/me")
-                    .acting_as(&user)
-                    .await
-                    .assert_ok()
-                    .assert_see(&user.name);
-                Ok(())
-            })
-            .await?;
-            app.as_tenant(&b, async |school| {
-                school.assert_database_empty("users").await;
-                Ok(())
-            })
-            .await?;
+            let teacher = app
+                .tenant(a.tenant_id())?
+                .factory::<User>()
+                .create()
+                .await?;
+            let peer = app
+                .tenant(b.tenant_id())?
+                .factory::<User>()
+                .create()
+                .await?;
+            assert_eq!(teacher.id, peer.id);
+            app.acting_as(&teacher)
+                .on_tenant(&a)
+                .get("/students/1")
+                .await
+                .assert_ok()
+                .assert_see(&north);
+            app.acting_as(&teacher)
+                .on_tenant(&b)
+                .get("/students/1")
+                .await
+                .assert_forbidden()
+                .assert_dont_see(&south);
+            app.acting_as(&peer)
+                .on_tenant(&b)
+                .get("/students/1")
+                .await
+                .assert_ok()
+                .assert_see(&south);
         }
         "central" => {
             app.central(async |central| {

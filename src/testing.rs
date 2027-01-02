@@ -6,6 +6,7 @@ use crate::{
 };
 use laravel::{
     Application, Result,
+    auth::Authenticatable,
     config::{
         Env,
         database::{ConnectionConfig, Database, SqliteOptions},
@@ -13,9 +14,17 @@ use laravel::{
     crypt::{Cipher, Encrypter},
     db::{DatabaseManager, Migrations},
     foundation::ApplicationBuilder,
+    testing::{MakesHttpRequests, TestResponse},
 };
 use laravel_migrations::db::migrations::Migrator;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Deref,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 type Configure = Arc<dyn Fn() -> ApplicationBuilder + Send + Sync>;
 
@@ -27,7 +36,8 @@ pub struct TenancyTest {
     tenant_files: Migrations,
     authority: Authority,
     central: Application,
-    tenants: HashMap<TenantId, Application>,
+    tenants: Mutex<HashMap<TenantId, Application>>,
+    next: AtomicUsize,
 }
 
 impl TenancyTest {
@@ -62,7 +72,8 @@ impl TenancyTest {
             tenant_files,
             authority,
             central,
-            tenants: HashMap::new(),
+            tenants: Mutex::default(),
+            next: AtomicUsize::new(1),
         })
     }
 
@@ -78,20 +89,25 @@ impl TenancyTest {
     }
 
     /// Create a fresh tenant with a generated string key.
-    pub async fn create_tenant(&mut self) -> Result<TenantSnapshot> {
-        let mut index = self.tenants.len();
+    pub async fn create_tenant(&self) -> Result<TestTenant<'_>> {
         loop {
-            index += 1;
-            let id = format!("tenant-{index}").parse()?;
-            if !self.tenants.contains_key(&id) {
-                return self.create_tenant_as(id).await;
+            let index = self.next.fetch_add(1, Ordering::Relaxed);
+            let id = format!("tenant-{index}").parse::<TenantId>()?;
+            match self.authority.activate(&id) {
+                Err(ScopeError::Conflict) => continue,
+                result => result?,
             }
+            return self.provision(id).await;
         }
     }
 
     /// Use the ID of a model created by an application factory, or a fixture ID.
-    pub async fn create_tenant_as(&mut self, id: TenantId) -> Result<TenantSnapshot> {
+    pub async fn create_tenant_as(&self, id: TenantId) -> Result<TestTenant<'_>> {
         self.authority.activate(&id)?;
+        self.provision(id).await
+    }
+
+    async fn provision(&self, id: TenantId) -> Result<TestTenant<'_>> {
         // A cancelled or failed migration must leave the ID available for retry.
         let mut pending = Pending {
             authority: &self.authority,
@@ -106,14 +122,32 @@ impl TenancyTest {
             }),
         )
         .await??;
-        self.tenants.insert(id, app);
+        self.tenants
+            .lock()
+            .map_err(|_| ScopeError::Unavailable)?
+            .insert(id, app);
         pending.id = None;
-        Ok(owner)
+        Ok(TestTenant { world: self, owner })
     }
 
     /// Look up an existing fixture. Unknown IDs never create a database.
-    pub fn tenant(&self, id: &TenantId) -> Result<TenantSnapshot> {
-        Ok(self.authority.verifier().snapshot_tenant(id)?)
+    pub fn tenant(&self, id: &TenantId) -> Result<TestTenant<'_>> {
+        let tenants = self.tenants.lock().map_err(|_| ScopeError::Unavailable)?;
+        if !tenants.contains_key(id) {
+            return Err(ScopeError::Missing.into());
+        }
+        Ok(TestTenant {
+            world: self,
+            owner: self.authority.verifier().snapshot_tenant(id)?,
+        })
+    }
+
+    /// Authenticate the original factory model, even when targeting another school.
+    pub fn acting_as<'a, U: Authenticatable>(
+        &'a self,
+        actor: &'a TenantModel<U>,
+    ) -> ActingAs<'a, U> {
+        ActingAs { world: self, actor }
     }
 
     /// Run factories, requests and assertions inside the central Laravel app.
@@ -134,9 +168,130 @@ impl TenancyTest {
         let grant = self.authority.grant_tenant(tenant.clone())?;
         let app = self
             .tenants
+            .lock()
+            .map_err(|_| ScopeError::Unavailable)?
             .get(tenant.tenant_id())
+            .cloned()
             .ok_or(ScopeError::Missing)?;
-        run_tenant(grant, app.scope(async || work(app).await)).await?
+        run_tenant(grant, app.scope(async || work(&app).await)).await?
+    }
+}
+
+/// A tenant in this fixture. Dereferences to its scope snapshot.
+#[derive(Clone)]
+pub struct TestTenant<'a> {
+    world: &'a TenancyTest,
+    owner: TenantSnapshot,
+}
+
+impl Deref for TestTenant<'_> {
+    type Target = TenantSnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+impl TestTenant<'_> {
+    /// Keep a scope snapshot independently of the borrowed fixture.
+    pub fn snapshot(&self) -> TenantSnapshot {
+        self.owner.clone()
+    }
+
+    /// Run the model's registered Laravel factory inside this tenant.
+    pub fn factory<M: TenantFactory>(&self) -> Factory<'_, M> {
+        Factory {
+            tenant: self,
+            model: std::marker::PhantomData,
+        }
+    }
+}
+
+/// Laravel's factory macro generates inherent methods. Register these once
+/// beside the model definitions with `tenant_factories!(User, Student)`.
+pub trait TenantFactory: Sized {
+    fn create_fixture() -> impl Future<Output = Result<Self>>;
+}
+
+/// Bridge Laravel's generated model factories to the typed tenant builder.
+#[macro_export]
+macro_rules! tenant_factories {
+    ($($model:ty),+ $(,)?) => {$(
+        impl $crate::testing::TenantFactory for $model {
+            async fn create_fixture() -> ::laravel::Result<Self> {
+                <$model>::factory().create().await
+            }
+        }
+    )+};
+}
+
+/// A Laravel factory bound to one test tenant.
+pub struct Factory<'a, M> {
+    tenant: &'a TestTenant<'a>,
+    model: std::marker::PhantomData<M>,
+}
+
+impl<M: TenantFactory> Factory<'_, M> {
+    /// Persist a model in the tenant database and retain its origin.
+    pub async fn create(self) -> Result<TenantModel<M>> {
+        let owner = self.tenant.owner.clone();
+        let model = self
+            .tenant
+            .world
+            .as_tenant(&owner, async |_| M::create_fixture().await)
+            .await?;
+        Ok(TenantModel { owner, model })
+    }
+}
+
+/// The original model with its issuing fixture and generation.
+pub struct TenantModel<M> {
+    owner: TenantSnapshot,
+    model: M,
+}
+
+impl<M> Deref for TenantModel<M> {
+    type Target = M;
+    fn deref(&self) -> &M {
+        &self.model
+    }
+}
+
+/// A test identity waiting for a destination.
+pub struct ActingAs<'a, U> {
+    world: &'a TenancyTest,
+    actor: &'a TenantModel<U>,
+}
+
+impl<'a, U: Authenticatable> ActingAs<'a, U> {
+    /// Select the request's application without changing the authenticated user.
+    pub fn on_tenant(self, target: &'a TenantSnapshot) -> TenantRequest<'a, U> {
+        TenantRequest { auth: self, target }
+    }
+}
+
+/// A request to the destination application as the original user.
+pub struct TenantRequest<'a, U> {
+    auth: ActingAs<'a, U>,
+    target: &'a TenantSnapshot,
+}
+
+impl<U: Authenticatable> TenantRequest<'_, U> {
+    /// Dispatch through Laravel. Only the application can return an HTTP denial.
+    pub async fn try_get(self, uri: &str) -> Result<TestResponse> {
+        let ActingAs { world, actor } = self.auth;
+        world.authority.grant_tenant(actor.owner.clone())?;
+        world
+            .as_tenant(self.target, async |app| {
+                Ok(app.get(uri).acting_as(&actor.model).await)
+            })
+            .await
+    }
+
+    /// Like Laravel's test client, fail the test on fixture errors.
+    pub async fn get(self, uri: &str) -> TestResponse {
+        self.try_get(uri)
+            .await
+            .expect("invalid tenant test request")
     }
 }
 

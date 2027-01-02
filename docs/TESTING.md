@@ -20,7 +20,7 @@ use stero_tenancy::{current_tenant, testing::TenancyTest};
 
 #[tokio::test]
 async fn my_first_school() -> Result<()> {
-    let mut app = TenancyTest::new(
+    let app = TenancyTest::new(
         Application::configure, Default::default(), Default::default(),
     ).await?;
     let school = app.create_tenant().await?;
@@ -41,7 +41,7 @@ self-contained. In an application, put the table in a tenant migration.
 ```rust
 #[tokio::test]
 async fn schools_keep_separate_students() -> Result<()> {
-    let mut app = TenancyTest::new(
+    let app = TenancyTest::new(
         Application::configure, Default::default(), Default::default(),
     ).await?;
     let north = app.create_tenant_as("north".parse()?).await?;
@@ -71,6 +71,69 @@ async fn schools_keep_separate_students() -> Result<()> {
 }
 ```
 
+## A teacher visiting another school
+
+Choose the authenticated user and the destination independently. This test
+assumes the application's student route checks school membership and
+returns 403 for a teacher from another school. Both schools have a user
+and a student with the same local IDs.
+
+```rust
+#[tokio::test]
+async fn teachers_cannot_access_another_school() -> laravel::Result<()> {
+    let app = app::testing().await?;
+    let north = app.create_tenant().await?;
+    let south = app.create_tenant().await?;
+
+    let teacher = north.factory::<User>().create().await?;
+    let peer = south.factory::<User>().create().await?;
+    let local = north.factory::<Student>().create().await?;
+    let student = south.factory::<Student>().create().await?;
+    assert_eq!(teacher.id, peer.id);
+    assert_eq!(local.id, student.id);
+
+    let path = format!("/students/{}", student.id);
+    app.acting_as(&peer).on_tenant(&south).get(&path).await.assert_ok();
+    app.acting_as(&teacher).on_tenant(&south).get(&path).await.assert_forbidden();
+    Ok(())
+}
+```
+
+Set up the following once. In the crate that defines your models, register
+their Laravel factories in a test-only module. Laravel Rust 0.7 generates
+an inherent `factory()` method on each model, so the macro supplies the
+shared trait used by `factory::<User>()`. For a separate integration-test
+crate, enable this registration in the model crate via a test-support
+feature. Rust requires the trait implementation to live with the model.
+
+```rust
+stero_tenancy::tenant_factories!(User, Student);
+```
+
+Define `app::testing()` in your application's test support module using
+your existing builder and migration functions.
+
+```rust
+pub async fn testing() -> laravel::Result<stero_tenancy::testing::TenancyTest> {
+    stero_tenancy::testing::TenancyTest::new(
+        configure, central_files(), school_files(),
+    ).await
+}
+```
+
+The factory runs inside its school. Give the teacher a real membership
+in your fixture, for example by setting `school_id` from `current_tenant()`.
+The [executable test](../tests/tenant_testing.rs) compares that field with
+the destination before reading any student. It checks both directions.
+
+`acting_as` passes the original user to Laravel without looking up that
+ID in the destination database. The route decides whether to allow access.
+An unprotected route can still return 200. The helper selects the target
+directly and skips session login, token validation and hostname resolution.
+Test those flows separately. Use `try_get` to inspect fixture errors such
+as a user from another test or a previous refresh. Ordinary `get` fails
+the test on these errors so they cannot satisfy `assert_forbidden()`.
+
 ## Existing routes, factories and seed data
 
 Supply a fresh test-safe application builder with your routes and providers.
@@ -84,7 +147,7 @@ use stero_tenancy::TenantId;
 db::migrations!(fn central_files = "database/migrations/central");
 db::migrations!(fn school_files = "database/migrations/tenant");
 
-let mut app = TenancyTest::new(app::configure, central_files(), school_files()).await?;
+let app = TenancyTest::new(app::configure, central_files(), school_files()).await?;
 let id = app.central(async |central| {
     let school = School::factory().create().await?;
     central.assert_database_count("schools", 1).await;
@@ -104,7 +167,8 @@ seed function and migration directories. Run it from this checkout with
 `cargo test --locked --features testing --test tenant_testing -- --skip workload::`.
 
 Each database runs its explicit migrations once and keeps its schema and
-rows across requests. Call `app.refresh().await?` between scenarios to
+rows across requests. Bind the fixture with `let mut app` and call
+`app.refresh().await?` between scenarios to
 rebuild central and invalidate every tenant handle. Dropping the fixture
 releases its applications. Scope exit restores the caller even on error,
 panic or cancellation. It does not roll back committed writes. A central
@@ -146,7 +210,9 @@ for a small schema. Larger application migrations will change the result.
 
 On Linux x86_64 with a Xeon Platinum 8573C, a four-CPU quota, four test
 threads and Rust 1.100.1, all 1,000 cases passed with zero failures in
-12.27 seconds. The timed Cargo command took 17.71 seconds including build
-checks. Compiling into an empty target directory took a separate 149.70
-seconds with cached dependencies and debug information disabled
+30.14 seconds. The timed Cargo command took 30.68 seconds including build
+checks. All 100 authentication cases used matching teacher and student
+IDs across schools. The earlier baseline before fluent requests compiled
+into an empty target directory in 149.70 seconds with cached dependencies
+and debug information disabled
 (`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0`).

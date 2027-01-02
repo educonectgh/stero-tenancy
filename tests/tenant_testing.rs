@@ -5,7 +5,9 @@ use laravel::{
     db,
     foundation::ApplicationBuilder,
     hash::PasswordHash,
+    http::StatusCode,
     model::{self, Faker, IntoCreate, create, factory, model},
+    routing::Params,
     testing::{InteractsWithDatabase, MakesHttpRequests},
     time::Timestamp,
 };
@@ -23,6 +25,7 @@ mod workload;
 #[derive(Authenticatable)]
 pub struct User {
     pub id: i64,
+    pub school_id: String,
     pub name: String,
     pub email: String,
     #[serde(skip)]
@@ -39,10 +42,56 @@ pub struct UserFactory;
 impl UserFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<User> {
         create!(User {
+            school_id: current_tenant().unwrap().as_str().to_owned(),
             name: fake.name(),
             email: fake.email(),
             password: "fixture-password"
         })
+    }
+}
+
+#[model]
+pub struct Student {
+    pub id: i64,
+    pub name: String,
+}
+
+#[factory(Student)]
+pub struct StudentFactory;
+
+impl StudentFactory {
+    fn definition(_: &mut Faker) -> impl IntoCreate<Student> {
+        create!(Student {
+            name: format!("pupil-{}", current_tenant().unwrap().as_str())
+        })
+    }
+}
+
+stero_tenancy::tenant_factories!(User, Student);
+
+async fn show_student(
+    user: Authenticated<User>,
+    Params(id): Params<i64>,
+) -> Result<(StatusCode, String)> {
+    if user.school_id != current_tenant()?.as_str() {
+        return Ok((StatusCode::FORBIDDEN, "School membership required".into()));
+    }
+    let name = db::default_connection()?
+        .query("SELECT name FROM students WHERE id=?")
+        .bind(id)
+        .scalar::<String>()
+        .await?;
+    Ok(match name {
+        Some(name) => (StatusCode::OK, name),
+        None => (StatusCode::NOT_FOUND, String::new()),
+    })
+}
+
+mod app {
+    use super::*;
+
+    pub async fn testing() -> Result<TenancyTest> {
+        TenancyTest::new(configure, central(), tenant()).await
     }
 }
 
@@ -63,6 +112,14 @@ fn configure() -> ApplicationBuilder {
         .with_routing(|routing, _| {
             routing.web(|router| {
                 router.get("/student", student);
+                router.get("/students/{id}", show_student);
+                router.get("/identity", |user: Authenticated<User>| async move {
+                    format!(
+                        "actor={} target={}",
+                        user.school_id,
+                        current_tenant().unwrap().as_str()
+                    )
+                });
                 router.get("/me", |user: Authenticated<User>| async move {
                     user.name.clone()
                 });
@@ -71,9 +128,9 @@ fn configure() -> ApplicationBuilder {
 }
 
 async fn schools() -> Result<(TenancyTest, TenantSnapshot, TenantSnapshot)> {
-    let mut app = TenancyTest::new(configure, central(), tenant()).await?;
-    let a = app.create_tenant_as("north".parse()?).await?;
-    let b = app.create_tenant_as("south".parse()?).await?;
+    let app = app::testing().await?;
+    let a = app.create_tenant_as("north".parse()?).await?.snapshot();
+    let b = app.create_tenant_as("south".parse()?).await?.snapshot();
     Ok((app, a, b))
 }
 
@@ -87,8 +144,116 @@ async fn seed(name: &str) -> Result<()> {
 }
 
 #[tokio::test]
+async fn teachers_cannot_access_another_school() -> Result<()> {
+    let app = app::testing().await?;
+    let north = app.create_tenant().await?;
+    let south = app.create_tenant().await?;
+    let teacher = north.factory::<User>().create().await?;
+    let student = south.factory::<Student>().create().await?;
+
+    app.acting_as(&teacher)
+        .on_tenant(&south)
+        .get(&format!("/students/{}", student.id))
+        .await
+        .assert_forbidden();
+    Ok(())
+}
+
+#[tokio::test]
+async fn colliding_teacher_and_student_ids_are_isolated_in_both_directions() -> Result<()> {
+    let app = app::testing().await?;
+    let (north, south) = tokio::try_join!(app.create_tenant(), app.create_tenant())?;
+    let (a, b) = tokio::try_join!(
+        north.factory::<User>().create(),
+        south.factory::<User>().create()
+    )?;
+    let (one, two) = tokio::try_join!(
+        north.factory::<Student>().create(),
+        south.factory::<Student>().create()
+    )?;
+    assert_eq!((a.id, b.id, one.id, two.id), (1, 1, 1, 1));
+    assert_ne!(a.school_id, b.school_id);
+    assert_ne!(one.name, two.name);
+
+    let (aa, ab, ba, bb) = tokio::join!(
+        app.acting_as(&a).on_tenant(&north).get("/students/1"),
+        app.acting_as(&a).on_tenant(&south).get("/students/1"),
+        app.acting_as(&b).on_tenant(&north).get("/students/1"),
+        app.acting_as(&b).on_tenant(&south).get("/students/1"),
+    );
+    aa.assert_ok()
+        .assert_see(&one.name)
+        .assert_dont_see(&two.name);
+    bb.assert_ok()
+        .assert_see(&two.name)
+        .assert_dont_see(&one.name);
+    for response in [ab, ba] {
+        response
+            .assert_forbidden()
+            .assert_see("School membership required")
+            .assert_dont_see(&one.name)
+            .assert_dont_see(&two.name);
+    }
+    // This endpoint intentionally lacks the membership check. A synthetic
+    // denial or a lookup of user 1 in the destination would mask a real bug.
+    app.acting_as(&a)
+        .on_tenant(&south)
+        .get("/identity")
+        .await
+        .assert_ok()
+        .assert_see(&format!("actor={} target={}", a.school_id, b.school_id));
+    app.acting_as(&a)
+        .on_tenant(&north)
+        .get("/students/2")
+        .await
+        .assert_not_found();
+    assert!(current_tenant().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_and_foreign_credentials_fail_before_http_dispatch() -> Result<()> {
+    let mut app = app::testing().await?;
+    let first = app.create_tenant().await?;
+    let old_actor = first.factory::<User>().create().await?;
+    let old_target = first.snapshot();
+    app.refresh().await?;
+    let fresh = app.create_tenant().await?;
+    let actor = fresh.factory::<User>().create().await?;
+    let other = app::testing().await?;
+    let foreign = other.create_tenant().await?;
+    let outsider = foreign.factory::<User>().create().await?;
+    for stale in [&old_actor, &outsider] {
+        assert_eq!(stale.id, actor.id);
+        assert_eq!(stale.school_id, actor.school_id);
+        assert!(
+            app.acting_as(stale)
+                .on_tenant(&fresh)
+                .try_get("/identity")
+                .await
+                .is_err()
+        );
+    }
+    for invalid in [&old_target, &*foreign] {
+        assert!(
+            app.acting_as(&actor)
+                .on_tenant(invalid)
+                .try_get("/identity")
+                .await
+                .is_err()
+        );
+    }
+    app.acting_as(&actor)
+        .on_tenant(&fresh)
+        .get("/identity")
+        .await
+        .assert_ok();
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_migration_releases_the_fixture_id() -> Result<()> {
-    let mut app = TenancyTest::new(configure, central(), failing()).await?;
+    let app = TenancyTest::new(configure, central(), failing()).await?;
     let id = "north".parse::<stero_tenancy::TenantId>()?;
     for _ in 0..2 {
         let Err(error) = app.create_tenant_as(id.clone()).await else {
