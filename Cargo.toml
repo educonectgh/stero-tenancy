@@ -1,6 +1,6 @@
 [package]
 name = "stero-tenancy"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Multi-tenancy for Laravel Rust with a central tenant registry, scoped execution and dedicated tenant databases"
 readme = "README.md"
 documentation = "https://docs.rs/stero-tenancy"

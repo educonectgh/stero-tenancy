@@ -4,7 +4,7 @@ Stero Tenancy helps Laravel Rust applications keep tenant data separate.
 It gives you a central registry for tenants and domains, explicit execution
 scopes, and a provider that checks access before opening tenant resources.
 
-Evaluate **0.1.0-alpha.1** with a fresh Laravel Rust 0.7.0
+Evaluate **0.1.0-alpha.2** with a fresh Laravel Rust 0.7.0
 application on one trusted Linux host. Use synthetic data. This preview does
 not cover production migrations, existing registries or multi-host deployments.
 APIs and storage formats may change.
@@ -124,8 +124,8 @@ Run these commands in a
 fresh application **instead of step 1**, then continue with step 2.
 
 ```sh
-cargo add 'stero-tenancy@=0.1.0-alpha.1'
-cargo install stero-tenancy --version '=0.1.0-alpha.1' --locked --features installer
+cargo add 'stero-tenancy@=0.1.0-alpha.2'
+cargo install stero-tenancy --version '=0.1.0-alpha.2' --locked --features installer
 stero-tenancy tenancy:install
 cargo run --locked -- list
 ```

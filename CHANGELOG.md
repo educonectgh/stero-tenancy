@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- Run tenancy commands through the Laravel application and use the authorized
+  Fleet service for tenant migrations.
+- Generate three ordered central migrations and scaffold tenant auth
+  migrations while preserving existing application edits and migration histories.
+- Support compatible application columns on registry tables and preserve
+  domain data through reorder and transfer.
+- Add Laravel tenant testing fixtures with migrated SQLite databases and
+  per-test rollback.
+- Fence typed tenant cache reads and recover interrupted sync claims.
+
+This preview still targets fresh Laravel Rust 0.7.0 applications on one trusted
+Linux host. It has no supported upgrade path for existing registries.
+
 ## 0.1.0-alpha.1
 
 First developer preview for fresh Laravel Rust 0.7.0 applications on one

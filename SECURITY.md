@@ -18,6 +18,6 @@ state together. Do not delete or recreate either to resume operation.
 
 ## Preview scope
 
-The 0.1.0-alpha.1 preview targets fresh installations on a single trusted
+The 0.1.0-alpha.2 preview targets fresh installations on a single trusted
 Linux host. Please report any unexpected cross-tenant access, permission
 bypass or loss of isolation, even if you are unsure of the cause.

@@ -4,7 +4,7 @@ This directory is the technical source of truth for the evolving package design.
 
 ## Reading order
 
-For the 0.1.0-alpha.1 preview, start with the [SQLite quick start](../README.md#quick-start-with-sqlite).
+For the 0.1.0-alpha.2 preview, start with the [SQLite quick start](../README.md#quick-start-with-sqlite).
 Then see [tenant configuration](TENANCY_CONFIG.md), [tenant commands](TENANT_COMMANDS.md)
 and the [installer guide](../installer/README.md#secure-initialization).
 See the [changelog](../CHANGELOG.md) for scope and [security policy](../SECURITY.md)
