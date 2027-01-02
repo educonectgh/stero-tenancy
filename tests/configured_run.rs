@@ -782,7 +782,7 @@ async fn exercise_servers(
     ))?;
     assert!(!db.schema().has_table("records").await?);
     assert_eq!(
-        db.query("SELECT COUNT(*) FROM tenants")
+        db.query("SELECT COUNT(*) FROM tenancy_identities")
             .scalar::<i64>()
             .await?,
         Some(2)

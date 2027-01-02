@@ -13,6 +13,10 @@ use stero_tenancy::{
     run_central, run_tenant,
 };
 
+#[path = "../templates/central_domains.rs"]
+mod application_domains;
+#[path = "../templates/central_tenants.rs"]
+mod application_tenants;
 #[path = "../templates/create_domains.rs"]
 mod domains;
 #[path = "support/registry_contract.rs"]
@@ -57,9 +61,14 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     // All fixtures must be new empty disposable databases. Never drop or
     // overwrite existing tables to make a test pass.
     let (registry, second) = run_central(issuer.grant_central()?, async {
+        application_tenants::migrate(&connection).await?;
+        connection.schema().alter("tenants", |table| { table.string("name").index(); }).await?;
+        application_domains::migrate(&connection).await?;
+        connection.schema().alter("domains", |table| { table.string("label"); }).await?;
+        connection.query("INSERT INTO tenants (id,name) VALUES ('971ad30f-2614-4ba6-adb3-84c50469babc','school')").unprepared().await?;
+        connection.query("INSERT INTO domains (domain,tenant_id,label) VALUES ('a.example.test','971ad30f-2614-4ba6-adb3-84c50469babc','main')").unprepared().await?;
         tenants::migrate(&connection).await?;
         domains::migrate(&connection).await?;
-        connection.schema().alter("tenants", |table| { table.string("display_name").nullable(); }).await?;
         fixture::grant(&connection).await?;
         if let Some(writer)=fixture::writer(&config)?{
             let restricted=connect(writer)?;
@@ -118,7 +127,6 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .await
                 .is_err()
         );
-        connection.schema().alter("domains", |table| { table.string("label").nullable(); }).await?;
         let second = StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await?;
         Ok::<_, laravel::Error>((registry, second))
     })
@@ -243,7 +251,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             )
             .await?;
         connection
-            .query("UPDATE domains SET domain = 'a.order.test' WHERE domain = 'c.order.test'")
+            .query("UPDATE tenancy_host_ownership SET domain = 'a.order.test' WHERE domain = 'c.order.test'")
             .update()
             .await?;
         let revision = owned.revision();
@@ -253,7 +261,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         assert!(registry.retire(revision).await.is_err());
         second.verify_current(revision).await?;
         connection
-            .query("UPDATE domains SET domain = 'c.order.test' WHERE domain = 'a.order.test'")
+            .query("UPDATE tenancy_host_ownership SET domain = 'c.order.test' WHERE domain = 'a.order.test'")
             .update()
             .await?;
         registry.retire(revision).await?;
@@ -296,6 +304,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .downcast_ref::<RegistryError>(),
             Some(&RegistryError::CollisionLimit)
         );
+        assert!(registry.resolve_domain("a.example.test").await?.is_none());
         let a1 = registry
             .replace_domains(a0.revision(), &["A.Example.test", "alias.example.test"])
             .await?;
@@ -325,8 +334,6 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             second.domains(a1.revision()).await?,
             vec!["a.example.test", "alias.example.test"]
         );
-        connection.query("UPDATE tenants SET display_name = 'school' WHERE identity_hash = (SELECT identity_hash FROM domains WHERE domain = 'a.example.test')").update().await?;
-        connection.query("UPDATE domains SET label = 'main' WHERE domain = 'a.example.test'").update().await?;
         let a1 = registry.replace_domains(a1.revision(), &["alias.example.test", "a.example.test"]).await?;
         let (a2, b1) = second
             .transfer_domain("a.example.test", a1.revision(), b0.revision())
@@ -348,7 +355,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             vec!["a.example.test"]
         );
         assert_eq!(connection.query("SELECT label FROM domains WHERE domain = 'a.example.test'").scalar::<String>().await?.as_deref(), Some("main"));
-        assert_eq!(connection.query("SELECT display_name FROM tenants WHERE identity_hash = (SELECT identity_hash FROM domains WHERE domain = 'alias.example.test')").scalar::<String>().await?.as_deref(), Some("school"));
+        assert_eq!(connection.query("SELECT name FROM tenants WHERE id = (SELECT tenant_id FROM domains WHERE domain = 'a.example.test')").scalar::<String>().await?.as_deref(), Some("school"));
         let (first, next) =
             tokio::join!(registry.rotate(a2.revision()), second.rotate(a2.revision()));
         assert_ne!(first.is_ok(), next.is_ok());
@@ -502,12 +509,12 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         tenants::migrate(&connection).await?;
         connection
             .schema()
-            .create("domains", |table| {
+            .create("tenancy_host_ownership", |table| {
                 table.string("domain").length(253).primary();
                 table.string("identity_hash").length(64);
                 table
                     .foreign("identity_hash")
-                    .references("tenants", "identity_hash");
+                    .references("tenancy_identities", "identity_hash");
             })
             .await?;
         assert!(
@@ -518,8 +525,8 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         );
         for sql in [
             "SELECT COUNT(*) FROM tenancy_meta",
-            "SELECT COUNT(*) FROM tenants",
-            "SELECT COUNT(*) FROM domains",
+            "SELECT COUNT(*) FROM tenancy_identities",
+            "SELECT COUNT(*) FROM tenancy_host_ownership",
         ] {
             assert_eq!(connection.query(sql).scalar::<i64>().await?, Some(0));
         }
@@ -527,7 +534,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         // populated/active stores, or retry blindly after partial DDL.
         connection
             .schema()
-            .alter("domains", |table| {
+            .alter("tenancy_host_ownership", |table| {
                 table.big_integer("domain_order").default(0i64);
             })
             .await?;
@@ -547,7 +554,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         );
         connection
             .schema()
-            .alter("domains", |table| {
+            .alter("tenancy_host_ownership", |table| {
                 table.unique(["identity_hash", "domain_order"]);
             })
             .await?;
@@ -594,7 +601,7 @@ async fn exercise_legacy(config: ConnectionConfig) -> laravel::Result<()> {
         );
         assert_eq!(
             connection
-                .query("SELECT COUNT(*) FROM tenants")
+                .query("SELECT COUNT(*) FROM tenancy_identities")
                 .scalar::<i64>()
                 .await?,
             Some(1)
@@ -610,8 +617,8 @@ async fn sqlite_legacy_or_colliding_schema_refuses_ddl_and_marker() -> laravel::
     for existing in [
         "tenancy_native_meta",
         "tenancy_registry_meta",
-        "domains",
-        "tenants",
+        "tenancy_host_ownership",
+        "tenancy_identities",
     ] {
         let root = tempfile::tempdir()?;
         let config = private_sqlite(root.path().join("legacy.sqlite"))?;
@@ -633,13 +640,13 @@ async fn sqlite_legacy_or_colliding_schema_refuses_ddl_and_marker() -> laravel::
                 "INSERT INTO tenancy_registry_meta VALUES (42)",
                 "SELECT sentinel FROM tenancy_registry_meta",
             ),
-            "domains" => (
-                "INSERT INTO domains VALUES (42)",
-                "SELECT sentinel FROM domains",
+            "tenancy_host_ownership" => (
+                "INSERT INTO tenancy_host_ownership VALUES (42)",
+                "SELECT sentinel FROM tenancy_host_ownership",
             ),
             _ => (
-                "INSERT INTO tenants VALUES (42)",
-                "SELECT sentinel FROM tenants",
+                "INSERT INTO tenancy_identities VALUES (42)",
+                "SELECT sentinel FROM tenancy_identities",
             ),
         };
         db.query(insert).statement().await?;
@@ -710,7 +717,7 @@ async fn sqlite_rejects_triggers_before_marking() -> laravel::Result<()> {
 async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle()
 -> laravel::Result<()> {
     for trigger in [
-        "CREATE TRIGGER unexpected AFTER INSERT ON tenants BEGIN UPDATE tenancy_meta SET serial = serial + 1; END",
+        "CREATE TRIGGER unexpected AFTER INSERT ON tenancy_identities BEGIN UPDATE tenancy_meta SET serial = serial + 1; END",
         "CREATE TRIGGER unexpected AFTER UPDATE OF serial ON tenancy_meta WHEN NEW.serial = OLD.serial + 1 BEGIN UPDATE tenancy_meta SET serial = serial + 2; END",
     ] {
         let root = tempfile::tempdir()?;
@@ -737,7 +744,7 @@ async fn sqlite_metadata_changed_inside_write_rolls_back_and_quarantines_handle(
                     .is_err()
             );
             assert_eq!(
-                db.query("SELECT COUNT(*) FROM tenants")
+                db.query("SELECT COUNT(*) FROM tenancy_identities")
                     .scalar::<i64>()
                     .await?,
                 Some(0)
@@ -881,8 +888,8 @@ async fn domains_rejects_unrelated_empty_predecessors() -> laravel::Result<()> {
             "CREATE TABLE tenancy_meta (other INTEGER)",
         ),
         (
-            "ALTER TABLE tenants RENAME TO original",
-            "CREATE TABLE tenants (identity_hash VARCHAR(64) PRIMARY KEY)",
+            "ALTER TABLE tenancy_identities RENAME TO original",
+            "CREATE TABLE tenancy_identities (identity_hash VARCHAR(64) PRIMARY KEY)",
         ),
     ] {
         let root = tempfile::tempdir()?;
@@ -891,7 +898,7 @@ async fn domains_rejects_unrelated_empty_predecessors() -> laravel::Result<()> {
         db.query(rename).statement().await?;
         db.query(create).statement().await?;
         assert!(domains::migrate(&db).await.is_err());
-        assert!(!db.schema().has_table("domains").await?);
+        assert!(!db.schema().has_table("tenancy_host_ownership").await?);
     }
     Ok(())
 }
@@ -1060,7 +1067,7 @@ async fn empty_store_cannot_be_reenrolled_or_run_without_trusted_evidence() -> l
             Some(0)
         );
         assert_eq!(
-            db.query("SELECT COUNT(*) FROM tenants")
+            db.query("SELECT COUNT(*) FROM tenancy_identities")
                 .scalar::<i64>()
                 .await?,
             Some(0)

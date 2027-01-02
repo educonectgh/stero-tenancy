@@ -206,7 +206,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
             Some(2)
         );
         assert_eq!(
-            db.query("SELECT COUNT(*) FROM tenants")
+            db.query("SELECT COUNT(*) FROM tenancy_identities")
                 .scalar::<i64>()
                 .await?,
             Some(2)

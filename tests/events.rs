@@ -200,8 +200,8 @@ mod registry_mutation_events {
             )
         } else {
             (
-                "SELECT revision FROM tenants ORDER BY active DESC LIMIT 1",
-                "CREATE TRIGGER reject_commit AFTER DELETE ON domains
+                "SELECT revision FROM tenancy_identities ORDER BY active DESC LIMIT 1",
+                "CREATE TRIGGER reject_commit AFTER DELETE ON tenancy_host_ownership
                  BEGIN INSERT INTO commit_test VALUES (1); END",
             )
         };
@@ -469,7 +469,7 @@ mod registry_mutation_events {
             &issuer,
             registry,
             &probe,
-            "CREATE TRIGGER reject_commit AFTER INSERT ON domains
+            "CREATE TRIGGER reject_commit AFTER INSERT ON tenancy_host_ownership
              BEGIN INSERT INTO commit_test VALUES (1); END",
             |registry, log| {
                 registry.with_observer(move |stage, event| {

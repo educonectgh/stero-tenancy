@@ -15,7 +15,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
             table.index(["identity_hash", "outcome"]);
             table
                 .foreign("identity_hash")
-                .references("tenants", "identity_hash");
+                .references("tenancy_identities", "identity_hash");
         })
         .await?;
     Ok(())

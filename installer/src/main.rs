@@ -63,7 +63,11 @@ const CENTRAL: &[Publication] = &[
         "database/migrations/0003_create_tenancy.rs",
         concat!(
             include_str!("../../templates/central_internals.rs"),
-            "\nmod leases {\n",
+            "\nmod identities {\n",
+            include_str!("../../templates/create_tenants.rs"),
+            "\n}\nmod host_ownership {\n",
+            include_str!("../../templates/create_domains.rs"),
+            "\n}\nmod leases {\n",
             include_str!("../../templates/create_native_leases.rs"),
             "\n}\n",
             "mod fleet {\n",
@@ -83,6 +87,37 @@ const CENTRAL: &[Publication] = &[
 
 fn same_source(a: &str, b: &str) -> bool {
     matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
+}
+
+// Allow extra application columns and indexes while retaining the generated key declarations.
+fn application_migration(source: &str, template: &str) -> bool {
+    let (Ok(actual), Ok(expected)) = (
+        source.parse::<proc_macro2::TokenStream>(),
+        template.parse::<proc_macro2::TokenStream>(),
+    ) else {
+        return false;
+    };
+    let expected = expected.to_string();
+    let Some((prefix, suffix)) = expected.split_once(" | table | {") else {
+        return false;
+    };
+    let Some((keys, tail)) = suffix.split_once('}') else {
+        return false;
+    };
+    let actual = actual.to_string();
+    let Some(body) = actual
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_prefix(" | table | {"))
+        .and_then(|s| s.strip_suffix(tail))
+        .and_then(|s| s.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let mut statements = body.split(';').map(str::trim);
+    keys.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|key| statements.any(|s| s == key))
 }
 
 fn main() -> ExitCode {
@@ -582,9 +617,31 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             if model && !models {
                 continue;
             }
+            let application = path == CENTRAL[0].0 || path == CENTRAL[1].0;
+            let rendered;
+            let template = if application {
+                let column = if path == CENTRAL[0].0 {
+                    "id"
+                } else {
+                    "tenant_id"
+                };
+                let key = match choice.as_ref().map(|p| p.key.as_str()) {
+                    Some("signed") => format!("big_integer(\"{column}\")"),
+                    Some("unsigned") => format!("big_integer(\"{column}\").unsigned()"),
+                    Some("ulid") => format!("ulid(\"{column}\")"),
+                    Some("text") => format!("string(\"{column}\").length(256)"),
+                    _ => format!("uuid(\"{column}\")"),
+                };
+                rendered = template.replace(&format!("uuid(\"{column}\")"), &key);
+                rendered.as_str()
+            } else {
+                template
+            };
             if let Some(s) = read(&root, path)? {
                 if symbol == "migrate" {
-                    if !same_source(&s, template) {
+                    if !(same_source(&s, template)
+                        || application && application_migration(&s, template))
+                    {
                         return Err(fail(&format!(
                             "{path}: existing migration differs from the current template. Review migration history and schema before continuing."
                         )));

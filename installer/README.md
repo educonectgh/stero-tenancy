@@ -258,7 +258,7 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants`, `domains` and the lease, fleet, receipt, queue and sync tables.
+`tenants`, `domains`, `tenancy_identities`, `tenancy_host_ownership` and the lease, fleet, receipt, queue and sync tables.
 Only the authorized application command enrolls the fresh store.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
@@ -311,7 +311,11 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-The installer publishes tenants, domains and tenancy internals in that order.
+Only `tenants` (typed primary key `id`) and `domains` (auto-incrementing `id`,
+foreign key `tenant_id` and unique `domain`) are customizable. Preserve the
+generated keys. Add columns and indexes in the create closures before first
+use or in later migrations. Leave the third migration and every internal
+tenancy table unchanged. See the [mapping and upgrade guide](../docs/NATIVE_CENTRAL_REGISTRY.md#application-records-and-upgrades-from-alpha2).
 Use a fresh central database for this alpha layout. Preserve existing files
 and databases for separate review before changing an applied layout.
 

@@ -10,7 +10,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         "tenancy_native_domains",
         "tenancy_registry_meta",
         "tenancy_registry",
-        "domains",
+        "tenancy_host_ownership",
     ] {
         if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
             return Err(std::io::Error::other(
@@ -19,7 +19,9 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
             .into());
         }
     }
-    if !db.schema().has_table("tenancy_meta").await? || !db.schema().has_table("tenants").await? {
+    if !db.schema().has_table("tenancy_meta").await?
+        || !db.schema().has_table("tenancy_identities").await?
+    {
         return Err(std::io::Error::other("central registry tenant migration is missing").into());
     }
     // Laravel may already have recorded 0001. Empty application tables
@@ -35,7 +37,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
             ][..],
         ),
         (
-            "tenants",
+            "tenancy_identities",
             &[
                 ("identity_hash", 64),
                 ("identity_hex", 1),
@@ -82,7 +84,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         .await?
         != Some(0)
         || db
-            .query("SELECT COUNT(*) FROM tenants")
+            .query("SELECT COUNT(*) FROM tenancy_identities")
             .scalar::<i64>()
             .await?
             != Some(0)
@@ -93,14 +95,14 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         .into());
     }
     db.schema()
-        .create("domains", |table| {
+        .create("tenancy_host_ownership", |table| {
             table.string("domain").length(253).primary();
             table.string("identity_hash").length(64);
             table.big_integer("domain_order");
             table.unique(["identity_hash", "domain_order"]);
             table
                 .foreign("identity_hash")
-                .references("tenants", "identity_hash");
+                .references("tenancy_identities", "identity_hash");
         })
         .await?;
     Ok(())
