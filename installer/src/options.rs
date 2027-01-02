@@ -40,6 +40,9 @@ pub struct Install {
     pub dry_run: bool,
     #[arg(long)]
     pub yes: bool,
+    /// Publish Laravel users and sessions migrations (overrides TENANCY_COPY_AUTH)
+    #[arg(long, action = clap::ArgAction::Set)]
+    pub copy_auth: Option<bool>,
     #[command(flatten)]
     pub choices: Choices,
     /// Add a custom skill from name=src/file.rs (repeatable)
@@ -142,6 +145,12 @@ pub struct Choices {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    #[serde(default)]
+    pub inferred_driver: bool,
+    #[serde(default = "default_path")]
+    pub tenant_path: String,
+    #[serde(default)]
+    pub copy_auth: Option<bool>,
     pub driver: String,
     pub isolation: String,
     pub id: String,
@@ -253,11 +262,10 @@ pub struct Discovery {
     pub driver: Option<&'static str>,
     central: String,
     pub services: String,
-    agents: String,
     existing_models: bool,
 }
 impl Discovery {
-    pub fn inspect(root: &Path) -> io::Result<Self> {
+    pub fn inspect(root: &Path, copy_override: Option<bool>) -> io::Result<Self> {
         let dotenv = read(root, ".env")?.unwrap_or_default();
         let mut vars = BTreeMap::new();
         let dotenv = dotenv.strip_prefix('\u{feff}').unwrap_or(&dotenv);
@@ -271,28 +279,15 @@ impl Discovery {
                 .or_else(|| vars.get(k).cloned())
                 .filter(|v| !v.is_empty())
         };
-        let tenant_path =
-            var("TENANCY_MIGRATIONS_PATH").unwrap_or_else(|| "database/migrations/tenant".into());
-        if !tenant_path.starts_with("database/")
-            || tenant_path == "database/migrations"
-            || super::RESERVED_MIGRATION_DIRS
-                .iter()
-                .any(|dir| Path::new(&tenant_path).starts_with(dir))
-            || tenant_path.split('/').any(|part| {
-                part.is_empty()
-                    || !part
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            })
-        {
-            return Err(fail(
-                "TENANCY_MIGRATIONS_PATH must be a separate directory under database/",
-            ));
-        }
-        let copy_auth = match var("TENANCY_COPY_AUTH").as_deref() {
-            None | Some("true" | "1") => true,
-            Some("false" | "0") => false,
-            _ => return Err(fail("TENANCY_COPY_AUTH must be true or false")),
+        let tenant_path = var("TENANCY_MIGRATIONS_PATH").unwrap_or_else(default_path);
+        validate_path(&tenant_path)?;
+        let copy_auth = match copy_override {
+            Some(value) => value,
+            None => match var("TENANCY_COPY_AUTH").as_deref() {
+                None | Some("true" | "1") => true,
+                Some("false" | "0") => false,
+                _ => return Err(fail("TENANCY_COPY_AUTH must be true or false")),
+            },
         };
         let named = var("DB_CONNECTION").as_deref().and_then(engine);
         let url = var("DATABASE_URL");
@@ -335,23 +330,6 @@ impl Discovery {
                 services.push(label)
             }
         }
-        let mut agents = vec![];
-        for (agent, path, dir) in [
-            ("codex", "AGENTS.md", false),
-            ("codex", ".codex", true),
-            ("claude", "CLAUDE.md", false),
-            ("claude", ".claude", true),
-            ("other", ".agents", true),
-            ("cursor", ".cursor", true),
-            ("copilot", ".github/copilot-instructions.md", false),
-        ] {
-            if checked_path(root, path, dir)?.1 && !agents.contains(&agent) {
-                agents.push(agent)
-            }
-        }
-        if agents.is_empty() {
-            agents.push("other")
-        }
         Ok(Self {
             tenant_path,
             copy_auth,
@@ -362,7 +340,6 @@ impl Discovery {
             } else {
                 services.join(",")
             },
-            agents: agents.join(","),
             existing_models: checked_path(root, "src/models/tenant.rs", false)?.1
                 || checked_path(root, "src/models/domain.rs", false)?.1,
         })
@@ -705,7 +682,7 @@ impl Choices {
         let agents = if let Some(a) = &self.agents {
             a.clone()
         } else if !guided {
-            d.agents.clone()
+            "other".into()
         } else if wizard
             .choose(
                 "Generate offline AI skills?",
@@ -715,11 +692,20 @@ impl Choices {
             .await?
             == 0
         {
-            wizard.multi("Coding assistants", AGENTS, &d.agents).await?
+            wizard
+                .multi(
+                    "Coding assistants (other = shared .agents)",
+                    AGENTS,
+                    "other",
+                )
+                .await?
         } else {
             "none".into()
         };
         let p = Plan {
+            inferred_driver: false,
+            tenant_path: d.tenant_path.clone(),
+            copy_auth: None,
             driver,
             isolation,
             id,
@@ -749,8 +735,33 @@ impl Choices {
         Ok(p)
     }
 }
+fn default_path() -> String {
+    "database/migrations/tenant".into()
+}
+
+fn validate_path(path: &str) -> io::Result<()> {
+    if !path.starts_with("database/")
+        || path == "database/migrations"
+        || super::RESERVED_MIGRATION_DIRS
+            .iter()
+            .any(|dir| Path::new(path).starts_with(dir))
+        || path.split('/').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        })
+    {
+        return Err(fail(
+            "TENANCY_MIGRATIONS_PATH must be a separate directory under database/",
+        ));
+    }
+    Ok(())
+}
+
 impl Plan {
     pub fn validate(&self) -> io::Result<()> {
+        validate_path(&self.tenant_path)?;
         if !DRIVERS.contains(&self.driver.as_str())
             || !(self.isolation == "dedicated"
                 || self.driver == "postgres" && self.isolation == "schema")

@@ -21,6 +21,88 @@ fn apply(root: &Path, args: &[&str]) -> Output {
 fn skills(root: &Path, args: &[&str]) -> Output {
     run(root, "tenancy:skills", args)
 }
+
+#[test]
+fn source_install_reuses_shared_skills_with_or_without_a_record() {
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir(root.join(".claude")).unwrap();
+    success(apply(root, &[]));
+    let shared = root.join(".agents/skills");
+    let core = shared.join("tenancy-core/SKILL.md");
+    let routing = shared.join("tenancy-routing/SKILL.md");
+    let feedback = shared.join("tenancy-feedback/SKILL.md");
+    let original = fs::read(&core).unwrap();
+    assert!(feedback.is_file());
+    fs::create_dir(shared.join("unrelated")).unwrap();
+    fs::write(shared.join("unrelated/SKILL.md"), "keep").unwrap();
+    fs::write(&routing, "custom routing policy").unwrap();
+    for manifest in [false, true] {
+        if !manifest {
+            fs::remove_file(root.join(".tenancy/installation.json")).unwrap();
+        }
+        fs::remove_file(&feedback).unwrap();
+        let output = success(apply(root, &["--driver", "sqlite", "--yes"]));
+        for name in ["core", "routing"] {
+            assert!(output.contains(&format!(
+                "Preserve   .agents/skills/tenancy-{name}/SKILL.md"
+            )));
+        }
+        assert_eq!(fs::read(&core).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(&routing).unwrap(),
+            "custom routing policy"
+        );
+        assert_eq!(
+            fs::read_to_string(shared.join("unrelated/SKILL.md")).unwrap(),
+            "keep"
+        );
+        assert!(feedback.is_file());
+        assert!(!root.join(".claude/skills").exists());
+        assert!(root.join(".tenancy/installation.json").is_file());
+    }
+}
+
+#[test]
+fn plain_auth_publication_overrides_environment_and_preserves_custom_files() {
+    let dir = fixture();
+    let root = dir.path();
+    let central = root.join("database/migrations");
+    let tenant = root.join("database/schools");
+    fs::create_dir_all(&central).unwrap();
+    let users = "0001_01_01_000000_create_users_table.rs";
+    let sessions = "0001_01_01_000001_create_sessions_table.rs";
+    for file in [users, sessions] {
+        fs::write(central.join(file), "// central").unwrap();
+    }
+    fs::write(
+        root.join(".env"),
+        "TENANCY_MIGRATIONS_PATH=database/schools\nTENANCY_COPY_AUTH=true",
+    )
+    .unwrap();
+    success(apply(root, &["--dry-run", "--copy-auth", "true"]));
+    assert!(!tenant.exists());
+    success(apply(root, &["--copy-auth", "false"]));
+    success(apply(root, &[]));
+    assert_eq!(fs::read_dir(&tenant).unwrap().count(), 0);
+    let provider =
+        fs::read_to_string(root.join("src/providers/tenant_service_provider.rs")).unwrap();
+    assert!(provider.contains("fn tenant_files = \"database/schools\""));
+    fs::write(
+        root.join(".env"),
+        "TENANCY_MIGRATIONS_PATH=database/schools\nTENANCY_COPY_AUTH=false",
+    )
+    .unwrap();
+    success(apply(root, &["--copy-auth", "true"]));
+    assert_eq!(fs::read(tenant.join(users)).unwrap(), b"// central");
+    fs::write(tenant.join(users), "// customized").unwrap();
+    success(apply(root, &["--copy-auth", "true"]));
+    assert_eq!(fs::read(tenant.join(users)).unwrap(), b"// customized");
+    assert_eq!(fs::read(tenant.join(sessions)).unwrap(), b"// central");
+    assert_eq!(fs::read_dir(&tenant).unwrap().count(), 2);
+    assert_eq!(fs::read(central.join(users)).unwrap(), b"// central");
+    assert!(!root.join("storage").exists());
+}
 #[test]
 fn refuses_unsafe_choices_without_modifying_the_host() {
     let dir = fixture();

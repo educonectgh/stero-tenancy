@@ -1,4 +1,5 @@
 //! Run independently of the host, including before its first provider boot.
+mod guide;
 mod options;
 mod project;
 mod render;
@@ -6,7 +7,7 @@ mod skills;
 mod source;
 mod wizard;
 use laravel::console::clap::Parser;
-use options::{Action, Cli, Discovery, Install, Plan, fail};
+use options::{Action, Cli, Discovery, Install, fail};
 use skills::{CONFIG_PATH, GEN_PATH, LEGACY_SETUP_PATH, PENDING, PROVIDER_PATH, Record};
 
 use serde_json::Value;
@@ -269,20 +270,13 @@ fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<
     // Exact migration identities from the pinned Laravel Rust scaffold.
     const USERS: &str = "0001_01_01_000000_create_users_table.rs";
     const SESSIONS: &str = "0001_01_01_000001_create_sessions_table.rs";
-    let Some(users) = read(root, &format!("database/migrations/{USERS}"))? else {
-        return Ok(());
-    };
-    let sessions = read(root, &format!("database/migrations/{SESSIONS}"))?;
-    for (name, source) in [(USERS, Some(users)), (SESSIONS, sessions)] {
-        let Some(source) = source else { continue };
+    for name in [USERS, SESSIONS] {
+        let Some(source) = read(root, &format!("database/migrations/{name}"))? else {
+            continue;
+        };
         let path = format!("{destination}/{name}");
         match read(root, &path)? {
-            Some(existing) if existing != source => {
-                return Err(fail(&format!(
-                    "{path}: auth migration conflict. Preserve tenant edits and review the central source."
-                )));
-            }
-            Some(_) => (),
+            Some(_) => println!("  Preserve   {path}"),
             None => files.put(&path, None, source),
         }
     }
@@ -424,7 +418,13 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             "Existing legacy setup file preserved. Complete the previous installation with its original installer or review the files before continuing.",
         ));
     }
-    let discovery = Discovery::inspect(&root)?;
+    let copy_override = args.copy_auth.or_else(|| {
+        saved
+            .as_ref()
+            .or(pending.as_ref())
+            .and_then(|r| r.plan.copy_auth)
+    });
+    let discovery = Discovery::inspect(&root, copy_override)?;
     let tenant_dir = checked_path(&root, &discovery.tenant_path, true)?;
     if args.guided && !interactive {
         return Err(fail("Guided mode needs a terminal"));
@@ -448,15 +448,25 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             ));
         }
         r.check_retry(&args.choices, &args.extension)?;
+        if r.plan.tenant_path != discovery.tenant_path {
+            return Err(fail(
+                "TENANCY_MIGRATIONS_PATH changed. Restore the installed path and review the provider, config and tenant histories before moving migrations.",
+            ));
+        }
         if discovery.driver.is_some_and(|d| d != r.plan.driver) {
             return Err(fail(
                 "Central driver changed since installation. Review existing configuration.",
             ));
         }
-    } else if existing && (args.choices != Default::default() || !args.extension.is_empty()) {
-        return Err(fail(
-            "Existing configuration preserved. Review application settings manually.",
-        ));
+    } else if existing {
+        let mut choices = args.choices.clone();
+        choices.driver = None;
+        choices.agents = None;
+        if choices != Default::default() || !args.extension.is_empty() {
+            return Err(fail(
+                "Existing configuration preserved. Review application settings manually.",
+            ));
+        }
     }
     let detected = format!(
         "Laravel Rust {LARAVEL_RUST_VERSION} • {entry} • central engine {} • services {}",
@@ -496,17 +506,29 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         args.guided && !existing
     };
     loop {
-        let choice = if let Some(r) = saved.as_ref().or(pending.as_ref()) {
-            Some(r.plan.clone())
-        } else if plain || existing {
-            None
+        let mut plan = if let Some(r) = saved.as_ref().or(pending.as_ref()) {
+            r.plan.clone()
+        } else if plain
+            || existing
+            || (args.copy_auth.is_some()
+                && args.choices.driver.is_none()
+                && !interactive
+                && adapter.is_some())
+        {
+            let mut choices = args.choices.clone();
+            if discovery.driver.is_none() && choices.driver.is_none() {
+                choices.driver = adapter.map(str::to_ascii_lowercase);
+            }
+            let mut plan = choices.resolve(&discovery, false, false, wizard).await?;
+            plan.inferred_driver = discovery.driver.is_none();
+            plan
         } else {
             match args
                 .choices
                 .resolve(&discovery, guided, interactive, wizard)
                 .await
             {
-                Ok(p) => Some(p),
+                Ok(p) => p,
                 Err(error) if guided && error.kind() != io::ErrorKind::Interrupted => {
                     if wizard
                         .choose(&error.to_string(), &["Review configuration", "Cancel"], 0)
@@ -521,13 +543,28 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         };
         let mut files = Changes::default();
-        if discovery.copy_auth {
+        let publish = if guided && copy_override.is_none() {
+            wizard
+                .choose(
+                    "Copy Laravel users and sessions migrations to tenant storage?",
+                    &["Publish tenant copies", "Keep authentication central"],
+                    usize::from(!discovery.copy_auth),
+                )
+                .await?
+                == 0
+        } else {
+            discovery.copy_auth
+        };
+        plan.copy_auth = (guided || copy_override.is_some()).then_some(publish);
+        let p = &plan;
+        println!("Publish Laravel auth migrations: {publish}");
+        if publish {
             copy_auth(&root, &discovery.tenant_path, &mut files)?;
         }
         let mut recovery = Changes::default();
         let mut completion = Changes::default();
         let manifest = read(&root, "Cargo.toml")?.ok_or_else(|| fail("Missing Cargo.toml"))?;
-        if let Some(p) = &choice {
+        {
             let plan = format!(
                 "{} / {} • {} ({}) • {} • services {}\nProvision {} • delete {} • skills {}",
                 p.driver,
@@ -576,7 +613,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 files.put("Cargo.toml", Some(manifest.clone()), updated);
             }
         }
-        let models = choice.as_ref().is_none_or(|p| p.tenant_model.is_empty());
+        let models = p.tenant_model.is_empty();
         let updated = source::register_published_modules(&registered, models).map_err(fail)?;
         for &(path, template, symbol, model) in PUBLISH.iter().chain(CENTRAL) {
             if model && !models {
@@ -592,12 +629,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 } else {
                     source::check_published(&s, symbol, model)
                         .map_err(|e| at(Path::new(path), e))?;
-                    if model
-                        && !existing
-                        && choice
-                            .as_ref()
-                            .is_some_and(|p| !source::matches_key(&s, symbol, p.types().0))
-                    {
+                    if model && !existing && !source::matches_key(&s, symbol, p.types().0) {
                         return Err(fail(
                             "Existing model key needs review. Use --tenant-model and --domain-model for explicit bindings.",
                         ));
@@ -605,11 +637,11 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 }
                 println!("  Preserve   {path}");
             } else {
-                let body = choice
-                    .as_ref()
-                    .filter(|_| model)
-                    .map(|p| p.model(template))
-                    .unwrap_or_else(|| template.into());
+                let body = if model {
+                    p.model(template)
+                } else {
+                    template.to_owned()
+                };
                 files.put(path, None, body);
             }
         }
@@ -617,51 +649,47 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             files.put(
                 PROVIDER_PATH,
                 None,
-                choice
-                    .as_ref()
-                    .map_or_else(|| PROVIDER.into(), Plan::provider),
+                if existing {
+                    PROVIDER.into()
+                } else {
+                    p.provider()
+                },
             )
         }
         // Digest the final entry point if the host defines a custom factory there.
         files.put(entry, Some(original.clone()), updated);
         if !existing {
-            if let Some(p) = &choice {
-                if provider.as_ref().is_some_and(|body| body != &p.provider()) {
-                    return Err(fail(
-                        "Existing provider preserved. Review the selected application bindings before installing.",
-                    ));
-                }
-                if p.example() {
-                    let body = p.generator();
-                    match read(&root, GEN_PATH)? {
-                        Some(old) if old != body => {
-                            return Err(fail(&format!(
-                                "Preserve existing {GEN_PATH} and resolve conflict"
-                            )));
-                        }
-                        None => files.put(GEN_PATH, None, body),
-                        _ => {}
-                    }
-                }
-                files.put(CONFIG_PATH, config.clone(), p.config());
-                let mut r = pending.clone().unwrap_or_else(|| Record::new(p.clone()));
-                r.generate(&root, &mut files, &args.extension, false)?;
-                recovery.put(PENDING, pending_body.clone(), r.encode()?);
-                r.save(&root, &mut completion)?;
-            } else {
-                let adapter = adapter.ok_or_else(|| fail("Select a tenancy database feature"))?;
-                files.put(
-                    CONFIG_PATH,
-                    None,
-                    CONFIG.replace(
-                        "DatabaseAdapter::Sqlite",
-                        &format!("DatabaseAdapter::{adapter}"),
-                    ),
-                );
+            if provider.as_ref().is_some_and(|body| body != &p.provider()) {
+                return Err(fail(
+                    "Existing provider preserved. Review the selected application bindings before installing.",
+                ));
             }
+            if p.example() {
+                let body = p.generator();
+                match read(&root, GEN_PATH)? {
+                    Some(old) if old != body => {
+                        return Err(fail(&format!(
+                            "Preserve existing {GEN_PATH} and resolve conflict"
+                        )));
+                    }
+                    None => files.put(GEN_PATH, None, body),
+                    _ => {}
+                }
+            }
+            files.put(CONFIG_PATH, config.clone(), p.config());
         } else {
-            println!("  Preserve   {CONFIG_PATH} and application policy")
+            println!("  Preserve   {CONFIG_PATH} and application policy");
         }
+        let mut record = saved
+            .clone()
+            .or_else(|| pending.clone())
+            .unwrap_or_else(|| Record::new(p.clone()));
+        record.plan.copy_auth = p.copy_auth;
+        record.generate(&root, &mut files, &args.extension, skills::Mode::Install)?;
+        if !existing {
+            recovery.put(PENDING, pending_body.clone(), record.encode()?);
+        }
+        record.save(&root, &mut completion)?;
         for (name, _, s) in &files.0 {
             if name.ends_with(".rs") {
                 syn::parse_file(s).map_err(|e| at(Path::new(name), e))?;
@@ -717,16 +745,20 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         files.apply(&root)?;
         if !completion.0.is_empty() {
             completion.apply(&root)?;
-            fs::remove_file(root.join(PENDING))?;
+            if !existing {
+                fs::remove_file(root.join(PENDING))?;
+            }
         }
-        if let Some(p) = choice {
+        {
             let setup = if legacy_setup {
                 "tenancy_config::setup"
             } else {
                 "tenancy_provider::setup"
             };
             if p.driver != "sqlite" {
-                println!("Set a separate restricted writer_connection.")
+                println!(
+                    "Set TENANCY_WRITER_CONNECTION to a separate restricted login on the selected Laravel database. See docs/tenancy/application.md."
+                )
             }
             if p.isolation == "schema" {
                 println!(
@@ -756,12 +788,26 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                     "Custom lookups need an application resolver. Native lookup uses registered hosts or IDs."
                 )
             }
+            if p.identification == "path" {
+                println!(
+                    "Path identification needs a /{}/{{tenant}}/... pattern in both the provider's route plan and src/routes/tenant.rs before serving requests.",
+                    p.path_prefix
+                );
+            }
+            if matches!(p.identification.as_str(), "header" | "query" | "path") {
+                println!("Verify ENTRY and the tenant lookup key in src/config/tenancy.rs.");
+            }
+            if p.identification == "later" {
+                println!(
+                    "HTTP tenancy is disabled. Select METHOD in src/config/tenancy.rs before enabling the tenant listener."
+                );
+            }
             println!(
-                "Set private protection_directory and authorized install_uids. Bind {setup}::http with verified domains, membership and strict routing. Connect {setup}::provision and {setup}::retire to authorized handlers."
+                "Configure protection_directory, installation.install_uids and migrations.targets in src/config/tenancy.rs. For HTTP set CENTRAL and BASE, bind verified domains and pass live membership to TenantServiceProvider::tenant_router. Connect {setup}::provision and {setup}::retire to authorized handlers."
             );
         }
         println!(
-            "Review the central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
+            "No database changed or access granted. Review docs/tenancy/application.md. Verify the selected connection with cargo run --locked -- migrate:status, run central migrations, then stero-tenancy tenancy:install --app for authorized enrollment. Verify allocations and grants before stero-tenancy tenancy:migrate --preview."
         );
         return Ok(());
     }

@@ -82,7 +82,23 @@ pub fn configure(tenancy: &mut TenancyConfig) -> ConnectionConfig {
     if root().join("reports-ready").exists() {
         tenancy.reports.servers = vec![(A.into(), connection("school75_a_db", true))];
     }
-    connection("school75_central", false)
+    if adapter() == DatabaseAdapter::Postgres {
+        ConnectionConfig::postgres(
+            pg().database("school75_central")
+                .username("school75_owner")
+                .password("fixture-owner"),
+        )
+    } else {
+        let owner = mysql()
+            .database("school75_central")
+            .username("school75_owner")
+            .password("fixture-owner");
+        if adapter() == DatabaseAdapter::MySql {
+            ConnectionConfig::mysql(owner)
+        } else {
+            ConnectionConfig::mariadb(owner)
+        }
+    }
 }
 pub fn writer(database: &mut Database, settings: &mut TenancyConfig) {
     let writer = if adapter() == DatabaseAdapter::Postgres {
@@ -104,8 +120,27 @@ pub fn writer(database: &mut Database, settings: &mut TenancyConfig) {
     };
     database.add_connection("writer", writer);
     settings.writer_connection = Some("writer".into());
+    database.add_connection(
+        "maintenance",
+        connection(
+            if adapter() == DatabaseAdapter::Postgres {
+                "postgres"
+            } else {
+                "mysql"
+            },
+            false,
+        ),
+    );
+    let control = if root().join("overlap").is_file() {
+        "central"
+    } else {
+        "maintenance"
+    };
+    settings.migrations.control_connection = Some(control.into());
+    settings.database.prefix = "school75_".into();
+    settings.database.suffix = "_db".into();
 }
-pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServer> {
+pub fn allocation(tenant: &TenantId) -> Result<ServerAllocation> {
     let letter = if *tenant == id(A) {
         "a"
     } else if *tenant == id(B) {
@@ -113,12 +148,15 @@ pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServ
     } else {
         return Err(std::io::Error::other("unknown school").into());
     };
-    let allocation = ServerAllocation {
+    Ok(ServerAllocation {
         tenant: tenant.clone(),
         database_component: letter.into(),
         runtime_role: format!("school75_{letter}"),
         allocation_id: Uuid::from_u128(if letter == "a" { 751 } else { 752 }),
-    };
+    })
+}
+pub fn backend(manager: &TenancyManager, tenant: &TenantId) -> Result<NativeServer> {
+    let allocation = allocation(tenant)?;
     if adapter() == DatabaseAdapter::Postgres {
         Ok(NativeServer::Postgres(NativePostgresProvisioner::native(
             manager,
@@ -155,6 +193,8 @@ pub async fn prepare() -> Result<()> {
     let commands: &[&str] = if pg {
         &[
             "CREATE ROLE tenancy_writer LOGIN PASSWORD 'fixture-writer'",
+            "CREATE ROLE school75_owner LOGIN PASSWORD 'fixture-owner'",
+            "ALTER DATABASE school75_central OWNER TO school75_owner",
             "CREATE ROLE school75_a NOLOGIN",
             "CREATE ROLE school75_b NOLOGIN",
             "REVOKE ALL ON DATABASE school75_central FROM PUBLIC",
@@ -163,6 +203,8 @@ pub async fn prepare() -> Result<()> {
     } else {
         &[
             "CREATE USER 'tenancy_writer'@'%' IDENTIFIED BY 'fixture-writer'",
+            "CREATE USER 'school75_owner'@'%' IDENTIFIED BY 'fixture-owner'",
+            "GRANT ALL ON school75_central.* TO 'school75_owner'@'%'",
             "CREATE USER 'school75_a'@'%' ACCOUNT LOCK",
             "CREATE USER 'school75_b'@'%' ACCOUNT LOCK",
         ]

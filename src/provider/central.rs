@@ -69,7 +69,7 @@ impl CentralTenancy {
                     database
                         .connections
                         .get(name)
-                        .ok_or(InstallError::Missing)?,
+                        .ok_or(InstallError::Connection)?,
                     None,
                 )?;
                 let connection = central_source::normalize(override_config, None)?;
@@ -83,14 +83,14 @@ impl CentralTenancy {
                 database
                     .connections
                     .get(name)
-                    .ok_or(InstallError::Missing)?,
+                    .ok_or(InstallError::Connection)?,
                 None,
             )?,
             (None, None) => central_source::normalize(
                 database
                     .connections
                     .get(&database.default)
-                    .ok_or(InstallError::Missing)?,
+                    .ok_or(InstallError::Connection)?,
                 Some(base_path),
             )?,
         };
@@ -119,12 +119,17 @@ pub(super) struct ConfiguredInstaller {
 #[derive(Debug)]
 pub(crate) enum InstallError {
     Missing,
+    Connection,
     Denied,
     Invalid,
     Scope,
     Ambiguous,
     Busy,
     Migrations,
+    Writer,
+    Enrollment,
+    Allocation,
+    MigrationAccess,
     Recovery,
     Layout,
     TriggerVisibility,
@@ -142,17 +147,22 @@ pub(crate) enum InstallError {
 impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Missing => "tenancy:install has no authorized central schema adapter. Check Laravel's central connection and tenancy.installation.install_uids or register an authorized schema adapter",
-            Self::Denied => "tenancy:install denied: configure tenancy.installation.install_uids for the trusted operator",
-            Self::Invalid => "tenancy:install invalid central connection or conflicting tenant mapping; check central_adapter, explicit target, TLS and routing options",
+            Self::Connection => "Missing Laravel central connection. Check database.default or TENANCY_CENTRAL_CONNECTION in src/config/tenancy.rs. Verify the selected database with cargo run --locked -- migrate:status before enrollment",
+            Self::Missing => "tenancy:install has no authorized central schema adapter. Check Laravel's central connection and tenancy.installation.install_uids in src/config/tenancy.rs. Verify id -u and cargo run --locked -- migrate:status before stero-tenancy tenancy:install --app",
+            Self::Denied => "tenancy:install denied: configure tenancy.installation.install_uids for the trusted operator in src/config/tenancy.rs. Verify id -u and retry stero-tenancy tenancy:install --app",
+            Self::Invalid => "tenancy:install invalid central connection or conflicting tenant mapping. Check src/config/tenancy.rs central_adapter, Laravel default or TENANCY_CENTRAL_CONNECTION, TLS and routing options. Verify cargo run --locked -- migrate:status on the selected connection",
             Self::Scope => "tenancy:install requires an unscoped operator command",
             Self::Ambiguous => "tenancy:install has multiple central schema adapters configured",
             Self::Busy => "tenancy:install could not acquire the exclusive central schema lock",
-            Self::Migrations => "tenancy:install requires the published central migrations. Run migrate --database central, then tenancy:install",
-            Self::Recovery => "tenancy:install cannot verify the native registry. Check schema, restricted writer and protection state. Preserve evidence and reconcile before retrying",
+            Self::Migrations => "tenancy:install requires the published central migrations. Run cargo run --locked -- migrate on the selected connection (migrate --database central only if named central), then stero-tenancy tenancy:install --app",
+            Self::Writer => "Missing or invalid restricted writer. Set tenancy.writer_connection in src/config/tenancy.rs to a separate restricted login on the same Laravel database. Verify grants in docs/tenancy/application.md before retrying stero-tenancy tenancy:install --app",
+            Self::Enrollment => "Cannot find registry protection. Check tenancy.protection_directory in src/config/tenancy.rs. Only for a fresh migrated registry run stero-tenancy tenancy:install --app. Preserve existing state for offline recovery",
+            Self::Allocation => "Check tenancy.migrations.targets, control connection and allocation identities in src/config/tenancy.rs against the provisioned tenant databases, then retry stero-tenancy tenancy:migrate --preview",
+            Self::MigrationAccess => "Tenant migration denied. Verify id -u, selected tenants and explicit preview_uids or apply_uids in src/config/tenancy.rs before retrying stero-tenancy tenancy:migrate --preview",
+            Self::Recovery => "Cannot verify the native registry. Inspect the selected schema, writer_connection permissions and protection_directory in src/config/tenancy.rs. Preserve both registry and journal for offline review. See docs/tenancy/application.md",
             Self::Layout => "tenancy:install found an unexpected central schema; inspect before retrying",
             Self::TriggerVisibility => "tenancy:install requires a direct TRIGGER grant covering the central database to verify its schema",
-            Self::Database => "tenancy:install central database unavailable or operation unconfirmed; check connection, privileges and schema before retrying",
+            Self::Database => "tenancy:install central database unavailable or operation unconfirmed. Check Laravel credentials, privileges and cargo run --locked -- migrate:status on the selected connection. Inspect protection state before retrying stero-tenancy tenancy:install --app",
             Self::Change => "tenancy:install schema change failed or is unconfirmed; inspect before retrying",
             #[cfg(feature = "sqlite")]
             Self::FilesystemPrivilege => "tenancy:install requires read/write access to the existing SQLite central file and write/search access to its directory",
@@ -586,6 +596,48 @@ pub(crate) fn registry_target(
         }
     }
     Ok((config, file))
+}
+
+/// Diagnose a missing writer login or grants before creating the protection
+/// directory. Native enrollment still runs its full least-privilege checks.
+#[cfg(feature = "postgres")]
+pub(super) async fn check_writer(
+    writer: &ConnectionConfig,
+    inventory: &[ConnectionConfig],
+) -> Result<()> {
+    let (config, _) = registry_target(writer, inventory)?;
+    let connection = DatabaseManager::new(&Database::default(), ".").connect(config.clone())?;
+    let result = connection
+        .transaction(async |tx| {
+            verify_target(tx, &config, None).await?;
+            let granted = tx
+                .query(
+                    "SELECT
+            NOT has_database_privilege(current_database(), 'TEMP,CREATE')
+            AND NOT has_schema_privilege('public', 'CREATE')
+            AND has_table_privilege('public.tenancy_meta', 'SELECT')
+            AND has_column_privilege('public.tenancy_meta', 'serial', 'UPDATE')
+            AND NOT has_table_privilege('public.tenancy_meta', 'INSERT,UPDATE,DELETE')
+            AND NOT EXISTS (
+                SELECT FROM unnest(ARRAY['tenants','domains','tenancy_native_leases',
+                    'tenancy_native_pending','tenancy_native_maintenance','tenancy_native_receipts',
+                    'tenancy_queue_dispatches','tenancy_queue_unique','tenancy_queue_steps',
+                    'tenancy_sync_master','tenancy_sync_links','tenancy_sync_events',
+                    'tenancy_sync_claims','tenancy_sync_failures']) AS t(tab)
+                CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(priv)
+                WHERE NOT has_table_privilege('public.' || tab, priv)
+            )",
+                )
+                .scalar::<bool>()
+                .await?;
+            if granted != Some(true) {
+                return Err(InstallError::Writer.into());
+            }
+            Ok(())
+        })
+        .await;
+    connection.close().await;
+    result
 }
 
 pub(crate) async fn verify_target(

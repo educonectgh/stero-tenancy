@@ -24,6 +24,39 @@ impl Policy for Membership {
     }
 }
 
+#[tokio::test]
+async fn generated_welcome() -> Result<()> {
+    use crate::app::tenancy_provider::TenantServiceProvider;
+    use laravel::axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let app = crate::configure().create();
+    let router = TenantServiceProvider::tenant_router(
+        app.config(),
+        vec!["first.test".into(), "central.test".into()],
+        || Membership,
+    )
+    .await?;
+    for (host, member, allowed) in [
+        ("first.test", A, true),
+        ("first.test", B, false),
+        ("central.test", A, false),
+    ] {
+        let request = Request::builder()
+            .uri("/")
+            .header("host", host)
+            .header("x-synthetic-member", member)
+            .body(Body::empty())?;
+        let response = router.clone().oneshot(request).await?;
+        assert_eq!(response.status().is_success(), allowed, "{host}");
+        let body = to_bytes(response.into_body(), 65536).await?;
+        assert_eq!(body.as_ref() == b"Welcome to your tenant", allowed);
+    }
+    Ok(())
+}
+
 async fn open() -> Result<(TenancyConfig, TenancyManager)> {
     let app = crate::configure().create();
     let config = app.config();
@@ -161,7 +194,7 @@ async fn school_http_and_jobs() -> Result<()> {
         Some(queue),
     )
     .await?;
-    let provider = operations(provider);
+    let provider = provider.installed_migrations("app", tenant_files().into());
     let provider = setup::http(&mut settings, provider, &["/school", "/stale"], || {
         Membership
     })?;

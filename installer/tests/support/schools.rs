@@ -11,12 +11,13 @@ use laravel::{
     str::Uuid,
 };
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, pin::Pin, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 use stero_tenancy::{
     TenancyManager, TenantId,
-    durable::console::{CommandOutput, Operator},
     persistent_registry::{TenantMetadata, fleet::*},
-    provider::{ConfiguredTenantConnection, Facility, RunPermission, Selection, TenancyConfig},
+    provider::{
+        ConfiguredTenantConnection, Facility, MigrationTarget, RunPermission, TenancyConfig,
+    },
 };
 
 laravel::db::migrations!(fn tenant_files = "database/migrations/tenant");
@@ -89,9 +90,32 @@ pub fn configure(config: &mut Config, tenancy: &mut TenancyConfig) {
     config.database.default = "central".into();
     config.database.add_connection("central", central);
     tenancy.installation.install_uids = vec![UID];
-    tenancy
-        .extensions
-        .push(Selection::new(Facility::Fleet, "schools"));
+    tenancy.migrations.list_uids = vec![UID];
+    #[cfg(not(feature = "servers"))]
+    {
+        tenancy.migrations.sqlite_directory = root().join("db");
+        tenancy.migrations.sqlite_version = "v1".into();
+    }
+    for (index, value) in [A, B].into_iter().enumerate() {
+        if value == B && root().join("preview-single").exists() {
+            continue;
+        }
+        let operation = Uuid::from_u128(800 + index as u128);
+        #[cfg(feature = "servers")]
+        let mut target =
+            MigrationTarget::server(servers::allocation(&id(value)).unwrap(), operation);
+        #[cfg(not(feature = "servers"))]
+        let mut target = MigrationTarget::sqlite(id(value), operation);
+        if value == A {
+            target.preview_uids.push(UID);
+            if !root().join("preview-single").exists() {
+                target.apply_uids.push(UID);
+            }
+        } else if cfg!(not(feature = "servers")) && root().join("partial-fixture").is_file() {
+            target.apply_uids.push(UID);
+        }
+        tenancy.migrations.targets.push(target);
+    }
     #[cfg(not(feature = "servers"))]
     if file(A).exists() && file(B).exists() {
         tenancy.reports.tenants = vec![(A.into(), file(A)), (B.into(), file(B))];
@@ -143,34 +167,6 @@ impl Report {
 
 struct Schools;
 
-impl Operator for Schools {
-    fn permit(&self, name: &str, args: &[String], tenant: Option<&TenantId>) -> bool {
-        if rustix::process::getuid().as_raw() != UID
-            || rustix::process::getuid() != rustix::process::geteuid()
-        {
-            return false;
-        }
-        match name {
-            "list" => args == ["active"] && tenant.is_none_or(|t| t == &id(A) || t == &id(B)),
-            "migrate" => {
-                let partial_fixture =
-                    cfg!(not(feature = "servers")) && root().join("partial-fixture").is_file();
-                (tenant == Some(&id(A)) || (partial_fixture && tenant == Some(&id(B))))
-                    && (args.is_empty() || args == ["--preview"])
-            }
-            _ => false,
-        }
-    }
-
-    fn invoke(
-        &self,
-        _: String,
-        _: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<CommandOutput>> + Send>> {
-        Box::pin(async { Err(std::io::Error::other("unsupported command").into()) })
-    }
-}
-
 impl SqliteTemplate for Schools {
     async fn seed(&self, _: &mut Transaction<'_>, _: &TenantMetadata) -> Result<()> {
         Ok(())
@@ -187,34 +183,21 @@ fn backend(manager: &TenancyManager, _: &TenantId) -> Result<SqliteFiles<Schools
 #[cfg(feature = "servers")]
 use servers::backend;
 
-async fn targets(
-    manager: TenancyManager,
-) -> Result<Vec<(stero_tenancy::persistent_registry::RegistryRevision, Uuid)>> {
-    manager
-        .central(async {
-            let mut targets = Vec::new();
-            for (index, value) in [A, B].into_iter().enumerate() {
-                let record = manager.registry().get(&id(value)).await?.unwrap();
-                targets.push((
-                    record.revision().clone(),
-                    Uuid::from_u128(800 + index as u128),
-                ));
-            }
-            Ok(targets)
-        })
-        .await
-}
-
-pub fn operations(
-    provider: stero_tenancy::ConfiguredTenancyProvider,
-) -> stero_tenancy::ConfiguredTenancyProvider {
-    provider.tenant_migrations(
-        "schools",
-        Arc::new(Schools),
-        targets,
-        tenant_files().into(),
-        backend,
-    )
+#[cfg(test)]
+#[tokio::test]
+async fn preview_left_tenants_untouched() -> Result<()> {
+    #[cfg(feature = "servers")]
+    let [_, first, second] = servers::databases();
+    #[cfg(not(feature = "servers"))]
+    let (first, second) = (sqlite(file(A)), sqlite(file(B)));
+    for connection in [first, second] {
+        let db = DatabaseManager::new(&Database::default(), ".").connect(connection)?;
+        for table in ["records", "audit_log", "users", "sessions", "migrations"] {
+            assert!(!db.schema().has_table(table).await?, "{table}");
+        }
+        db.close().await;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

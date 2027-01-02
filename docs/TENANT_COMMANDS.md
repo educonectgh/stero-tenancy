@@ -11,7 +11,7 @@ in an untrusted checkout.
 Use `stero-tenancy tenancy:install` for source publication and
 `stero-tenancy tenancy:install --app` for protected registry installation.
 Register the generated provider once. The source installer publishes files.
-Run the app's `migrate --database central` and then run
+Run the app's `migrate` on Laravel's default connection (or `migrate --database NAME` for an explicit central override) and then run
 `stero-tenancy tenancy:install --app` as the authorized operator to initialize
 or verify the protected native registry. Tenant access still requires
 application authorization.
@@ -19,7 +19,7 @@ application authorization.
 From a fresh Laravel Rust 0.7 application, [install the package](../installer/README.md).
 Run `cargo run --locked -- list` to check registration without opening tenant databases.
 The operator application supplies its trusted registry, allowed operators and
-allocations. Installation alone grants nobody access.
+allocations through `src/config/tenancy.rs`. See the generated `docs/tenancy/application.md` for writer grants, migration targets and safe retries. Installation alone grants nobody access.
 
 For `tenancy:run`, put SQLite targets in `reports.tenants`, typed server
 targets in `reports.servers` and exact operator grants in `reports.permissions`.
@@ -45,8 +45,8 @@ Inspect failures before resuming. A denied target stops authorization of the bat
 
 ## Register Laravel tenant files
 
-Keep the host's central migrations in `database/migrations/`. Compile the tenant
-directory separately in the trusted operator application. Laravel's directory
+Keep the host's central migrations in `database/migrations/`. The generated
+dedicated provider compiles the tenant directory separately. Laravel's directory
 macro reads direct Rust files only. Never add this second set to the host's
 `with_migrations`, or pass the central set to tenant maintenance.
 
@@ -68,7 +68,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 }
 ```
 
-Pass `tenant_files()` as the tenant migration argument of the existing
+The generated provider passes this set to `installed_migrations`. For a custom
+lifecycle pass `tenant_files()` as the tenant migration argument of the existing
 `with_lifecycle`, `with_postgres_lifecycle` or `with_mysql_lifecycle` builder.
 Use the MySQL builder with its matching flavor for MariaDB. No separate list
 of up/down functions is needed. The operator must have activated each authorized
@@ -82,7 +83,7 @@ provider extension, a two-school allocation and a report permission. The UID
 and data in that exercise are synthetic. Use your own trusted application policy.
 
 Configure the [central connection](TENANCY_CONFIG.md) and operator UID.
-Run `migrate --database central` then `tenancy:install` to initialize the
+Run `migrate` on that connection then `stero-tenancy tenancy:install --app` to initialize the
 protected native registry. The two-school fixture uses that same registry
 for reports, HTTP requests and jobs.
 

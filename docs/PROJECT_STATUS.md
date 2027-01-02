@@ -1,5 +1,14 @@
 # Project status
 
+## Installed migration fleet
+
+Issue #102 connects dedicated migration previews to application configuration.
+The [installer fixture](../installer/tests/support/consumer.rs) supplies operator
+grants and allocations through the generated config, exercises denied and
+authorized previews, and checks for unexpected writes. The guarded welcome
+route uses the application's membership policy on a dedicated listener.
+See the [application guide](../installer/src/guide.rs) for setup and recovery.
+
 ## Standalone tenant commands
 
 PR #97 forwards project commands through the application's locked Cargo run.

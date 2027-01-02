@@ -380,7 +380,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(install(root));
     fs::write(
         root.join("database/migrations/tenant/0001_tenant_only.rs"),
-        "compile_error!(\"central migration discovery must not include tenant migrations\");",
+        "pub async fn migrate(_: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> { panic!(\"tenant migration executed centrally\") }",
     )
     .unwrap();
     let path = root.join("src/config/tenancy.rs");
@@ -678,7 +678,7 @@ pub fn configure() -> ApplicationBuilder {
     assert!(root.join("database/migrations/tenant").is_dir());
     fs::write(
         root.join("database/migrations/tenant/0001_tenant_only.rs"),
-        "compile_error!(\"central migration discovery must not include tenant migrations\");",
+        "pub async fn migrate(_: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> { panic!(\"tenant migration executed centrally\") }",
     )
     .unwrap();
 
@@ -899,9 +899,7 @@ fn publishes_only_auth_copies_safely() {
         fs::read(tenant.join(name)).unwrap()
     );
     fs::write(tenant.join(name), "// edited").unwrap();
-    let result = install(root);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("auth migration conflict"));
+    assert!(success(install(root)).contains(name));
     assert_eq!(fs::read_to_string(tenant.join(name)).unwrap(), "// edited");
     assert_eq!(fs::read_to_string(central.join(name)).unwrap(), "// users");
 }

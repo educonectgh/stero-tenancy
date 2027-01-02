@@ -105,10 +105,12 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
             "mariadb" => "MariaDb",
             _ => "Sqlite",
         };
-        let mut src = CONFIG.replace(
-            "DatabaseAdapter::Sqlite",
-            &format!("DatabaseAdapter::{engine}"),
-        );
+        let mut src = CONFIG
+            .replace("database/migrations/tenant", &self.tenant_path)
+            .replace(
+                "DatabaseAdapter::Sqlite",
+                &format!("DatabaseAdapter::{engine}"),
+            );
         if !self.tenant_model.is_empty() {
             src = src.replace(
                 "use super::{tenancy_domain_model::Domain, tenancy_tenant_model::Tenant};",
@@ -154,10 +156,15 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
         if self.example() {
             src.push_str("\n#[path = \"../generators/tenant_id_generator.rs\"]\nmod generator;\n")
         }
-        let mut policy =
-            format!("tenancy.database.central_adapter = Some(DatabaseAdapter::{engine});\n    ");
+        let mut policy = if self.inferred_driver {
+            String::new()
+        } else {
+            format!("tenancy.database.central_adapter = Some(DatabaseAdapter::{engine});\n    ")
+        };
         if self.isolation == "schema" {
             policy.push_str("tenancy.database.strategy = stero_tenancy::provider::DatabaseStrategy::PostgresSchema;\n    tenancy.extensions.push(stero_tenancy::provider::Selection::new(stero_tenancy::provider::Facility::Database, \"tenant-schema\"));\n    ");
+        } else {
+            policy.push_str("tenancy.extensions.push(stero_tenancy::provider::Selection::new(stero_tenancy::provider::Facility::Fleet, \"app\"));\n    ");
         }
         src = src.replace("let tenancy =", "let mut tenancy =").replace(
             "config.set(tenancy);",
@@ -175,9 +182,24 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
         let expression = if self.isolation == "schema" {
             format!("setup::schema_provider({provider})")
         } else {
-            provider.to_owned()
+            format!("{provider}.installed_migrations(\"app\", tenant_files().into())")
         };
         let mut src = PROVIDER.replace("ConfiguredTenancyProvider::default()", &expression);
+        if self.isolation != "schema" {
+            src.push_str(&format!(
+                "\nlaravel::db::migrations!(fn tenant_files = {:?});\n",
+                self.tenant_path
+            ));
+        }
+        let http = include_str!("../../templates/tenant_http.rs");
+        if self.isolation == "schema" {
+            src.push_str(&http.replace(
+                "setup::provider(ConfiguredTenancyProvider::from_registry(manager))",
+                "setup::schema_provider(setup::provider(ConfiguredTenancyProvider::from_registry(manager)))",
+            ));
+        } else {
+            src.push_str(http);
+        }
         src.push_str("\npub mod setup {\n");
         for line in self.setup().lines() {
             if !line.is_empty() {
