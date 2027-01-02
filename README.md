@@ -9,6 +9,11 @@ application on one trusted Linux host. Use synthetic data. This preview does
 not cover production migrations, existing registries or multi-host deployments.
 APIs and storage formats may change.
 
+Application migrations may add nullable columns or columns with insert-safe defaults
+to `tenants` and `domains`. Leave required fields, constraints and internal tables
+unchanged. Domain labels follow the hostname through reorder and transfer.
+Deleting a domain deletes its application data. Avoid storing tenant secrets there.
+
 ## How access works
 
 A domain or tenant ID identifies a candidate tenant. Your application decides
@@ -40,7 +45,7 @@ cargo run --locked -- list
 
 Look for `tenancy:install` and `tenancy:migrate` in the application command
 list. Review the provider, `src/config/tenancy.rs`, models, route module and
-six central migrations. Tenant migrations belong in `database/migrations/tenant/`.
+three central migrations. Tenant migrations belong in `database/migrations/tenant/`.
 The installer previews its plan in an interactive terminal. Scripts can use
 `--dry-run` or `--non-interactive --yes`. The installer publishes source files.
 Run migrations separately from the application. See the [installer guide](installer/README.md)
@@ -97,7 +102,7 @@ APP_ENV=local cargo run --locked -- tenancy:install
 ```
 
 The first command runs the application's registered central migrations,
-including six from Stero Tenancy. Check that it succeeds before proceeding.
+including three from Stero Tenancy. Check that it succeeds before proceeding.
 The second initializes protection for
 the empty registry. Run the second command again to verify the existing
 state. If initialization is interrupted or verification fails, stop workers

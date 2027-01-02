@@ -174,7 +174,7 @@ fn renders_all_generators_and_preserves_the_same_install_on_retry() {
             fs::read_dir(root.join("database/migrations"))
                 .unwrap()
                 .count(),
-            7
+            4
         );
         success(apply(root, &args));
         success(skills(root, &["--check"]));

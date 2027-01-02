@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{path::PathBuf, pin::Pin, sync::Arc};
 use stero_tenancy::{
     TenancyManager, TenantId,
-    durable::console::{CommandOutput, FleetConsole, Operator},
+    durable::console::{CommandOutput, Operator},
     persistent_registry::{TenantMetadata, fleet::*},
     provider::{ConfiguredTenantConnection, Facility, RunPermission, Selection, TenancyConfig},
 };
@@ -182,8 +182,10 @@ fn backend(manager: &TenancyManager, _: &TenantId) -> Result<SqliteFiles<Schools
 #[cfg(feature = "servers")]
 use servers::backend;
 
-pub async fn operations(manager: TenancyManager) -> Result<FleetConsole> {
-    let targets = manager
+async fn targets(
+    manager: TenancyManager,
+) -> Result<Vec<(stero_tenancy::persistent_registry::RegistryRevision, Uuid)>> {
+    manager
         .central(async {
             let mut targets = Vec::new();
             for (index, value) in [A, B].into_iter().enumerate() {
@@ -195,12 +197,17 @@ pub async fn operations(manager: TenancyManager) -> Result<FleetConsole> {
             }
             Ok(targets)
         })
-        .await?;
-    FleetConsole::native_migrations(
-        manager,
+        .await
+}
+
+pub fn operations(
+    provider: stero_tenancy::ConfiguredTenancyProvider,
+) -> stero_tenancy::ConfiguredTenancyProvider {
+    provider.tenant_migrations(
+        "schools",
         Arc::new(Schools),
         targets,
-        Arc::new(tenant_files().into()),
+        tenant_files().into(),
         backend,
     )
 }
@@ -294,12 +301,18 @@ async fn verify_schools() -> Result<()> {
             db.schema().has_table("migrations").await?,
             central || migrated
         );
+        let scaffold = std::path::Path::new("src/lib.rs").exists();
+        if scaffold {
+            for table in ["users", "sessions"] {
+                assert_eq!(db.schema().has_table(table).await?, central || migrated);
+            }
+        }
         if migrated {
             assert_eq!(
                 db.query("SELECT COUNT(*) FROM migrations")
                     .scalar::<i64>()
                     .await?,
-                Some(1)
+                Some(if scaffold { 3 } else { 1 })
             );
         }
         if central && db.schema().has_table("tenancy_meta").await? {

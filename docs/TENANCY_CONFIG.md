@@ -156,9 +156,9 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 ## Published schema/model boundary
 
-Fresh installations publish six central migrations. The sixth,
-`0006_create_native_runtime`, adds queue replay and resource synchronization
-tables. Keep all six in the central ledger. The restricted application
+The installer publishes three central migrations for tenants, domains, and
+tenancy internals. The third, `0003_create_tenancy`, includes queue replay and
+resource synchronization tables. Keep all three in the central ledger. The restricted application
 writer requires DML on these tables and must never run migrations.
 The migration rejects existing objects to avoid adopting partial state.
 If a server stops during DDL, stop workers and inspect the ledger and
@@ -169,9 +169,9 @@ make enrollment pass.
 `src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
 contracts and are deliberately not unrestricted ORM writers. The installer
 publishes native Laravel migration templates directly under
-`database/migrations/` and creates `database/migrations/tenant/` for tenant
-migrations. Laravel's ordinary registered migration set discovers the five
-central files and excludes subdirectories. Run only against the explicitly
+`database/migrations/` and creates the configured tenant migration directory,
+`database/migrations/tenant/` by default. Laravel's ordinary registered migration set
+discovers the three central files and excludes subdirectories. Run only against the explicitly
 reviewed central connection. The identity, domain, metadata,
 lease, fleet and receipt tables remain experimental. Migrating does not initialize or select a
 second authoritative registry or switch existing tenants to it.

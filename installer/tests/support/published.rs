@@ -113,6 +113,31 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         .await
         .connection("central")?;
     assert!(!db.schema().has_table("tenancy_meta").await?);
+    if include_str!("driver") == "sqlite" {
+        db.query("CREATE VIEW tenancy_sync_failures AS SELECT 1 AS evidence")
+            .unprepared()
+            .await?;
+        app.command("migrate").await.assert_failed();
+        for table in [
+            "tenancy_meta",
+            "tenancy_native_leases",
+            "tenancy_native_pending",
+            "tenancy_native_maintenance",
+            "tenancy_native_receipts",
+        ] {
+            assert!(!db.schema().has_table(table).await?, "{table}");
+        }
+        assert!(db.schema().has_view("tenancy_sync_failures").await?);
+        assert_eq!(
+            db.query("SELECT COUNT(*) FROM migrations")
+                .scalar::<i64>()
+                .await?,
+            Some(2)
+        );
+        db.query("DROP VIEW tenancy_sync_failures")
+            .unprepared()
+            .await?;
+    }
     for _ in 0..2 {
         app.command("migrate").await.assert_successful();
     }
@@ -120,7 +145,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         db.query("SELECT COUNT(*) FROM migrations")
             .scalar::<i64>()
             .await?,
-        Some(6)
+        Some(3)
     );
     for table in [
         "tenancy_queue_dispatches",
@@ -134,7 +159,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
     ] {
         assert!(db.schema().has_table(table).await?, "{table}");
     }
-    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts')").scalar::<i64>().await?,Some(5));
+    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").scalar::<i64>().await?,Some(3));
     assert_eq!(
         db.query("SELECT COUNT(*) FROM tenancy_meta")
             .scalar::<i64>()

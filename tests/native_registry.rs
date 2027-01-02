@@ -59,6 +59,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
     let (registry, second) = run_central(issuer.grant_central()?, async {
         tenants::migrate(&connection).await?;
         domains::migrate(&connection).await?;
+        connection.schema().alter("tenants", |table| { table.string("display_name").nullable(); }).await?;
         fixture::grant(&connection).await?;
         if let Some(writer)=fixture::writer(&config)?{
             let restricted=connect(writer)?;
@@ -117,6 +118,7 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
                 .await
                 .is_err()
         );
+        connection.schema().alter("domains", |table| { table.string("label").nullable(); }).await?;
         let second = StoreFormat::Identity.open(&protection,&verifier, &config, &[]).await?;
         Ok::<_, laravel::Error>((registry, second))
     })
@@ -323,6 +325,9 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             second.domains(a1.revision()).await?,
             vec!["a.example.test", "alias.example.test"]
         );
+        connection.query("UPDATE tenants SET display_name = 'school' WHERE identity_hash = (SELECT identity_hash FROM domains WHERE domain = 'a.example.test')").update().await?;
+        connection.query("UPDATE domains SET label = 'main' WHERE domain = 'a.example.test'").update().await?;
+        let a1 = registry.replace_domains(a1.revision(), &["alias.example.test", "a.example.test"]).await?;
         let (a2, b1) = second
             .transfer_domain("a.example.test", a1.revision(), b0.revision())
             .await?;
@@ -342,6 +347,8 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
             registry.domains(b1.revision()).await?,
             vec!["a.example.test"]
         );
+        assert_eq!(connection.query("SELECT label FROM domains WHERE domain = 'a.example.test'").scalar::<String>().await?.as_deref(), Some("main"));
+        assert_eq!(connection.query("SELECT display_name FROM tenants WHERE identity_hash = (SELECT identity_hash FROM domains WHERE domain = 'alias.example.test')").scalar::<String>().await?.as_deref(), Some("school"));
         let (first, next) =
             tokio::join!(registry.rotate(a2.revision()), second.rotate(a2.revision()));
         assert_ne!(first.is_ok(), next.is_ok());

@@ -1,5 +1,5 @@
 //! Fixed operations only. Selection, policy, receipts and exit codes stay in FleetCommand.
-use super::{Console, FleetCommand, FleetConsole, Inject, clap};
+use super::{Console, FleetCommand, clap};
 
 #[derive(clap::Args)]
 #[group(required = true, multiple = false)]
@@ -38,10 +38,10 @@ pub(crate) struct List {
 
 #[laravel::console::command]
 impl List {
-    async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
+    async fn handle(self, console: &mut Console) -> u8 {
         let mut request = self.targets.select("list");
         request.status = self.status;
-        request.execute(console, &service).await
+        request.run_configured(console).await
     }
 }
 
@@ -63,7 +63,7 @@ macro_rules! operation {
 
         #[laravel::console::command]
         impl $ty {
-            async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
+            async fn handle(self, console: &mut Console) -> u8 {
                 let mut request = self.targets.select($op);
                 if self.preview {
                     request.args.push("--preview".into());
@@ -71,7 +71,7 @@ macro_rules! operation {
                 if self.$flag {
                     request.args.push($option.into());
                 }
-                request.execute(console, &service).await
+                request.run_configured(console).await
             }
         }
     };
@@ -109,11 +109,11 @@ pub(crate) struct Seed {
 
 #[laravel::console::command]
 impl Seed {
-    async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
+    async fn handle(self, console: &mut Console) -> u8 {
         let mut request = self.targets.select("seed");
         if self.preview {
             request.args.push("--preview".into());
         }
-        request.execute(console, &service).await
+        request.run_configured(console).await
     }
 }

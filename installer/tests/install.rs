@@ -465,7 +465,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(run("valid", "migrate --database central --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_native_leases','0004_create_native_fleet','0005_create_native_receipts','0006_create_native_runtime')").trim(), "6");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").trim(), "3");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
@@ -591,7 +591,7 @@ mod tests {
         for table in ["tenants", "domains", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
-        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(6));
+        assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(3));
         assert_eq!(db.query("SELECT COUNT(*) FROM tenancy_meta").scalar::<i64>().await?, Some(0));
         assert!(!db.schema().has_table("tenancy_fields").await?);
         Ok(())
@@ -655,10 +655,7 @@ pub fn configure() -> ApplicationBuilder {
         "src/routes/tenant.rs",
         "database/migrations/0001_create_tenants.rs",
         "database/migrations/0002_create_domains.rs",
-        "database/migrations/0003_create_native_leases.rs",
-        "database/migrations/0004_create_native_fleet.rs",
-        "database/migrations/0005_create_native_receipts.rs",
-        "database/migrations/0006_create_native_runtime.rs",
+        "database/migrations/0003_create_tenancy.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
@@ -836,6 +833,76 @@ fn refuses_legacy_migration_locations_before_publishing() {
         assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
         assert!(!root.join("src/config").exists());
         assert!(!root.join("database/migrations").exists());
+    }
+}
+
+#[test]
+fn publishes_only_auth_copies_safely() {
+    let dir = feature_fixture("");
+    let root = dir.path();
+    let central = root.join("database/migrations");
+    fs::create_dir_all(&central).unwrap();
+    fs::write(
+        root.join(".env"),
+        "TENANCY_MIGRATIONS_PATH=database/schools",
+    )
+    .unwrap();
+    let name = "0001_01_01_000000_create_users_table.rs";
+    for (file, table) in [
+        (name, "users"),
+        ("0001_01_01_000001_create_sessions_table.rs", "sessions"),
+        ("0001_01_01_000002_create_jobs_table.rs", "jobs"),
+        ("2099_01_01_000000_create_users_table.rs", "unrelated users"),
+    ] {
+        fs::write(central.join(file), format!("// {table}")).unwrap();
+    }
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    success(
+        Command::new(env!("CARGO_BIN_EXE_stero-tenancy"))
+            .arg("tenancy:install")
+            .arg(root)
+            .args(["--driver", "sqlite", "--yes"])
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+    assert!(root.join("Cargo.lock").is_file());
+    success(install(root));
+    let tenant = root.join("database/schools");
+    let mut names: Vec<_> = fs::read_dir(&tenant)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, [name, "0001_01_01_000001_create_sessions_table.rs"]);
+    assert_eq!(
+        fs::read(central.join(name)).unwrap(),
+        fs::read(tenant.join(name)).unwrap()
+    );
+    fs::write(tenant.join(name), "// edited").unwrap();
+    let result = install(root);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("auth migration conflict"));
+    assert_eq!(fs::read_to_string(tenant.join(name)).unwrap(), "// edited");
+    assert_eq!(fs::read_to_string(central.join(name)).unwrap(), "// users");
+}
+
+#[test]
+fn rejects_reserved_tenant_paths_before_publication() {
+    let dir = fixture();
+    let root = dir.path();
+    for path in [
+        "database/tenant_migrations",
+        "database/tenancy_migrations/schools",
+    ] {
+        fs::write(root.join(".env"), format!("TENANCY_MIGRATIONS_PATH={path}")).unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("TENANCY_MIGRATIONS_PATH"));
+        assert!(!root.join("database").exists());
     }
 }
 

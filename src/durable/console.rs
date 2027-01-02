@@ -11,7 +11,6 @@ use crate::{ScopeError, TenantId, run_central};
 use laravel::{
     Result,
     console::{Console, PromptError, clap},
-    container::Inject,
 };
 use std::{
     collections::HashSet,
@@ -885,12 +884,20 @@ impl FleetCommand {
 
 #[laravel::console::command]
 impl FleetCommand {
-    async fn handle(self, console: &mut Console, service: Inject<FleetConsole>) -> u8 {
-        self.execute(console, &service).await
+    async fn handle(self, console: &mut Console) -> u8 {
+        self.run_configured(console).await
     }
 }
 
 impl FleetCommand {
+    async fn run_configured(self, console: &mut Console) -> u8 {
+        let Ok(service) = laravel::resolve::<FleetConsole>().await else {
+            console.error("Tenant operations unavailable. Register .fleet(name, factory) in TenantServiceProvider, select Facility::Fleet with the same name in src/config/tenancy.rs and check the authorized operator, registry and migration backend.");
+            return 1;
+        };
+        self.execute(console, &service).await
+    }
+
     async fn execute(self, console: &mut Console, service: &FleetConsole) -> u8 {
         if self.command == "shell" {
             return self.shell(console, service).await.unwrap_or_else(|_| {

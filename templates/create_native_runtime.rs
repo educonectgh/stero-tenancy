@@ -24,18 +24,20 @@ pub(crate) fn replay_schema(driver: Driver) -> [&'static str; 3] {
     ]
 }
 
+pub(crate) const TABLES: [&str; 8] = [
+    "tenancy_queue_dispatches",
+    "tenancy_queue_unique",
+    "tenancy_queue_steps",
+    "tenancy_sync_master",
+    "tenancy_sync_links",
+    "tenancy_sync_events",
+    "tenancy_sync_claims",
+    "tenancy_sync_failures",
+];
+
 // Run only as the schema owner. Never adopt a partially installed schema.
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
-    for name in [
-        "tenancy_queue_dispatches",
-        "tenancy_queue_unique",
-        "tenancy_queue_steps",
-        "tenancy_sync_master",
-        "tenancy_sync_links",
-        "tenancy_sync_events",
-        "tenancy_sync_claims",
-        "tenancy_sync_failures",
-    ] {
+    for name in TABLES {
         if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
             return Err(std::io::Error::other(
                 "tenancy runtime schema conflict, inspect migration history before retrying",
