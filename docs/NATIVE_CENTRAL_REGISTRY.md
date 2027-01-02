@@ -308,10 +308,14 @@ migration or destructive changes.
 
 ## Public table names and registry identity
 
-- `tenancy_identities`: canonical typed identity encoding, indexed identity digest,
+- `tenants`: application records keyed by the configured `id`.
+- `domains`: application records with a stable `id`, unique `domain` and
+  `tenant_id` referencing `tenants.id`.
+- `tenancy_revisions`: canonical typed identity encoding, indexed identity digest,
   metadata, revision, and active/retired flag.
-- `tenancy_host_ownership`: unique normalized hostnames, owner foreign key to `tenancy_identities`,
-  and per-owner order.
+- `tenancy_domain_order`: protected approval and ordering for each bound host.
+  Generated installations reference `domains.domain` and `tenancy_revisions.identity_hash`.
+  Standalone registry experiments have no application tables.
 - `tenancy_meta`: singleton row (primary key 1), stable store UUID,
   schema version, and monotonically increasing write serial. Each compliant
   write locks/increments this row inside the same transaction, fencing
@@ -423,14 +427,22 @@ or use subsequent Laravel migrations. All other tenancy tables and migration
 bodies are package-owned. Keep registry credentials out of application models.
 
 Use the configured key type to convert `tenants.id` to a typed `TenantId`.
-After central authorization, enroll that identity and bind verified normalized
-hosts through the registry. Store each host in `domains.domain` with the same
-typed key in `domains.tenant_id`. The independent `domains.id` is a row identifier.
-Application writes never enroll tenants or grant ownership. Resolve the host
-through the registry and check admission and membership before using application
-data. Reject a mismatched owner and reconcile through the authorized workflow.
-There is no automatic dual write. PostgreSQL and SQLite signed BIGINT storage
-limits unsigned keys to the signed range.
+Authorized creation reuses the matching tenant or inserts its ID. Verified
+binding reuses a matching domain or inserts the hostname and tenant key.
+For required business fields without defaults, populate those rows first.
+Application writes alone grant no access. Domain resolution checks the
+normalized host against both application tables and the approved identity.
+A mismatch fails closed. Enforce membership and admission before accessing data.
+
+Use `transfer_domain` to move an approved hostname. The same transaction
+updates `domains.tenant_id` and its approval, preserving `domains.id` and
+business fields. Revocation removes the approval and retains application
+data. Before rebinding a revoked name to another tenant, reconcile the
+unapproved application row. Do not modify the protected tables manually.
+Grant the registry writer SELECT and INSERT on both application tables,
+UPDATE on `domains.tenant_id` and PostgreSQL USAGE on the domain ID sequence.
+Restrict application writes to business columns where possible.
+PostgreSQL and SQLite signed BIGINT storage limits unsigned keys to the signed range.
 
 For an initialized alpha.2 store with protected `tenants` and `domains`:
 
@@ -438,7 +450,7 @@ For an initialized alpha.2 store with protected `tenants` and `domains`:
    migration ledger and protection journal together. Inventory custom columns,
    grants, referencing keys, revisions, retired records and ordered host ownership.
 2. In a reviewed forward migration, rename the original tables in place to
-   `tenancy_identities` and `tenancy_host_ownership` respectively.
+   `tenancy_revisions` and `tenancy_domain_order` respectively.
    Verify all inbound keys, including leases, pending allocations and receipts.
    Reapply restricted writer grants on the new names. Keep the marker and
    journal unchanged. Never rerun enrollment or replay applied migration files.
@@ -447,7 +459,10 @@ For an initialized alpha.2 store with protected `tenants` and `domains`:
    its original owner digest. Stop on key-type conflicts or duplicate hosts.
    Copy any business columns to the application tables and verify values before
    removing extras from the protected schema. Preserve retired records without
-   reactivating them. Keep an archival copy of the original tables.
+   reactivating them. After backfill add a restrictive foreign key from
+   `tenancy_domain_order.domain` to `domains.domain`. On SQLite rebuild the
+   ordering table with both foreign keys and verify `PRAGMA foreign_key_check`.
+   Keep an archival copy of the original tables.
 4. Compare every identity, revision, status and ordered host list against the
    snapshot. Reopen the existing registry and verify authorized resolution and
    denial before restoring traffic. On failure restore the matched backup.

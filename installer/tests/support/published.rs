@@ -20,6 +20,7 @@ mod models {
 }
 laravel::db::migrations!(fn migrations = "database/migrations");
 
+const FIRST: &str = "971ad30f-2614-4ba6-adb3-84c50469babc";
 const WORKER: &str = "TENANCY_PUBLISHED_TEST_WORKER";
 
 fn target() -> laravel::Result<(ConnectionConfig, DatabaseAdapter)> {
@@ -92,7 +93,12 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
                 assert!(opened.is_err());
                 assert!(protection.incident(&authority.verifier()).await?.is_some());
             } else {
-                opened?.create(&name.parse()?, &Default::default()).await?;
+                opened?
+                    .create(
+                        &stero_tenancy::TenantId::parse_key::<laravel::str::Uuid>(&name)?,
+                        &Default::default(),
+                    )
+                    .await?;
             }
             Ok::<_, laravel::Error>(())
         })
@@ -195,8 +201,8 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
                 .args(["--exact", "migration_and_explicit_enrollment"])
                 .spawn()
         };
-        let mut first = worker("first")?;
-        let mut second = worker("second")?;
+        let mut first = worker(FIRST)?;
+        let mut second = worker("971ad30f-2614-4ba6-adb3-84c50469babd")?;
         let outcomes = [first.wait()?, second.wait()?];
         assert!(outcomes.iter().all(std::process::ExitStatus::success));
         assert_eq!(
@@ -206,12 +212,12 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
             Some(2)
         );
         assert_eq!(
-            db.query("SELECT COUNT(*) FROM tenancy_identities")
+            db.query("SELECT COUNT(*) FROM tenants")
                 .scalar::<i64>()
                 .await?,
             Some(2)
         );
-        let tenant = "first".parse()?;
+        let tenant = stero_tenancy::TenantId::parse_key::<laravel::str::Uuid>(FIRST)?;
         assert!(active.get(&tenant).await?.is_some());
         db.query("UPDATE tenancy_meta SET serial=12")
             .update()

@@ -2,7 +2,17 @@ use laravel::db::{Connection, Driver};
 
 // Keep domain ownership unique across all tenants. The registry validates
 // normalized hostnames and changes ownership inside a fenced transaction.
+#[allow(dead_code)]
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
+    create(db, false).await
+}
+
+#[allow(dead_code)]
+pub async fn migrate_application(db: &Connection) -> laravel::Result<()> {
+    create(db, true).await
+}
+
+async fn create(db: &Connection, application: bool) -> laravel::Result<()> {
     // The first migration may already be recorded. Check again before DDL.
     for name in [
         "tenancy_native_meta",
@@ -10,7 +20,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         "tenancy_native_domains",
         "tenancy_registry_meta",
         "tenancy_registry",
-        "tenancy_host_ownership",
+        "tenancy_domain_order",
     ] {
         if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
             return Err(std::io::Error::other(
@@ -20,7 +30,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         }
     }
     if !db.schema().has_table("tenancy_meta").await?
-        || !db.schema().has_table("tenancy_identities").await?
+        || !db.schema().has_table("tenancy_revisions").await?
     {
         return Err(std::io::Error::other("central registry tenant migration is missing").into());
     }
@@ -37,7 +47,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
             ][..],
         ),
         (
-            "tenancy_identities",
+            "tenancy_revisions",
             &[
                 ("identity_hash", 64),
                 ("identity_hex", 1),
@@ -84,7 +94,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         .await?
         != Some(0)
         || db
-            .query("SELECT COUNT(*) FROM tenancy_identities")
+            .query("SELECT COUNT(*) FROM tenancy_revisions")
             .scalar::<i64>()
             .await?
             != Some(0)
@@ -95,14 +105,17 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         .into());
     }
     db.schema()
-        .create("tenancy_host_ownership", |table| {
+        .create("tenancy_domain_order", |table| {
             table.string("domain").length(253).primary();
             table.string("identity_hash").length(64);
             table.big_integer("domain_order");
             table.unique(["identity_hash", "domain_order"]);
+            if application {
+                table.foreign("domain").references("domains", "domain");
+            }
             table
                 .foreign("identity_hash")
-                .references("tenancy_identities", "identity_hash");
+                .references("tenancy_revisions", "identity_hash");
         })
         .await?;
     Ok(())

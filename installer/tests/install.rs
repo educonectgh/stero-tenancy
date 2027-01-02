@@ -116,7 +116,7 @@ fn reinstall_preserves_application_columns_and_indexes() {
     }
     let path = root.join("database/migrations/0003_create_tenancy.rs");
     let original = fs::read_to_string(&path).unwrap();
-    let modified = original.replace("tenancy_identities", "custom_identities");
+    let modified = original.replace("tenancy_revisions", "custom_identities");
     assert_ne!(original, modified);
     fs::write(&path, &modified).unwrap();
     assert!(!install(root).status.success());
@@ -496,7 +496,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     let registry_tables = |database: &str| {
         sql(
             database,
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenancy_identities','tenancy_host_ownership','tenancy_meta')",
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenancy_revisions','tenancy_domain_order','tenancy_meta')",
         )
     };
     assert_eq!(registry_tables("scaffold56_central").trim(), "0");
@@ -511,7 +511,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     );
     sql(
         "scaffold56_central",
-        "GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenancy_identities,tenancy_host_ownership,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts,tenancy_queue_dispatches,tenancy_queue_unique,tenancy_queue_steps,tenancy_sync_master,tenancy_sync_links,tenancy_sync_events,tenancy_sync_claims,tenancy_sync_failures TO scaffold56_writer",
+        "GRANT SELECT,INSERT ON tenants TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE(tenant_id) ON domains TO scaffold56_writer; GRANT USAGE ON SEQUENCE domains_id_seq TO scaffold56_writer; GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenancy_revisions,tenancy_domain_order,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts,tenancy_queue_dispatches,tenancy_queue_unique,tenancy_queue_steps,tenancy_sync_master,tenancy_sync_links,tenancy_sync_events,tenancy_sync_claims,tenancy_sync_failures TO scaffold56_writer",
     );
     let installed = run("valid", "tenancy:install");
     assert!(
@@ -568,11 +568,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     );
     success(run("valid", "migrate --database central --force"));
     assert_eq!(
-        sql(
-            "scaffold56_central",
-            "SELECT count(*) FROM tenancy_identities"
-        )
-        .trim(),
+        sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
         "1"
     );
     for _ in 0..2 {
@@ -583,11 +579,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     assert!(!run("valid", "tenancy:install").status.success());
     assert!(!root.join("protection").exists());
     assert_eq!(
-        sql(
-            "scaffold56_central",
-            "SELECT count(*) FROM tenancy_identities"
-        )
-        .trim(),
+        sql("scaffold56_central", "SELECT count(*) FROM tenants").trim(),
         "1"
     );
     assert_eq!(exists("scaffold56_tenant").trim(), "0");
@@ -635,7 +627,7 @@ mod tests {
         for _ in 0..2 {
             app.command("migrate").await.assert_successful();
         }
-        for table in ["tenancy_identities", "tenancy_host_ownership", "tenancy_meta"] {
+        for table in ["tenants","domains","tenancy_revisions", "tenancy_domain_order", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
         assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(3));

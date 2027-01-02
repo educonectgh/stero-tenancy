@@ -258,7 +258,7 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants`, `domains`, `tenancy_identities`, `tenancy_host_ownership` and the lease, fleet, receipt, queue and sync tables.
+`tenants`, `domains`, `tenancy_revisions`, `tenancy_domain_order` and the lease, fleet, receipt, queue and sync tables.
 Only the authorized application command enrolls the fresh store.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
@@ -310,6 +310,8 @@ MySQL/MariaDB DDL can commit in stages; an interrupted first migration is an
 explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
+
+The three central migrations create 17 tables. The third creates 15 package-owned tables, including `tenancy_revisions` for protected identity and admission state and `tenancy_domain_order` for approved host bindings and primary domain order.
 
 Only `tenants` (typed primary key `id`) and `domains` (auto-incrementing `id`,
 foreign key `tenant_id` and unique `domain`) are customizable. Preserve the

@@ -5,8 +5,8 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     // anywhere in the grouped migration before issuing its first DDL statement.
     for name in [
         "tenancy_meta",
-        "tenancy_identities",
-        "tenancy_host_ownership",
+        "tenancy_revisions",
+        "tenancy_domain_order",
         "tenancy_native_leases",
         "tenancy_native_pending",
         "tenancy_native_maintenance",
@@ -23,8 +23,8 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         }
     }
 
-    identities::migrate(db).await?;
-    host_ownership::migrate(db).await?;
+    revisions::migrate(db).await?;
+    domain_order::migrate_application(db).await?;
     leases::migrate(db).await?;
     fleet::migrate(db).await?;
     receipts::migrate(db).await?;

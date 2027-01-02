@@ -71,8 +71,29 @@ pub async fn grant(db: &Connection) -> laravel::Result<()> {
     allow!("tenancy_sync_events");
     allow!("tenancy_sync_claims");
     allow!("tenancy_sync_failures");
-    allow!("tenancy_identities");
-    allow!("tenancy_host_ownership");
+    if db.schema().has_table("domains").await? {
+        let grants = if postgres {
+            [
+                "GRANT SELECT,INSERT ON tenants TO tenancy_writer",
+                "GRANT SELECT,INSERT,UPDATE(tenant_id) ON domains TO tenancy_writer",
+            ]
+        } else {
+            [
+                "GRANT SELECT,INSERT ON tenants TO 'tenancy_writer'@'%'",
+                "GRANT SELECT,INSERT,UPDATE(tenant_id) ON domains TO 'tenancy_writer'@'%'",
+            ]
+        };
+        for grant in grants {
+            db.query(grant).unprepared().await?;
+        }
+        if postgres {
+            db.query("GRANT USAGE ON SEQUENCE domains_id_seq TO tenancy_writer")
+                .unprepared()
+                .await?;
+        }
+    }
+    allow!("tenancy_revisions");
+    allow!("tenancy_domain_order");
     allow!("tenancy_native_leases");
     allow!("tenancy_native_pending");
     allow!("tenancy_native_maintenance");

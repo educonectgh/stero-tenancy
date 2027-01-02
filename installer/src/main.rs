@@ -63,9 +63,9 @@ const CENTRAL: &[Publication] = &[
         "database/migrations/0003_create_tenancy.rs",
         concat!(
             include_str!("../../templates/central_internals.rs"),
-            "\nmod identities {\n",
+            "\nmod revisions {\n",
             include_str!("../../templates/create_tenants.rs"),
-            "\n}\nmod host_ownership {\n",
+            "\n}\nmod domain_order {\n",
             include_str!("../../templates/create_domains.rs"),
             "\n}\nmod leases {\n",
             include_str!("../../templates/create_native_leases.rs"),
