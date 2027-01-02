@@ -191,15 +191,7 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
                 self.tenant_path
             ));
         }
-        let http = include_str!("../../templates/tenant_http.rs");
-        if self.isolation == "schema" {
-            src.push_str(&http.replace(
-                "setup::provider(ConfiguredTenancyProvider::from_registry(manager))",
-                "setup::schema_provider(setup::provider(ConfiguredTenancyProvider::from_registry(manager)))",
-            ));
-        } else {
-            src.push_str(http);
-        }
+        src.push_str(include_str!("../../templates/tenant_http.rs"));
         src.push_str("\npub mod setup {\n");
         for line in self.setup().lines() {
             if !line.is_empty() {

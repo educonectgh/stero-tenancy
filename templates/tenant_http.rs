@@ -14,7 +14,26 @@ impl TenantServiceProvider {
         settings
             .extensions
             .retain(|s| s.facility != Facility::Fleet);
-        let provider = setup::provider(ConfiguredTenancyProvider::from_registry(manager));
+        let inputs = setup::service_inputs()?;
+        let transport;
+        let queue = if let Some(q) = inputs.queue {
+            transport = q.transport;
+            Some(setup::Queue {
+                keys: q.keys,
+                transport: &transport,
+                register: q.register,
+            })
+        } else {
+            None
+        };
+        let provider = setup::services(
+            &mut settings,
+            manager,
+            inputs.disk.as_deref(),
+            inputs.session,
+            queue,
+        )
+        .await?;
         let provider = setup::http(&mut settings, provider, &["/"], policy)?;
         config.set(settings);
         let app = laravel::Application::configure()

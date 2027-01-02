@@ -95,7 +95,8 @@ Use the same allocation, prefix, suffix and owner for maintenance.
 Supply the runtime role's credentials separately through a secret manager and
 grant only required application tables. The installer never creates passwords.
 An application can retain an encrypted credential reference in its own protected
-storage and resolve it during trusted startup.
+storage and resolve it during trusted startup. The native registry does not
+populate a password or credential reference when creating a tenant.
 
 For PostgreSQL or MySQL-family dedicated databases, add one target per approved
 allocation in `configure`. The example expects protected settings for an
@@ -145,7 +146,9 @@ An explicit flag overrides the saved choice and TENANCY_COPY_AUTH.
 Keep the central Laravel router on its own listener. For domain routing set
 `CENTRAL` and `BASE` in src/config/tenancy.rs, verify DNS ownership, then call
 `tenancy_provider::setup::bind_verified_domains` in authorized central scope.
-From trusted application startup, pass the configured application's config,
+Supply the selected disk, session and queue inputs in the provider's
+`setup::service_inputs` before starting HTTP. From trusted application startup,
+pass the configured application's config,
 allowed hosts and a factory implementing live `identification::Policy` to
 `tenancy_provider::TenantServiceProvider::tenant_router`. For example, inside
 the application module with your own policy and listener:

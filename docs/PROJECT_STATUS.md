@@ -7,6 +7,9 @@ The [installer fixture](../installer/tests/support/consumer.rs) supplies operato
 grants and allocations through the generated config, exercises denied and
 authorized previews, and checks for unexpected writes. The guarded welcome
 route uses the application's membership policy on a dedicated listener.
+The pinned Laravel Rust 0.7.0 scaffold passed on a disposable PostgreSQL
+18.7 server, including restricted-writer preflight, explicit enrollment,
+source reinstall, authorized and denied preview, and tenant host isolation.
 See the [application guide](../installer/src/guide.rs) for setup and recovery.
 
 ## Standalone tenant commands

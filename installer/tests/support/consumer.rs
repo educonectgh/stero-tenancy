@@ -489,9 +489,13 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         return;
     }
     test("create_schools");
-    let enrolled = fs::read(&state).unwrap();
-    success(super::install(root));
-    assert_eq!(fs::read(&state).unwrap(), enrolled);
+    if root.join("src/lib.rs").exists() {
+        // The minimal fixture adds a second, test-only provider registration.
+        // Exercise source reinstallation on the real application entry point.
+        let enrolled = fs::read(&state).unwrap();
+        success(super::install(root));
+        assert_eq!(fs::read(&state).unwrap(), enrolled);
+    }
     success(standalone(&["tenancy:migrate", "--help"]));
     if server {
         let marker = root.join("private/overlap");
@@ -537,9 +541,6 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         "--preview",
     ]));
     test("preview_left_tenants_untouched");
-    if root.join("src/lib.rs").exists() {
-        test("generated_welcome");
-    }
     let changes = if root.join("src/lib.rs").exists() {
         4
     } else {
@@ -581,6 +582,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     }
     if root.join("src/lib.rs").exists() {
         test("installed_service_inputs");
+        test("generated_welcome");
         test("school_http_and_jobs");
         assert!(
             !report("00000000-0000-4000-8000-000000000001")
