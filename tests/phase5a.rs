@@ -604,6 +604,7 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
         }
     }
     static FAIL_B: AtomicBool = AtomicBool::new(true);
+    static FAIL_FIRST_MIGRATION_B: AtomicBool = AtomicBool::new(true);
     let a = f.register("a").await?;
     let b = f.register("b").await?;
     let path = |id: &TenantId| {
@@ -712,6 +713,16 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
                     tx.query("INSERT INTO records SELECT 1, name FROM school")
                         .statement()
                         .await?;
+                    if tx
+                        .query("SELECT marker FROM records WHERE id=1")
+                        .scalar::<String>()
+                        .await?
+                        .as_deref()
+                        == Some("b")
+                        && FAIL_FIRST_MIGRATION_B.swap(false, Ordering::SeqCst)
+                    {
+                        return Err(RegistryError::InvalidMetadata.into());
+                    }
                     Ok(())
                 })
             },
@@ -751,9 +762,23 @@ central_test!(fleet_lifecycle_commands_preserve_other_allocations, f, {
             providers.add(stero_tenancy::provider::TenancyConsoleProvider::default());
         })
         .create();
+    let implicit = app.command("tenancy:migrate --preview").await;
+    let explicit = app.command("tenancy:migrate --all --preview").await;
+    implicit.assert_successful();
+    explicit.assert_successful();
+    assert_eq!(implicit.output(), explicit.output());
+    app.command("tenancy:migrate")
+        .await
+        .assert_exit_code(1)
+        .assert_output_contains("a 1 changes")
+        .assert_output_contains("b migration failed");
+    assert_eq!(read(&a_file).await?.as_deref(), Some("a"));
+    assert_eq!(read(&b_file).await?, None);
     app.command("tenancy:migrate --all")
         .await
-        .assert_successful();
+        .assert_successful()
+        .assert_output_contains("a 0 changes")
+        .assert_output_contains("b 1 changes");
     assert_eq!(read(&a_file).await?.as_deref(), Some("a"));
     assert_eq!(read(&b_file).await?.as_deref(), Some("b"));
     let before = (fs::read(&a_file)?, fs::read(&b_file)?);

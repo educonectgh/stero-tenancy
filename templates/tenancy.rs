@@ -4,6 +4,9 @@ use stero_tenancy::{DatabaseAdapter, TenancyConfig};
 
 /// Laravel's configured default is central. No tenant or operator has access by default.
 pub fn configure(config: &mut Config, _env: &Env) {
-    let tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+    let mut tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
+    if let Some(path) = _env.get::<String>("TENANCY_MIGRATIONS_PATH") {
+        tenancy.tenant_migrations_path = path;
+    }
     config.set(tenancy);
 }

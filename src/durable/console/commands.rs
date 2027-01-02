@@ -45,14 +45,35 @@ impl List {
     }
 }
 
+#[derive(clap::Args)]
+#[group(multiple = false)]
+struct MigrationTargets {
+    /// Select all eligible tenants (default).
+    #[arg(long)]
+    all: bool,
+    /// Limit migrations to these tenant IDs.
+    #[arg(long)]
+    tenant: Vec<String>,
+}
+
+impl MigrationTargets {
+    fn select(self, operation: &str) -> FleetCommand {
+        Targets {
+            all: self.all || self.tenant.is_empty(),
+            tenant: self.tenant,
+        }
+        .select(operation)
+    }
+}
+
 macro_rules! operation {
-    ($ty:ident, $name:literal, $op:literal, $help:literal, $flag:ident, $option:literal, $hint:literal) => {
+    ($ty:ident, $targets:ty, $name:literal, $op:literal, $help:literal, $flag:ident, $option:literal, $hint:literal) => {
         #[doc = $help]
         #[derive(clap::Parser)]
         #[command(name = $name)]
         pub(crate) struct $ty {
             #[command(flatten)]
-            targets: Targets,
+            targets: $targets,
             /// Show planned changes without applying them.
             #[arg(long)]
             preview: bool,
@@ -79,15 +100,17 @@ macro_rules! operation {
 
 operation!(
     Migrate,
+    MigrationTargets,
     "tenancy:migrate",
     "migrate",
-    "Run pending tenant migrations.",
+    "Run pending migrations for all eligible tenants unless --tenant is supplied.",
     include_pending,
     "--include-pending",
     "Include pending allocations on supported pools."
 );
 operation!(
     Fresh,
+    Targets,
     "tenancy:fresh",
     "fresh",
     "Rebuild managed reversible migrations. Choose --preview or --confirm.",

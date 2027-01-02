@@ -1,5 +1,7 @@
 //! Laravel provider and authorized, storage-neutral central schema installation.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+mod generate;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod run;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 pub use run::{ConfiguredTenantConnection, RunPermission, Tenancy};
@@ -154,6 +156,7 @@ impl ServiceProvider for TenancyConsoleProvider {
         {
             use crate::durable::console::commands;
             app.commands()
+                .add::<generate::MakeMigration>()
                 .add::<commands::List>()
                 .add::<commands::Migrate>()
                 .add::<commands::Fresh>()

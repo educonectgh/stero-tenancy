@@ -119,6 +119,7 @@ async fn console_provider_lists_enabled_commands_without_host_services() {
             "tenancy:fresh",
             "tenancy:install",
             "tenancy:list",
+            "tenancy:make-migration",
             "tenancy:migrate",
             "tenancy:run",
             "tenancy:seed",

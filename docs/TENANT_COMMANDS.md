@@ -18,6 +18,9 @@ See [configuration](TENANCY_CONFIG.md#authority-and-report-bindings).
 | Command | Purpose |
 | --- | --- |
 | `tenancy:list --all` | List authorized active tenants. Use the printed ID for maintenance. |
+| `tenancy:make-migration create_students_table --model` | Create a tenant migration and model without changing a database. |
+| `tenancy:migrate --preview` | Preview the same eligible tenants as `--all`. |
+| `tenancy:migrate` | Apply pending migrations across the authorized fleet. A denied target blocks the batch. |
 | `tenancy:migrate --tenant school-a --preview` | Count pending files without writing. |
 | `tenancy:migrate --tenant school-a` | Apply pending files on that allocation only. |
 | `tenancy:seed --tenant school-a --preview` | Check outstanding application seeders. Omit `--preview` to apply. |

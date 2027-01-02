@@ -221,6 +221,18 @@ a different destination and use that same literal in your tenant migrations!
 registration. Publication stops on edited copies. Review each database history
 before changing paths or introducing auth migrations to existing tenants.
 
+## Scaffold a tenant migration
+
+Run `cargo run -- tenancy:make-migration create_students_table --model` and
+register the new model module in src/models/mod.rs. Inside an authorized tenant
+execution, use the checked tenant connection to load the model, for example
+`connection.load_model::<Student>(student_id).await?`. Ordinary Laravel model
+queries can resolve through the application's central default connection.
+Use `tenancy:make-migration add_age_to_students_table` for an alter stub. The Laravel
+0.7 generator hardcodes the central path, so this command uses Laravel string
+helpers and timestamp conventions with tenant-only, create-new writes.
+Existing applications can set `tenancy.tenant_migrations_path` in their config.
+
 ## Enable tenant migrations
 
 In the generated TenantServiceProvider, chain

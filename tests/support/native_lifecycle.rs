@@ -73,7 +73,8 @@ pub async fn exercise(
         .assert_output_contains("a active")
         .assert_output_contains("b active");
     for invalid in [
-        "tenancy:migrate",
+        "tenancy:fresh --confirm",
+        "tenancy:seed",
         "tenancy:migrate --all --tenant a",
         "tenancy:migrate --tenant a --tenant a",
         "tenancy:migrate --tenant a --tenant missing",

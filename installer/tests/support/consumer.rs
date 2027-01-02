@@ -317,6 +317,27 @@ fn exercise(root: &Path, server: bool) {
     let list = success(run(&["list"]));
     assert!(list.contains("tenancy:migrate"));
     assert!(!list.contains("tenancy:rollback"));
+    success(run(&[
+        "tenancy:make-migration",
+        "create_audit_log_table",
+        "--model",
+    ]));
+    assert!(root.join("src/models/audit_log.rs").is_file());
+    let tenant = root.join("database/migrations/tenant");
+    let migration = fs::read_dir(&tenant)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.to_string_lossy()
+                .ends_with("_create_audit_log_table.rs")
+        })
+        .unwrap();
+    assert!(
+        !root
+            .join("database/migrations")
+            .join(migration.file_name().unwrap())
+            .exists()
+    );
     let unavailable = run(&["tenancy:migrate", "--all"]);
     assert!(!unavailable.status.success());
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
@@ -440,7 +461,11 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         .filter(|id| id.starts_with("key:"))
         .collect();
     assert_eq!(ids.len(), 2);
-    assert!(!run(&["tenancy:migrate", "--all"]).status.success());
+    let implicit = run(&["tenancy:migrate"]);
+    let explicit = run(&["tenancy:migrate", "--all"]);
+    assert!(!explicit.status.success());
+    assert_eq!(implicit.status.code(), explicit.status.code());
+    assert_eq!(implicit.stderr, explicit.stderr);
     assert!(
         !run(&["tenancy:fresh", "--tenant", ids[0], "--preview"])
             .status
@@ -448,9 +473,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     );
     success(run(&["tenancy:migrate", "--tenant", ids[0], "--preview"]));
     let changes = if root.join("src/lib.rs").exists() {
-        3
+        4
     } else {
-        1
+        2
     };
     for count in [changes, 0] {
         let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));

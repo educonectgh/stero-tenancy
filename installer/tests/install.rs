@@ -712,6 +712,7 @@ pub fn configure() -> ApplicationBuilder {
                 "tenancy:fresh",
                 "tenancy:install",
                 "tenancy:list",
+                "tenancy:make-migration",
                 "tenancy:migrate",
                 "tenancy:run",
                 "tenancy:seed",
