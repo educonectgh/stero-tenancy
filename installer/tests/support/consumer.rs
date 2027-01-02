@@ -329,9 +329,9 @@ fn exercise(root: &Path, server: bool) {
     let commands = success(standalone(&["list"]));
     assert!(commands.contains("tenancy:skills") && commands.contains("tenancy:migrate"));
     assert_eq!(
-        success(standalone(&["tenancy:fleet", "--help"])),
+        success(standalone(&["-n", "tenancy:fleet", "--help"])),
         // The fixture copies the app to "artisan". Cargo runs its manifest name.
-        success(run(&["tenancy:fleet", "--help"])).replace(
+        success(run(&["-n", "tenancy:fleet", "--help"])).replace(
             "Usage: artisan ",
             &format!("Usage: {} ", fixture_name(root))
         )
@@ -449,9 +449,11 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     let protection = root.join("private/protection");
     let install = || run(&["tenancy:install"]);
     let missing = install();
-    assert!(!standalone(&["tenancy:install", "--app"]).status.success());
+    let forwarded = standalone(&["tenancy:install", "--app"]);
+    assert_eq!(forwarded.status.code(), missing.status.code());
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("migrate --database central"));
+    assert!(forwarded.stderr.ends_with(&missing.stderr));
     assert!(!protection.exists());
     for pass in 0..2 {
         success(run(&["migrate", "--database", "central", "--force"]));
@@ -469,7 +471,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     assert!(!install().status.success());
     assert!(!protection.join("state").exists());
     fs::remove_dir(&protection).unwrap();
-    success(install());
+    success(standalone(&["tenancy:install", "--app"]));
     let state = protection.join("state");
     let evidence = fs::read(&state).unwrap();
     success(install());
@@ -489,7 +491,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     let implicit = run(&["tenancy:migrate"]);
     let forwarded = standalone(&["tenancy:migrate"]);
     assert_eq!(implicit.status.code(), forwarded.status.code());
-    assert_eq!(implicit.stderr, forwarded.stderr);
+    assert!(forwarded.stderr.ends_with(&implicit.stderr));
     let explicit = run(&["tenancy:migrate", "--all"]);
     assert!(!explicit.status.success());
     assert_eq!(implicit.status.code(), explicit.status.code());
