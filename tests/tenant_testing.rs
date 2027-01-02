@@ -18,6 +18,8 @@ db::migrations!(fn central = "tests/fixtures/testing/central");
 db::migrations!(fn tenant = "tests/fixtures/testing/tenant");
 db::migrations!(fn failing = "tests/fixtures/testing/failing");
 
+#[path = "tenant_testing/credentials.rs"]
+mod credentials;
 #[path = "tenant_testing/workload.rs"]
 mod workload;
 

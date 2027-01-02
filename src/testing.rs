@@ -150,6 +150,25 @@ impl TenancyTest {
         ActingAs { world: self, actor }
     }
 
+    /// Transfer the fixture's private issuer into the identification middleware.
+    /// Collect tenant routers first, then install this before tenant dispatch.
+    pub fn into_ingress<D: crate::identification::Directory, P: crate::identification::Policy>(
+        self,
+        directory: D,
+        policy: P,
+        config: crate::identification::Config,
+    ) -> Result<crate::identification::Ingress<D, P>> {
+        let pipeline = crate::lifecycle::Pipeline::new(self.authority.verifier(), vec![])?;
+        let gateway = crate::identification::Gateway::new(
+            self.authority,
+            directory,
+            policy,
+            config,
+            pipeline,
+        )?;
+        Ok(crate::identification::Ingress(Arc::new(gateway)))
+    }
+
     /// Run factories, requests and assertions inside the central Laravel app.
     pub async fn central<T>(&self, work: impl AsyncFnOnce(&Application) -> Result<T>) -> Result<T> {
         run_central(

@@ -134,6 +134,40 @@ Test those flows separately. Use `try_get` to inspect fixture errors such
 as a user from another test or a previous refresh. Ordinary `get` fails
 the test on these errors so they cannot satisfy `assert_forbidden()`.
 
+## Real credentials and hostname resolution
+
+Run the [HTTP integration tests](../tests/tenant_testing/credentials.rs)
+with `cargo test --locked --features testing --test tenant_testing credentials::`.
+Each school has user 1, student 1 and a personal access token with row ID 1.
+
+```text
+Laravel HTTP client sends Host and a cookie or bearer token
+    │
+    ▼
+Stero ingress checks the host and looks up the tenant
+    ├── unknown, central or conflicting hint → 404
+    └── recognized school → dispatch to that school's Laravel router
+                              ├── invalid or foreign credential → 401
+                              └── authenticated → check membership → read student
+```
+
+The fixture collects the two application routers, then consumes the test
+world with `into_ingress`. That gives the gateway the same authority that
+guards each database. The test directory contains two static host bindings.
+The gateway declares the literal path `/students/1` because a placeholder at
+that layer is a tenant hint. Laravel binds the student ID on the inner route.
+
+The web test submits a password with `Auth::attempt` on the server and
+replays the response cookies on both hosts. The API test issues Laravel
+personal access tokens and sends them in the Authorization header. Both
+schools stay signed in during cross-school checks. Logging out or revoking
+the North token leaves South's credential usable.
+
+These requests run in process. Each school has its own application key,
+memory session store and SQLite database. Deployments sharing keys or
+session stores need separate coverage. DNS, TLS, proxy behavior and browser
+cookie rules are outside this fixture.
+
 ## Existing routes, factories and seed data
 
 Supply a fresh test-safe application builder with your routes and providers.
@@ -188,8 +222,9 @@ The helper replaces Laravel's environment source and database map. Pass a
 plain builder without `for_testing` or `refresh_database`. Explicit builder
 overrides, custom providers and migrations are trusted code and can still
 open external services themselves. Use test doubles for those services.
-The fixture selects a tenant directly. Test real host resolution, grants,
-registry admission, SQL dialects, locking, replication and recovery with
+The fluent client selects a tenant directly. Use the HTTP fixture above
+for hostname resolution. Test production grants, registry admission,
+SQL dialects, locking, replication and recovery with
 their dedicated integration suites. On a lab machine with the pinned
 Podman images and offline Cargo cache, opt into the disposable PostgreSQL,
 MySQL and MariaDB admission matrix with `bash tests/support/native_admission.sh`.
@@ -201,6 +236,18 @@ compile, set `CARGO_TARGET_DIR` to a fresh directory. The script times
 compilation separately and enforces 600 seconds for the test command.
 `TENANCY_TEST_THREADS` defaults to four.
 
+```text
+Each benchmark case
+    ├── Create a private authority and migrate central in memory
+    ├── Create North and South and migrate each database
+    ├── Seed records and reuse databases across requests
+    └── Drop applications and release databases
+```
+
+The 1,000 cases start with 3,000 fresh databases. In 100 refresh cases
+the test rebuilds central and recreates one school, for 3,200 database
+setups overall. The three credential integration tests run separately.
+
 Rust reports ten scenarios for each of 100 fixture pairs. Each test creates
 its runtime, migrates three databases, seeds overlapping student IDs,
 checks both rows and drops the fixture. Scenarios cover parallel HTTP,
@@ -210,7 +257,7 @@ for a small schema. Larger application migrations will change the result.
 
 On Linux x86_64 with a Xeon Platinum 8573C, a four-CPU quota, four test
 threads and Rust 1.100.1, all 1,000 cases passed with zero failures in
-30.14 seconds. The timed Cargo command took 30.68 seconds including build
+28.41 seconds. The timed Cargo command took 28.79 seconds including build
 checks. All 100 authentication cases used matching teacher and student
 IDs across schools. The earlier baseline before fluent requests compiled
 into an empty target directory in 149.70 seconds with cached dependencies
