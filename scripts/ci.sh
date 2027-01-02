@@ -103,21 +103,72 @@ install_tests() {
     step Fresh SQLite application
     app sqlite 0
 }
+# Keep this independent of affected.sh so a broken mapping cannot skip its test.
+check_selector() {
+    local path
+    while IFS= read -r -d '' path; do
+        case "$path" in
+            scripts/*|.husky/*|tests/support/*.sh|examples/deployment_lab.sh)
+                step 'Checking verification rules'
+                bash scripts/test-selection.sh "$@"
+                break ;;
+        esac
+    done < "$input"
+}
+
+standard_services() {
+    local engine pid status=0
+    local -a workers=()
+    # Give each worker a process group so cancellation reaches its commands.
+    # Drain workers before the parent removes their temporary files.
+    trap 'if ((${#workers[@]})); then kill -TERM -- "${workers[@]/#/-}" 2>/dev/null || :; wait; fi; exit 143' TERM INT
+    set -m
+    # Each child owns its containers. Keep the two MySQL flavors sequential
+    # so they can share one Clippy pass and the same installer build artifacts.
+    for engine in postgres mysql redis; do
+        if [[ -z ${services[$engine]:-} ]]; then
+            [[ $engine == mysql && ${services[mariadb]:-} ]] || continue
+        fi
+        (
+            set +m
+            trap cleanup EXIT
+            trap 'exit 143' TERM
+            export TENANCY_INSTALLER_TARGET_DIR="$TENANCY_INSTALLER_TARGET_DIR/$engine"
+            start_time=$SECONDS
+            case "$engine" in
+                postgres) pg_tests ;;
+                mysql)
+                    step 'MySQL family lint'
+                    cargo clippy --locked --features mysql --lib --test mysql_isolation --test mysql_replica -- -D warnings
+                    mysql_tests ;;
+                redis) redis_tests ;;
+            esac
+            step "$engine complete ($((SECONDS - start_time))s)"
+        ) &
+        workers+=("$!")
+    done
+    set +m
+    # Always collect every status, including an early failure followed by success.
+    for pid in "${workers[@]}"; do
+        wait "$pid" || status=$?
+    done
+    trap 'exit 143' TERM
+    trap - INT
+    return "$status"
+}
+
 standard() {
+    check_selector "$@"
     source scripts/affected.sh
     affected "$input"
     if (( ${#targets[@]} )); then
-        step 'Affected package lint and tests'
+        step 'Affected package lint'
         cargo clippy --locked "${targets[@]}" -- -D warnings
+        step 'Affected package tests'
         cargo test --locked "${targets[@]}"
     fi
     if [[ ${services[installer]:-} ]]; then install_tests; fi
-    if [[ ${services[postgres]:-} ]]; then pg_tests; fi
-    if [[ ${services[mysql]:-} || ${services[mariadb]:-} ]]; then
-        cargo clippy --locked --features mysql --lib --test mysql_isolation --test mysql_replica -- -D warnings
-        mysql_tests
-    fi
-    if [[ ${services[redis]:-} ]]; then redis_tests; fi
+    standard_services
     step 'Standard complete'
 }
 source tests/support/containers.sh
@@ -126,7 +177,7 @@ export TMPDIR="$tmp"
 trap 'cleanup; rm -rf -- "$tmp"' EXIT
 trap 'exit 143' TERM
 case "$mode" in
-    standard) standard; exit ;;
+    standard) standard "${@:4}"; exit ;;
     full) ;;
     *) exit 2 ;;
 esac

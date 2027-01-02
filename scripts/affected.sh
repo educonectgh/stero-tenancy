@@ -14,6 +14,8 @@ core_tests() {
 affected() {
     while IFS= read -r -d '' path; do
         case "$path" in
+            tests/support/enable_postgres_tls.sh|tests/support/start_postgres_standby.sh) service postgres ;;
+            tests/support/test_mysql_replica.sh) service mysql mariadb ;;
             *.md|LICENSE*|.gitignore|.github/*|.husky/*|package*.json|scripts/*|tests/support/*.sh|examples/deployment_lab.sh)
                 # Diff, shell and JSON checks are handled by verify.sh.
                 ;;
@@ -34,6 +36,9 @@ affected() {
                 select_tests custom_provisioning phase5a configured_install configured_run
                 service postgres mysql mariadb ;;
             src/secrets*) select_tests secrets configured_install configured_run provider ;;
+            src/persistent_registry/domains.rs|src/persistent_registry/urls.rs|src/persistent_registry/impersonation.rs|src/persistent_registry/impersonation/*)
+                core_tests
+                select_tests domains ;;
             src/identity.rs|src/model.rs|src/authority.rs|src/scope.rs|src/lifecycle.rs|src/registry.rs|src/persistent_registry*|src/durable*|src/audit.rs)
                 core_tests ;;
             src/provider*|examples/tenant_report*)
