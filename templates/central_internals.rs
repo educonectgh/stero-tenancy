@@ -11,10 +11,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         "tenancy_native_pending",
         "tenancy_native_maintenance",
         "tenancy_native_receipts",
-    ]
-    .into_iter()
-    .chain(runtime::TABLES)
-    {
+    ] {
         if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
             return Err(std::io::Error::other(format!(
                 "central tenancy schema conflict: {name} already exists; review migration history and schema before retrying"
@@ -27,6 +24,5 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     domain_order::migrate_application(db).await?;
     leases::migrate(db).await?;
     fleet::migrate(db).await?;
-    receipts::migrate(db).await?;
-    runtime::migrate(db).await
+    receipts::migrate(db).await
 }

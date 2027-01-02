@@ -120,7 +120,7 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         .connection("central")?;
     assert!(!db.schema().has_table("tenancy_meta").await?);
     if include_str!("driver") == "sqlite" {
-        db.query("CREATE VIEW tenancy_sync_failures AS SELECT 1 AS evidence")
+        db.query("CREATE VIEW tenancy_native_receipts AS SELECT 1 AS evidence")
             .unprepared()
             .await?;
         app.command("migrate").await.assert_failed();
@@ -133,14 +133,14 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         ] {
             assert!(!db.schema().has_table(table).await?, "{table}");
         }
-        assert!(db.schema().has_view("tenancy_sync_failures").await?);
+        assert!(db.schema().has_view("tenancy_native_receipts").await?);
         assert_eq!(
             db.query("SELECT COUNT(*) FROM migrations")
                 .scalar::<i64>()
                 .await?,
             Some(2)
         );
-        db.query("DROP VIEW tenancy_sync_failures")
+        db.query("DROP VIEW tenancy_native_receipts")
             .unprepared()
             .await?;
     }
@@ -163,9 +163,9 @@ async fn migration_and_explicit_enrollment() -> laravel::Result<()> {
         "tenancy_sync_claims",
         "tenancy_sync_failures",
     ] {
-        assert!(db.schema().has_table(table).await?, "{table}");
+        assert!(!db.schema().has_table(table).await?, "{table}");
     }
-    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('2027_01_02_145542_create_tenants_table','2027_01_02_145543_create_domains_table','2027_01_02_145544_create_tenancy_tables')").scalar::<i64>().await?,Some(3));
+    assert_eq!(db.query("SELECT COUNT(DISTINCT migration) FROM migrations WHERE migration IN ('0001_01_01_000004_create_tenants_table','0001_01_01_000006_create_domains_table','0001_01_01_000007_create_tenancy_tables')").scalar::<i64>().await?,Some(3));
     assert_eq!(
         db.query("SELECT COUNT(*) FROM tenancy_meta")
             .scalar::<i64>()

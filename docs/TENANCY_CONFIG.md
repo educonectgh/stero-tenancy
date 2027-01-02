@@ -156,10 +156,12 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 ## Published schema/model boundary
 
-The installer publishes three central migrations for tenants, domains, and
-tenancy internals. The third, `2027_01_02_145544_create_tenancy_tables`, includes queue replay and
-resource synchronization tables. Keep all three in the central ledger. The restricted application
-writer requires DML on these tables and must never run migrations.
+The installer publishes three core central migrations for tenants, domains
+and tenancy internals. Queue replay and resource synchronization each have
+an independent central migration. Choose `queue` or `sync` in `--services`
+during setup or [publish the extra migrations later](../installer/README.md#secure-initialization).
+Each optional group must be complete or absent. The restricted writer needs
+access to installed tables and must never run migrations.
 The migration rejects existing objects to avoid adopting partial state.
 If a server stops during DDL, stop workers and inspect the ledger and
 objects with the schema owner. Restore the pre-installation snapshot

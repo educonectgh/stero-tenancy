@@ -1,5 +1,12 @@
 # Project status
 
+## Optional central migrations
+
+Fresh installs publish three core migrations (nine tables). Queue replay and
+resource synchronization have separate migrations, selected via services or
+added later with [the installer](../installer/README.md#secure-initialization).
+The earlier migration layout below describes historical installations.
+
 ## Standalone tenant commands
 
 PR #97 forwards project commands through the application's locked Cargo run.

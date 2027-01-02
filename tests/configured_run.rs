@@ -67,8 +67,10 @@ mod native_fleet;
 mod native_leases;
 #[path = "../templates/create_native_receipts.rs"]
 mod native_receipts;
-#[path = "../templates/create_native_runtime.rs"]
-mod native_runtime;
+#[path = "../templates/create_queue.rs"]
+mod queue_schema;
+#[path = "../templates/create_sync.rs"]
+mod sync_schema;
 #[path = "../templates/create_tenants.rs"]
 mod tenants;
 
@@ -101,7 +103,6 @@ async fn enroll(root: &Path) -> laravel::Result<()> {
     native_leases::migrate(&db).await?;
     native_fleet::migrate(&db).await?;
     native_receipts::migrate(&db).await?;
-    native_runtime::migrate(&db).await?;
     db.close().await;
     settings.installation.install_uids = vec![rustix::process::getuid().as_raw()];
     let app = Application::configure()
@@ -133,6 +134,33 @@ async fn enroll(root: &Path) -> laravel::Result<()> {
             Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn optional_migrations_after_enrollment() -> laravel::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    enroll(root).await?;
+    let mut settings = TenancyConfig::new(text_profile(DatabaseAdapter::Sqlite));
+    let database = registry_config(root, &mut settings);
+    let db =
+        DatabaseManager::new(&database, ".").connect(database.connections["central"].clone())?;
+    assert!(!db.schema().has_table("tenancy_queue_steps").await?);
+    assert!(!db.schema().has_table("tenancy_sync_events").await?);
+    queue_schema::migrate(&db).await?;
+    assert!(!db.schema().has_table("tenancy_sync_events").await?);
+    settings.open_registry(&database, root).await?;
+    sync_schema::migrate(&db).await?;
+    let manager = settings.open_registry(&database, root).await?;
+    manager
+        .central(async {
+            assert!(manager.registry().get(&"a".parse()?).await?.is_some());
+            Ok(())
+        })
+        .await?;
+    assert!(queue_schema::migrate(&db).await.is_err());
+    assert!(sync_schema::migrate(&db).await.is_err());
+    Ok(())
 }
 
 fn host(config: Tenancy) -> Application {

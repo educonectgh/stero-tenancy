@@ -293,6 +293,23 @@ async fn require_shape(
     Ok(())
 }
 
+// A feature can be absent. Partial groups and views must never pass as disabled.
+async fn installed_group(tx: &mut Transaction<'_>, tables: &[&str]) -> laravel::Result<bool> {
+    let mut count = 0;
+    for &table in tables {
+        if tx.schema().has_view(table).await? {
+            return Err(RegistryError::InvalidStore.into());
+        }
+        if tx.schema().has_table(table).await? {
+            count += 1;
+        }
+    }
+    if count != 0 && count != tables.len() {
+        return Err(RegistryError::InvalidStore.into());
+    }
+    Ok(count != 0)
+}
+
 async fn verify_runtime(
     tx: &mut Transaction<'_>,
     version: i64,
@@ -318,69 +335,74 @@ async fn verify_runtime(
             }
         }};
     }
-    check!(
-        "tenancy_queue_dispatches",
-        [
-            "dispatch",
-            "native_job",
-            "attempt",
-            "receipt",
-            "expires",
-            "state"
-        ],
-        ["dispatch"]
-    );
-    check!(
-        "tenancy_queue_unique",
-        ["fingerprint", "dispatch", "expires"],
-        ["fingerprint"]
-    );
-    check!(
-        "tenancy_queue_steps",
-        ["dispatch", "step"],
-        ["dispatch", "step"]
-    );
-    check!(
-        "tenancy_sync_master",
-        ["kind", "global_id", "version", "state", "fields"],
-        ["kind", "global_id"]
-    );
-    check!(
-        "tenancy_sync_links",
-        [
-            "kind",
-            "global_id",
-            "identity",
-            "revision",
-            "local_id",
-            "attached",
-            "applied",
-            "detach_version"
-        ],
-        ["kind", "global_id", "identity"]
-    );
-    check!(
-        "tenancy_sync_events",
-        ["kind", "global_id", "version", "source", "action"],
-        ["kind", "global_id", "version"]
-    );
-    check!(
-        "tenancy_sync_claims",
-        ["kind", "global_id", "identity", "revision", "version"],
-        ["kind", "global_id", "identity"]
-    );
-    check!(
-        "tenancy_sync_failures",
-        [
-            "kind",
-            "global_id",
-            "identity",
-            "version",
-            "phase",
-            "evidence"
-        ],
-        []
-    );
+    use crate::queue::replay::runtime::{queue, sync};
+    if installed_group(tx, &queue::TABLES).await? {
+        check!(
+            "tenancy_queue_dispatches",
+            [
+                "dispatch",
+                "native_job",
+                "attempt",
+                "receipt",
+                "expires",
+                "state"
+            ],
+            ["dispatch"]
+        );
+        check!(
+            "tenancy_queue_unique",
+            ["fingerprint", "dispatch", "expires"],
+            ["fingerprint"]
+        );
+        check!(
+            "tenancy_queue_steps",
+            ["dispatch", "step"],
+            ["dispatch", "step"]
+        );
+    }
+    if installed_group(tx, &sync::TABLES).await? {
+        check!(
+            "tenancy_sync_master",
+            ["kind", "global_id", "version", "state", "fields"],
+            ["kind", "global_id"]
+        );
+        check!(
+            "tenancy_sync_links",
+            [
+                "kind",
+                "global_id",
+                "identity",
+                "revision",
+                "local_id",
+                "attached",
+                "applied",
+                "detach_version"
+            ],
+            ["kind", "global_id", "identity"]
+        );
+        check!(
+            "tenancy_sync_events",
+            ["kind", "global_id", "version", "source", "action"],
+            ["kind", "global_id", "version"]
+        );
+        check!(
+            "tenancy_sync_claims",
+            ["kind", "global_id", "identity", "revision", "version"],
+            ["kind", "global_id", "identity"]
+        );
+        check!(
+            "tenancy_sync_failures",
+            [
+                "kind",
+                "global_id",
+                "identity",
+                "version",
+                "phase",
+                "evidence"
+            ],
+            []
+        );
+    }
     Ok(())
 }
 
@@ -697,14 +719,6 @@ impl NativeRegistry {
                     "tenancy_native_pending",
                     "tenancy_native_maintenance",
                     "tenancy_native_receipts",
-                    "tenancy_queue_dispatches",
-                    "tenancy_queue_steps",
-                    "tenancy_queue_unique",
-                    "tenancy_sync_master",
-                    "tenancy_sync_links",
-                    "tenancy_sync_events",
-                    "tenancy_sync_claims",
-                    "tenancy_sync_failures",
                 ] {
                     if !tx.schema().has_table(table).await? {
                         return Err(InstallError::Migrations.into());

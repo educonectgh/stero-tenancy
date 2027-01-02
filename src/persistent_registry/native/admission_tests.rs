@@ -140,12 +140,18 @@ async fn exercise(config: ConnectionConfig, driver: Driver) -> laravel::Result<(
         fleet::migrate(&db).await?;
         receipts::migrate(&db).await?;
         if driver == Driver::Sqlite {
+            db.query("CREATE TABLE tenancy_queue_steps(dispatch TEXT)")
+                .unprepared()
+                .await?;
             assert!(
                 StoreFormat::Admission
                     .initialize(&protection, &a.verifier(), &config, &[])
                     .await
                     .is_err()
             );
+            db.query("DROP TABLE tenancy_queue_steps")
+                .unprepared()
+                .await?;
         }
         crate::queue::replay::runtime::migrate(&db).await?;
         if driver == Driver::Sqlite {

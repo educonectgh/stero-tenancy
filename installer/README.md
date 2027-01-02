@@ -258,7 +258,7 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants`, `domains`, `tenancy_revisions`, `tenancy_domain_order` and the lease, fleet, receipt, queue and sync tables.
+`tenants`, `domains`, `tenancy_revisions`, `tenancy_domain_order` and the lease, fleet and receipt tables. Queue and resource synchronization migrations are optional.
 Only the authorized application command enrolls the fresh store.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
@@ -313,20 +313,44 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 Fresh installations publish these files in dependency order.
 
-- `2027_01_02_145542_create_tenants_table.rs`
-- `2027_01_02_145543_create_domains_table.rs`
-- `2027_01_02_145544_create_tenancy_tables.rs`
+- `0001_01_01_000004_create_tenants_table.rs`
+- `0001_01_01_000006_create_domains_table.rs`
+- `0001_01_01_000007_create_tenancy_tables.rs`
 
 Keep applied filenames unchanged. Laravel uses their stems as migration IDs.
 The installer stops if it finds the previous numbered files. Archive them
 outside the migration directory only after confirming they were never applied.
 
-The three central migrations create 17 tables. The third creates 15 package-owned tables, including `tenancy_revisions` for protected identity and admission state and `tenancy_domain_order` for approved host bindings and primary domain order.
+The three core migrations create nine tables, including two application tables.
+The installer publishes extra central migrations for services selected during
+setup. Use `--services none` to opt out of detected services or list the
+ones you want, such as `--services cache,queue`.
+
+| Service | Migration | Additional tables |
+| --- | --- | ---: |
+| `queue` | `0001_01_01_000008_create_tenancy_queue_tables.rs` | 3 |
+| `sync` | `0001_01_01_000009_create_tenancy_sync_tables.rs` | 5 |
+
+To add storage to an existing installation, run the installer in the application
+root. Choose `queue`, `sync` or `queue,sync`.
+
+```sh
+stero-tenancy tenancy:install --publish-migrations queue --dry-run
+stero-tenancy tenancy:install --publish-migrations queue --yes
+cargo run --locked -- migrate --database central
+```
+
+Use your central connection name. Rebuild the application to discover new
+files. Grant the restricted writer access to the new tables, then configure
+the corresponding service bindings before using them. Publication preserves
+the saved service configuration and existing migrations. It never removes
+tables or requires re-enrollment. If a previous combined migration already
+created these tables, retain its ledger entry and avoid duplicate DDL.
 
 Only `tenants` (typed primary key `id`) and `domains` (auto-incrementing `id`,
 foreign key `tenant_id` and unique `domain`) are customizable. Preserve the
 generated keys. Add columns and indexes in the create closures before first
-use or in later migrations. Leave the third migration and every internal
+use or in later migrations. Leave package migrations and every internal
 tenancy table unchanged. See the [mapping and upgrade guide](../docs/NATIVE_CENTRAL_REGISTRY.md#application-records-and-upgrades-from-alpha2).
 Use a fresh central database for this alpha layout. Preserve existing files
 and databases for separate review before changing an applied layout.

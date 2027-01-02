@@ -533,7 +533,7 @@ with the same isolated test account, then run the matching legacy test:
 
 Run in a disposable local checkout. The installer tests create a fresh
 Laravel app, publish twice, run ordinary central migration twice, check
-the five original ledger names and the runtime tables, initialize V4, reopen the named central target,
+the three core ledger entries and absence of optional tables, initialize V4, reopen the named central target,
 and launch independent processes for concurrent writes and quarantine.
 Keep the V1 registry fixture separate.
 

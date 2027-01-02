@@ -618,3 +618,57 @@ fn refuses_symlinked_skills_before_any_publication() {
     assert!(!root.join("database").exists());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn optional_migrations_follow_services_and_can_be_added_later() {
+    for services in ["none", "queue", "sync", "queue,sync"] {
+        let dir = fixture();
+        let root = dir.path();
+        success(apply(
+            root,
+            &[
+                "--driver",
+                "sqlite",
+                "--yes",
+                "--agents",
+                "none",
+                "--services",
+                services,
+            ],
+        ));
+        let migrations = root.join("database/migrations");
+        let queue = migrations.join("0001_01_01_000008_create_tenancy_queue_tables.rs");
+        let sync = migrations.join("0001_01_01_000009_create_tenancy_sync_tables.rs");
+        assert_eq!(queue.exists(), services.contains("queue"));
+        assert_eq!(sync.exists(), services.contains("sync"));
+        let config = root.join("src/config/tenancy.rs");
+        let original = fs::read(&config).unwrap();
+        let core =
+            fs::read_to_string(migrations.join("0001_01_01_000007_create_tenancy_tables.rs"))
+                .unwrap();
+        assert!(!core.contains("tenancy_queue_") && !core.contains("tenancy_sync_"));
+        if services == "none" {
+            success(apply(root, &["--dry-run", "--publish-migrations", "queue"]));
+            assert!(!queue.exists());
+            success(apply(root, &["--yes", "--publish-migrations", "queue"]));
+            assert!(queue.exists() && !sync.exists());
+            success(apply(root, &["--yes", "--publish-migrations", "sync"]));
+            success(apply(
+                root,
+                &["--yes", "--publish-migrations", "queue,sync"],
+            ));
+            success(apply(root, &["--yes"]));
+            assert_eq!(fs::read(&config).unwrap(), original);
+            assert!(
+                !fs::read_to_string(&queue)
+                    .unwrap()
+                    .contains("tenancy_sync_")
+            );
+            assert!(
+                !fs::read_to_string(&sync)
+                    .unwrap()
+                    .contains("tenancy_queue_")
+            );
+        }
+    }
+}

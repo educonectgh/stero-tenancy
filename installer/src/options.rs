@@ -42,6 +42,9 @@ pub struct Install {
     pub yes: bool,
     #[command(flatten)]
     pub choices: Choices,
+    /// Publish extra central migrations without changing service configuration.
+    #[arg(long, value_delimiter = ',', value_parser = ["queue", "sync"])]
+    pub publish_migrations: Vec<String>,
     /// Add a custom skill from name=src/file.rs (repeatable)
     #[arg(long)]
     pub extension: Vec<String>,
