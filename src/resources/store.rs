@@ -226,7 +226,7 @@ impl Store {
         apply: impl Fn(&mut S) -> laravel::Result<T>,
     ) -> laravel::Result<T> {
         let edit = async |key: String| {
-            for _ in 0..32 {
+            for attempt in 0..32 {
                 let prepared = async {
                     let old = self.load(&key).await?;
                     let mut state: S = match old.as_deref() {
@@ -249,7 +249,13 @@ impl Store {
                 if old.as_deref() == Some(&new) || self.swap(&key, old.as_deref(), &new).await? {
                     return Ok(Ok(output));
                 }
-                tokio::task::yield_now().await;
+                if attempt == 31 {
+                    break;
+                }
+                // Competing writers otherwise reload the same value and collide again.
+                let window = 1_u32 << attempt.min(5);
+                let jitter = getrandom::u32().unwrap_or(0) % window;
+                tokio::time::sleep(Duration::from_millis(u64::from(1 + jitter))).await;
             }
             Ok(Err(denied()))
         };
