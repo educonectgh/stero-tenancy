@@ -157,7 +157,7 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 ## Published schema/model boundary
 
 The installer publishes three central migrations for tenants, domains, and
-tenancy internals. The third, `0003_create_tenancy`, includes queue replay and
+tenancy internals. The third, `2027_01_02_145544_create_tenancy_tables`, includes queue replay and
 resource synchronization tables. Keep all three in the central ledger. The restricted application
 writer requires DML on these tables and must never run migrations.
 The migration rejects existing objects to avoid adopting partial state.

@@ -311,6 +311,16 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
+Fresh installations publish these files in dependency order.
+
+- `2027_01_02_145542_create_tenants_table.rs`
+- `2027_01_02_145543_create_domains_table.rs`
+- `2027_01_02_145544_create_tenancy_tables.rs`
+
+Keep applied filenames unchanged. Laravel uses their stems as migration IDs.
+The installer stops if it finds the previous numbered files. Archive them
+outside the migration directory only after confirming they were never applied.
+
 The three central migrations create 17 tables. The third creates 15 package-owned tables, including `tenancy_revisions` for protected identity and admission state and `tenancy_domain_order` for approved host bindings and primary domain order.
 
 Only `tenants` (typed primary key `id`) and `domains` (auto-incrementing `id`,

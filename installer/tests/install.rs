@@ -94,7 +94,7 @@ fn assert_install_generates_files(features: &str) {
             .is_file()
     );
     assert!(
-        root.join("database/migrations/0001_create_tenants.rs")
+        root.join("database/migrations/2027_01_02_145542_create_tenants_table.rs")
             .is_file()
     );
 }
@@ -104,7 +104,10 @@ fn reinstall_preserves_application_columns_and_indexes() {
     let dir = fixture();
     let root = dir.path();
     success(install(root));
-    for name in ["0001_create_tenants", "0002_create_domains"] {
+    for name in [
+        "2027_01_02_145542_create_tenants_table",
+        "2027_01_02_145543_create_domains_table",
+    ] {
         let path = root.join(format!("database/migrations/{name}.rs"));
         let original = fs::read_to_string(&path).unwrap();
         assert!(!original.contains("identity_hash"));
@@ -114,7 +117,7 @@ fn reinstall_preserves_application_columns_and_indexes() {
         success(install(root));
         assert_eq!(fs::read_to_string(path).unwrap(), custom);
     }
-    let path = root.join("database/migrations/0003_create_tenancy.rs");
+    let path = root.join("database/migrations/2027_01_02_145544_create_tenancy_tables.rs");
     let original = fs::read_to_string(&path).unwrap();
     let modified = original.replace("tenancy_revisions", "custom_identities");
     assert_ne!(original, modified);
@@ -504,7 +507,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(run("valid", "migrate --database central --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").trim(), "3");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('2027_01_02_145542_create_tenants_table','2027_01_02_145543_create_domains_table','2027_01_02_145544_create_tenancy_tables')").trim(), "3");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
@@ -692,9 +695,9 @@ pub fn configure() -> ApplicationBuilder {
         "src/models/tenant.rs",
         "src/models/domain.rs",
         "src/routes/tenant.rs",
-        "database/migrations/0001_create_tenants.rs",
-        "database/migrations/0002_create_domains.rs",
-        "database/migrations/0003_create_tenancy.rs",
+        "database/migrations/2027_01_02_145542_create_tenants_table.rs",
+        "database/migrations/2027_01_02_145543_create_domains_table.rs",
+        "database/migrations/2027_01_02_145544_create_tenancy_tables.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
@@ -947,12 +950,35 @@ fn rejects_reserved_tenant_paths_before_publication() {
 }
 
 #[test]
+fn refuses_to_republish_numbered_migrations() {
+    for file in [
+        "0001_create_tenants.rs",
+        "0002_create_domains.rs",
+        "0003_create_tenancy.rs",
+    ] {
+        let dir = fixture();
+        let root = dir.path();
+        let central = root.join("database/migrations");
+        fs::create_dir_all(&central).unwrap();
+        fs::write(central.join(file), "// applied").unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("numbered tenancy migration"));
+        assert_eq!(
+            fs::read_to_string(central.join(file)).unwrap(),
+            "// applied"
+        );
+        assert_eq!(fs::read_dir(&central).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn refuses_relocated_or_conflicting_migration_without_other_writes() {
     let dir = fixture();
     let root = dir.path();
     let central = root.join("database/migrations");
     fs::create_dir_all(&central).unwrap();
-    let legacy = central.join("0001_create_tenants.rs");
+    let legacy = central.join("2027_01_02_145542_create_tenants_table.rs");
     let original = r#"use laravel::db::Connection;
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     db.schema().create("tenancy_native_tenants", |table| {
@@ -966,7 +992,11 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
     assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
     assert!(!root.join("src/config").exists());
-    assert!(!central.join("0002_create_domains.rs").exists());
+    assert!(
+        !central
+            .join("2027_01_02_145543_create_domains_table.rs")
+            .exists()
+    );
     assert!(!central.join("tenant").exists());
 }
 

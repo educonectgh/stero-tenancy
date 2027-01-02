@@ -48,19 +48,19 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
 type Publication = (&'static str, &'static str, &'static str, bool);
 const CENTRAL: &[Publication] = &[
     (
-        "database/migrations/0001_create_tenants.rs",
+        "database/migrations/2027_01_02_145542_create_tenants_table.rs",
         include_str!("../../templates/central_tenants.rs"),
         "migrate",
         false,
     ),
     (
-        "database/migrations/0002_create_domains.rs",
+        "database/migrations/2027_01_02_145543_create_domains_table.rs",
         include_str!("../../templates/central_domains.rs"),
         "migrate",
         false,
     ),
     (
-        "database/migrations/0003_create_tenancy.rs",
+        "database/migrations/2027_01_02_145544_create_tenancy_tables.rs",
         concat!(
             include_str!("../../templates/central_internals.rs"),
             "\nmod revisions {\n",
@@ -325,6 +325,20 @@ fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<
 }
 
 fn check_migration_layout(root: &Path) -> io::Result<()> {
+    // Laravel records the file stem. Publishing a new name would replay the DDL.
+    for name in [
+        "database/migrations/0001_create_tenants.rs",
+        "database/migrations/0002_create_domains.rs",
+        "database/migrations/0003_create_tenancy.rs",
+    ] {
+        let (path, present) = checked_path(root, name, false)?;
+        if present {
+            return Err(at(
+                &path,
+                "numbered tenancy migration found; preserve applied filenames and review migration history before installing timestamped migrations",
+            ));
+        }
+    }
     for &relative in RESERVED_MIGRATION_DIRS {
         let (path, present) = checked_path(root, relative, true)?;
         if present {

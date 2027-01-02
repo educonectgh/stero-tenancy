@@ -34,7 +34,7 @@ async fn create(db: &Connection, application: bool) -> laravel::Result<()> {
     {
         return Err(std::io::Error::other("central registry tenant migration is missing").into());
     }
-    // Laravel may already have recorded 0001. Empty application tables
+    // Laravel may already have recorded the tenant migration. Empty application tables
     // must not become the target of a registry foreign key.
     for (table, expected) in [
         (

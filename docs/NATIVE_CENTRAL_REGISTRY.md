@@ -474,9 +474,11 @@ For an initialized alpha.2 store with protected `tenants` and `domains`:
 Earlier native migrations used `tenancy_native_meta`,
 `tenancy_native_tenants`, and `tenancy_native_domains`. The installer
 preserves rather than overwrites prior files, and refuses the old paths or
-changed package migration bodies. The five original migration basenames remain unchanged,
-including `0001_create_tenants` and `0002_create_domains`, so Laravel's filename-based
-ledger does not treat relocated files as new migrations. New templates reject
+changed package migration bodies. Laravel identifies migrations by filename. New installs use stable timestamped names.
+Keep applied numbered files and ledger entries unchanged. If any numbered files
+remain, the installer stops before publishing a second set. For a confirmed
+unapplied installation, archive the numbered files outside the migration
+directory before reinstalling and reapply any reviewed business fields. New templates reject
 existing legacy or overlapping registry tables before their DDL; opening or
 initializing a native registry rejects old or mixed layouts. There is no
 fallback to the old names and no automatic data migration.
