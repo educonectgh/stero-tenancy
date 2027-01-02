@@ -32,6 +32,13 @@ postgres() {
     ready podman exec "$id" pg_isready -h 127.0.0.1 -U postgres
     podman exec -i "$id" psql -Xq -v ON_ERROR_STOP=1 -U postgres < tests/support/postgres_lab.sql
 }
+postgres_standby_ready() {
+    local tenant=$1
+    PGCONNECT_TIMEOUT=2 PGSSLMODE=disable PGPASSWORD="fixture-replica-$tenant" \
+        /usr/bin/psql -XAtw -v ON_ERROR_STOP=1 -h 127.0.0.1 \
+        -p "$TENANCY_POSTGRES_STANDBY_PORT" -U "replica_$tenant" -d "replica_tenant_$tenant" \
+        -c 'SELECT standby FROM routing WHERE id = 1' | grep -Fx t
+}
 pair() {
     postgres
     export TENANCY_POSTGRES_OTHER_PORT=$port
@@ -42,6 +49,8 @@ pair() {
     export TENANCY_POSTGRES_STANDBY_PORT=${standby##*:}
     podman exec -i --user postgres "$id" sh -s < tests/support/start_postgres_standby.sh
     sh tests/support/enable_postgres_tls.sh "$id" "$TENANCY_POSTGRES_CA"
+    ready postgres_standby_ready a
+    ready postgres_standby_ready b
 }
 pg_tests() {
     step PostgreSQL isolation, replication and TLS
