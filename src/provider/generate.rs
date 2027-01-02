@@ -102,30 +102,37 @@ impl MakeMigration {
             None => "Ok(())".to_owned(),
         };
         let model = if self.model {
-            let kind = table
-                .ok_or_else(|| invalid("Use --create or --table to identify the model"))?
-                .singular()
-                .studly();
+            let table =
+                table.ok_or_else(|| invalid("Use --create or --table to identify the model"))?;
+            let kind = table.singular().studly();
             if !kind.starts_with(|c: char| c.is_ascii_alphabetic()) || kind == "Self" {
                 return Err(invalid("Invalid model identifier"));
             }
             let file = directory(root, "src/models")?.join(format!("{}.rs", kind.snake()));
             let stub = format!(
-                "use laravel::model::model;\nuse laravel::time::Timestamp;\n\n#[model]\npub struct {kind} {{\n    pub id: u64,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}}\n"
+                "use laravel::model::model;\nuse laravel::time::Timestamp;\n\n#[model(table = {table:?})]\npub struct {kind} {{\n    pub id: u64,\n    pub created_at: Timestamp,\n    pub updated_at: Timestamp,\n}}\n"
             );
             Some((file, stub))
         } else {
             None
         };
         let folder = directory(root, relative)?;
-        let suffix = format!("_{name}.rs");
+        let filename = format!("{name}.rs");
         for entry in fs::read_dir(&folder)? {
-            if entry?.file_name().to_string_lossy().ends_with(&suffix) {
+            let existing = entry?.file_name();
+            let existing = existing.to_string_lossy();
+            let mut parts = existing.splitn(5, '_');
+            let is_timestamped = [4, 2, 2, 6].into_iter().all(|width| {
+                parts.next().is_some_and(|part| {
+                    part.len() == width && part.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            });
+            if is_timestamped && parts.next() == Some(filename.as_str()) {
                 return Err(invalid("A migration with that name already exists"));
             }
         }
         let path = folder.join(format!(
-            "{}{suffix}",
+            "{}_{filename}",
             laravel::now().strftime("%Y_%m_%d_%H%M%S")
         ));
         let param = if table.is_some() { "tx" } else { "_tx" };
@@ -156,6 +163,7 @@ impl MakeMigration {
         console.success(format!("Created {}", path.display()));
         if self.model {
             console.info("Register the new model in src/models/mod.rs.");
+            console.info("Load tenant records through TenantConnection::load_model.");
         }
         Ok(())
     }
@@ -182,13 +190,17 @@ mod tests {
         let path = generate(&["make", "create_students_table", "--model"])?;
         assert!(fs::read_to_string(path)?.contains(".create(\"students\""));
         let model = root.join("src/models/student.rs");
-        assert!(fs::read_to_string(&model)?.contains("struct Student"));
+        let stub = fs::read_to_string(&model)?;
+        assert!(stub.contains("struct Student"));
+        assert!(stub.contains("#[model(table = \"students\")]"));
         fs::write(&model, "// custom")?;
         assert!(generate(&["make", "add_age_to_students_table", "--model"]).is_err());
         assert_eq!(fs::read_to_string(model)?, "// custom");
         let path = generate(&["make", "add_age_to_students_table"])?;
         assert!(fs::read_to_string(path)?.contains(".alter(\"students\""));
         assert!(generate(&["make", "create_students_table"]).is_err());
+        generate(&["make", "archive_audit_log"])?;
+        generate(&["make", "audit_log", "--create", "audit_log", "--model"])?;
         assert!(generate(&["make", "../escape"]).is_err());
         assert!(!root.join("database/migrations").exists());
         Ok(())

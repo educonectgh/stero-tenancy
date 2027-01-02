@@ -28,7 +28,7 @@ pub use disk::{AssetPolicy, Disk};
 mod session;
 mod store;
 mod tokens;
-pub use cache::{Cache, Lock, Resolver};
+pub use cache::{Cache, Lock, Resolver, TenantCache};
 pub use session::{
     CsrfToken, Identity, Membership, SessionControl, SessionGuard, SessionUser, Sessions,
     TenantSessionGuard,

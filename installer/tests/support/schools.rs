@@ -281,6 +281,10 @@ async fn create_schools() -> Result<()> {
 mod application;
 
 #[cfg(test)]
+#[path = "models/audit_log.rs"]
+mod audit_log;
+
+#[cfg(test)]
 #[tokio::test]
 async fn after_central_migration() -> Result<()> {
     #[cfg(feature = "servers")]
@@ -291,6 +295,7 @@ async fn after_central_migration() -> Result<()> {
     assert!(db.schema().has_table("tenancy_meta").await?);
     assert!(!db.schema().has_table("tenancy_fields").await?);
     assert!(!db.schema().has_table("records").await?);
+    assert!(!db.schema().has_table("audit_log").await?);
     db.close().await;
     Ok(())
 }
@@ -298,6 +303,9 @@ async fn after_central_migration() -> Result<()> {
 #[cfg(test)]
 #[tokio::test]
 async fn verify_schools() -> Result<()> {
+    use laravel::model::Model;
+
+    assert_eq!(audit_log::AuditLog::META.table, "audit_log");
     #[cfg(not(feature = "servers"))]
     let databases = [
         sqlite(root().join("central.sqlite")),
@@ -313,6 +321,7 @@ async fn verify_schools() -> Result<()> {
     {
         let db = DatabaseManager::new(&Database::default(), ".").connect(connection)?;
         assert_eq!(db.schema().has_table("records").await?, migrated);
+        assert_eq!(db.schema().has_table("audit_log").await?, migrated);
         assert!(!db.schema().has_table("tenancy_fields").await?);
         assert_eq!(db.schema().has_table("central_only").await?, central);
         assert_eq!(
@@ -330,7 +339,7 @@ async fn verify_schools() -> Result<()> {
                 db.query("SELECT COUNT(*) FROM migrations")
                     .scalar::<i64>()
                     .await?,
-                Some(if scaffold { 3 } else { 1 })
+                Some(if scaffold { 4 } else { 2 })
             );
         }
         if central && db.schema().has_table("tenancy_meta").await? {

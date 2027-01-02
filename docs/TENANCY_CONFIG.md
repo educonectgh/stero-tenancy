@@ -4,8 +4,11 @@ New installations publish the configuration, application provider, logical
 tenant/domain models, tenant route module and staged central migration files.
 The [installer](../installer/README.md) defaults to UUID v7 and dedicated
 storage on the detected central engine. Only PostgreSQL offers separate
-schemas. Review `src/config/tenancy_setup.rs` before binding application
-services. Publication grants no access, creates no database and mounts no
+schemas. Review the `setup` module within `src/providers/tenant_service_provider.rs`
+before binding application services. Guided and Quick settings live in
+`src/config/tenancy.rs`; service binding code lives in the provider.
+Existing installations using `src/config/tenancy_setup.rs` retain their
+original files. Publication grants no access, creates no database and mounts no
 routes. `ConfiguredTenancyProvider` registers the console provider once
 and validates the entire named extension selection before invoking factories.
 
@@ -153,9 +156,9 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 ## Published schema/model boundary
 
-Fresh installations publish six central migrations. The sixth,
-`0006_create_native_runtime`, adds queue replay and resource synchronization
-tables. Keep all six in the central ledger. The restricted application
+The installer publishes three central migrations for tenants, domains, and
+tenancy internals. The third, `0003_create_tenancy`, includes queue replay and
+resource synchronization tables. Keep all three in the central ledger. The restricted application
 writer requires DML on these tables and must never run migrations.
 The migration rejects existing objects to avoid adopting partial state.
 If a server stops during DDL, stop workers and inspect the ledger and
@@ -166,9 +169,9 @@ make enrollment pass.
 `src/models/tenant.rs` and `src/models/domain.rs` implement the typed model
 contracts and are deliberately not unrestricted ORM writers. The installer
 publishes native Laravel migration templates directly under
-`database/migrations/` and creates `database/migrations/tenant/` for tenant
-migrations. Laravel's ordinary registered migration set discovers the five
-central files and excludes subdirectories. Run only against the explicitly
+`database/migrations/` and creates the configured tenant migration directory,
+`database/migrations/tenant/` by default. Laravel's ordinary registered migration set
+discovers the three central files and excludes subdirectories. Run only against the explicitly
 reviewed central connection. The identity, domain, metadata,
 lease, fleet and receipt tables remain experimental. Migrating does not initialize or select a
 second authoritative registry or switch existing tenants to it.

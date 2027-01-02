@@ -161,24 +161,35 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
         }
         src = src.replace("let tenancy =", "let mut tenancy =").replace(
             "config.set(tenancy);",
-            &format!(
-                "{policy}setup::configure_services(config, &mut tenancy);\n    config.set(tenancy);"
-            ),
+            &format!("{policy}configure_services(config, &mut tenancy);\n    config.set(tenancy);"),
         );
-        src.push_str("\n#[path = \"tenancy_setup.rs\"]\npub mod setup;\n");
+        src.push('\n');
+        src.push_str(
+            &include_str!("../../templates/setup_config.rs")
+                .replace("// INSTALLER_CHOICES", &self.settings()),
+        );
         src
     }
     pub fn provider(&self) -> String {
-        let provider =
-            "super::tenancy_config::setup::provider(ConfiguredTenancyProvider::default())";
+        let provider = "setup::provider(ConfiguredTenancyProvider::default())";
         let expression = if self.isolation == "schema" {
-            format!("super::tenancy_config::setup::schema_provider({provider})")
+            format!("setup::schema_provider({provider})")
         } else {
             provider.to_owned()
         };
-        PROVIDER.replace("ConfiguredTenancyProvider::default()", &expression)
+        let mut src = PROVIDER.replace("ConfiguredTenancyProvider::default()", &expression);
+        src.push_str("\npub mod setup {\n");
+        for line in self.setup().lines() {
+            if !line.is_empty() {
+                src.push_str("    ");
+                src.push_str(line);
+            }
+            src.push('\n');
+        }
+        src.push_str("}\n");
+        src
     }
-    pub fn setup(&self) -> String {
+    fn settings(&self) -> String {
         let mut choices = String::new();
         for (k, v) in [
             ("CENTRAL", &self.central),
@@ -210,8 +221,10 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
             _ => "Retire".into(),
         };
         choices.push_str(&format!("pub const PROVISIONING: Provisioning = Provisioning::{provisioning};\npub const DELETION: Deletion = Deletion::{deletion};"));
-        let mut setup =
-            include_str!("../../templates/setup.rs").replace("// INSTALLER_CHOICES", &choices);
+        choices
+    }
+    fn setup(&self) -> String {
+        let mut setup = include_str!("../../templates/setup.rs").to_owned();
         if has(&self.services, "queue") {
             setup = setup.replace(
                 "    let _ = queue;",

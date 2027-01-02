@@ -7,7 +7,7 @@ mod source;
 mod wizard;
 use laravel::console::clap::Parser;
 use options::{Action, Cli, Discovery, Install, Plan, fail};
-use skills::{CONFIG_PATH, GEN_PATH, PENDING, PROVIDER_PATH, Record, SETUP_PATH};
+use skills::{CONFIG_PATH, GEN_PATH, LEGACY_SETUP_PATH, PENDING, PROVIDER_PATH, Record};
 
 use serde_json::Value;
 use std::{
@@ -22,6 +22,8 @@ use wizard::Wizard;
 const LARAVEL_RUST_VERSION: &str = env!("LARAVEL_RUST_VERSION");
 const CONFIG: &str = include_str!("../../templates/tenancy.rs");
 const PROVIDER: &str = include_str!("../../templates/tenant_service_provider.rs");
+const RESERVED_MIGRATION_DIRS: &[&str] =
+    &["database/tenancy_migrations", "database/tenant_migrations"];
 const PUBLISH: &[(&str, &str, &str, bool)] = &[
     (
         "src/models/tenant.rs",
@@ -82,59 +84,6 @@ const CENTRAL: &[Publication] = &[
 fn same_source(a: &str, b: &str) -> bool {
     matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
 }
-
-fn central_files(root: &Path) -> io::Result<&'static [Publication]> {
-    // The installer has no ledger access. Never switch layouts on an existing host.
-    let legacy = read(root, LEGACY[0].0)?.is_some_and(|s| same_source(&s, LEGACY[0].1));
-    let conflicts = if legacy { &CENTRAL[2..] } else { &LEGACY[2..] };
-    for &(path, ..) in conflicts {
-        if read(root, path)?.is_some() {
-            return Err(fail(
-                "Mixed or incomplete central migrations. Restore the original files and review migration history.",
-            ));
-        }
-    }
-    Ok(if legacy { LEGACY } else { CENTRAL })
-}
-
-const LEGACY: &[Publication] = &[
-    (
-        "database/migrations/0001_create_tenants.rs",
-        include_str!("../../templates/create_tenants.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0002_create_domains.rs",
-        include_str!("../../templates/create_domains.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0003_create_native_leases.rs",
-        include_str!("../../templates/create_native_leases.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0004_create_native_fleet.rs",
-        include_str!("../../templates/create_native_fleet.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0005_create_native_receipts.rs",
-        include_str!("../../templates/create_native_receipts.rs"),
-        "migrate",
-        false,
-    ),
-    (
-        "database/migrations/0006_create_native_runtime.rs",
-        include_str!("../../templates/create_native_runtime.rs"),
-        "migrate",
-        false,
-    ),
-];
 
 fn main() -> ExitCode {
     if let Some(result) = project::dispatch(std::env::args_os().skip(1).collect()) {
@@ -317,37 +266,15 @@ fn checked_path(root: &Path, relative: &str, directory: bool) -> io::Result<(Pat
 }
 
 fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<()> {
-    let (central, present) = checked_path(root, "database/migrations", true)?;
-    if !present {
+    // Exact migration identities from the pinned Laravel Rust scaffold.
+    const USERS: &str = "0001_01_01_000000_create_users_table.rs";
+    const SESSIONS: &str = "0001_01_01_000001_create_sessions_table.rs";
+    let Some(users) = read(root, &format!("database/migrations/{USERS}"))? else {
         return Ok(());
-    }
-    let mut names = Vec::new();
-    for entry in fs::read_dir(central)? {
-        let Ok(name) = entry?.file_name().into_string() else {
-            continue;
-        };
-        for table in [
-            "users",
-            "sessions",
-            "password_reset_tokens",
-            "personal_access_tokens",
-        ] {
-            if let Some(prefix) = name.strip_suffix(&format!("_create_{table}_table.rs"))
-                && !prefix.is_empty()
-                && prefix.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-            {
-                names.push(name);
-                break;
-            }
-        }
-    }
-    if !names.iter().any(|n| n.ends_with("_create_users_table.rs")) {
-        return Ok(());
-    }
-    names.sort();
-    for name in names {
-        let source = read(root, &format!("database/migrations/{name}"))?
-            .ok_or_else(|| fail("Missing auth migration"))?;
+    };
+    let sessions = read(root, &format!("database/migrations/{SESSIONS}"))?;
+    for (name, source) in [(USERS, Some(users)), (SESSIONS, sessions)] {
+        let Some(source) = source else { continue };
         let path = format!("{destination}/{name}");
         match read(root, &path)? {
             Some(existing) if existing != source => {
@@ -363,7 +290,7 @@ fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<
 }
 
 fn check_migration_layout(root: &Path) -> io::Result<()> {
-    for relative in ["database/tenancy_migrations", "database/tenant_migrations"] {
+    for &relative in RESERVED_MIGRATION_DIRS {
         let (path, present) = checked_path(root, relative, true)?;
         if present {
             return Err(at(
@@ -447,9 +374,17 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         None
     };
     let pending = pending_body.as_deref().map(Record::decode).transpose()?;
+    if pending.as_ref().is_some_and(Record::tracks_legacy_setup) {
+        return Err(fail(
+            "Interrupted legacy installation preserved. Complete it with its original installer or review the files before continuing.",
+        ));
+    }
     let config = read(&root, CONFIG_PATH)?;
     let provider = read(&root, PROVIDER_PATH)?;
     let existing = saved.is_some() || config.is_some() && pending.is_none();
+    let legacy_setup = config.as_ref().is_some_and(|body| {
+        syn::parse_file(body).is_ok_and(|file| source::uses_legacy_setup(&file))
+    });
     let interactive = wizard.interactive() && !args.non_interactive && !args.yes;
     let plain = !interactive
         && !args.non_interactive
@@ -479,6 +414,16 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
     if let Some(s) = &provider {
         source::check_provider(s).map_err(|e| at(Path::new(PROVIDER_PATH), e))?;
     }
+    if legacy_setup && (provider.is_none() || read(&root, LEGACY_SETUP_PATH)?.is_none()) {
+        return Err(fail(
+            "Restore the existing tenancy provider and legacy setup file before reinstalling",
+        ));
+    }
+    if !existing && read(&root, LEGACY_SETUP_PATH)?.is_some() {
+        return Err(fail(
+            "Existing legacy setup file preserved. Complete the previous installation with its original installer or review the files before continuing.",
+        ));
+    }
     let discovery = Discovery::inspect(&root)?;
     let tenant_dir = checked_path(&root, &discovery.tenant_path, true)?;
     if args.guided && !interactive {
@@ -492,9 +437,9 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         return Err(fail("Use --yes to apply or --dry-run to preview"));
     }
     if let Some(r) = saved.as_ref().or(pending.as_ref()) {
-        if saved.is_some() && (config.is_none() || read(&root, SETUP_PATH)?.is_none()) {
+        if saved.is_some() && (config.is_none() || provider.is_none()) {
             return Err(fail(
-                "Restore the existing tenancy configuration before reinstalling",
+                "Restore the existing tenancy configuration and provider before reinstalling",
             ));
         }
         if pending.is_some() && config.as_ref().is_some_and(|body| body != &r.plan.config()) {
@@ -633,7 +578,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         }
         let models = choice.as_ref().is_none_or(|p| p.tenant_model.is_empty());
         let updated = source::register_published_modules(&registered, models).map_err(fail)?;
-        for &(path, template, symbol, model) in PUBLISH.iter().chain(central_files(&root)?) {
+        for &(path, template, symbol, model) in PUBLISH.iter().chain(CENTRAL) {
             if model && !models {
                 continue;
             }
@@ -681,27 +626,21 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         files.put(entry, Some(original.clone()), updated);
         if !existing {
             if let Some(p) = &choice {
-                if provider.as_ref().is_some_and(|body| body != &p.provider())
-                    && (p.services != "none" || p.isolation == "schema")
-                {
+                if provider.as_ref().is_some_and(|body| body != &p.provider()) {
                     return Err(fail(
-                        "Existing provider preserved. Review the selected service and schema bindings before installing.",
+                        "Existing provider preserved. Review the selected application bindings before installing.",
                     ));
                 }
-                for (path, body) in [
-                    (SETUP_PATH, Some(p.setup())),
-                    (GEN_PATH, p.example().then(|| p.generator())),
-                ] {
-                    if let Some(body) = body {
-                        match read(&root, path)? {
-                            Some(old) if old != body => {
-                                return Err(fail(&format!(
-                                    "Preserve existing {path} and resolve conflict"
-                                )));
-                            }
-                            None => files.put(path, None, body),
-                            _ => {}
+                if p.example() {
+                    let body = p.generator();
+                    match read(&root, GEN_PATH)? {
+                        Some(old) if old != body => {
+                            return Err(fail(&format!(
+                                "Preserve existing {GEN_PATH} and resolve conflict"
+                            )));
                         }
+                        None => files.put(GEN_PATH, None, body),
+                        _ => {}
                     }
                 }
                 files.put(CONFIG_PATH, config.clone(), p.config());
@@ -759,8 +698,8 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             }
         }
         recovery.apply(&root)?;
-        if files.0.first().is_some_and(|f| f.0 == "Cargo.toml") {
-            let change = files.0.remove(0);
+        if let Some(index) = files.0.iter().position(|(path, _, _)| path == "Cargo.toml") {
+            let change = files.0.remove(index);
             let updated = change.2.clone();
             Changes(vec![change]).apply(&root)?;
             let result = Command::new("cargo")
@@ -781,15 +720,22 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             fs::remove_file(root.join(PENDING))?;
         }
         if let Some(p) = choice {
+            let setup = if legacy_setup {
+                "tenancy_config::setup"
+            } else {
+                "tenancy_provider::setup"
+            };
             if p.driver != "sqlite" {
                 println!("Set a separate restricted writer_connection.")
             }
             if p.isolation == "schema" {
-                println!("Verify dedicated roles and schemas before opening setup::TenantSchemas.")
+                println!(
+                    "Verify dedicated roles and schemas before opening {setup}::TenantSchemas."
+                )
             }
             if p.services != "none" {
                 println!(
-                    "Review setup::service_inputs before serving tenants. Raw Laravel helpers stay central."
+                    "Review {setup}::service_inputs before serving tenants. Raw Laravel helpers stay central."
                 );
                 for selected in p.services.split(',') {
                     println!(
@@ -811,7 +757,7 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 )
             }
             println!(
-                "Set private protection_directory and authorized install_uids. Bind setup::http with verified domains, membership and strict routing. Connect setup::provision and setup::retire to authorized handlers."
+                "Set private protection_directory and authorized install_uids. Bind {setup}::http with verified domains, membership and strict routing. Connect {setup}::provision and {setup}::retire to authorized handlers."
             );
         }
         println!(

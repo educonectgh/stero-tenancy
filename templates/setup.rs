@@ -1,5 +1,9 @@
 //! Application choices. Bind only after explicit protected enrollment.
 #![allow(dead_code)]
+use super::super::tenancy_config::{
+    BASE, CENTRAL, COLUMN, DELETION, Deletion, ENTRY, HEADER, METHOD, PATH_PREFIX, PROVISIONING,
+    Provisioning, QUERY, RESERVED, SERVICES,
+};
 use laravel::Result;
 use std::{path::Path, time::Duration};
 use stero_tenancy::{
@@ -10,19 +14,6 @@ use stero_tenancy::{
     provider::{Facility, Selection},
     queue::{IdQueue, QueueKeys},
 };
-
-pub enum Provisioning {
-    Background,
-    Immediate,
-    Manual,
-}
-pub enum Deletion {
-    Retire,
-    RetainDays(u32),
-    Application,
-}
-
-// INSTALLER_CHOICES
 
 fn missing() -> std::io::Error {
     std::io::Error::other("complete the application tenancy bindings before serving tenants")
@@ -168,30 +159,6 @@ pub fn provider(provider: ConfiguredTenancyProvider) -> ConfiguredTenancyProvide
     #[cfg(unix)]
     let provider = provider.installed_services(service_inputs);
     provider
-}
-
-pub fn configure_services(config: &mut laravel::config::Config, tenancy: &mut TenancyConfig) {
-    for (name, facility) in [
-        ("cache", Facility::Cache),
-        ("filesystem", Facility::Filesystem),
-        ("sessions", Facility::Sessions),
-        ("queue", Facility::Queue),
-    ] {
-        if SERVICES.contains(&name) {
-            tenancy.extensions.push(Selection::new(facility, "tenant"));
-        }
-    }
-    if SERVICES.contains(&"queue") {
-        config
-            .queue
-            .connections
-            .entry("tenant".into())
-            .or_insert_with(|| {
-                laravel::config::queue::ConnectionConfig::custom("tenant")
-                    .queue("tenant")
-                    .into()
-            });
-    }
 }
 
 pub struct Queue<'a> {

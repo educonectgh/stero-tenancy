@@ -1,19 +1,51 @@
 # Project status
 
-## Tenant migrations and CLI review
+## Standalone tenant commands
 
-Review #93, #95, #96 and #97 in order. The combined stack covers configured
-Fleet setup, application columns, three fresh central migrations, legacy ledger
-preservation, auth copies, migration scaffolding and standalone commands.
-See [tenant commands](TENANT_COMMANDS.md) before running an unqualified
-`tenancy:migrate`. It now selects all eligible tenants.
+PR #97 forwards project commands through the application's locked Cargo run.
+Bare `tenancy:install` publishes source files. Use `tenancy:install --app`
+for authorized registry setup. The standalone SQLite fixture covers
+successful setup, denied migration and partial fleet failure.
+See [tenant commands](TENANT_COMMANDS.md).
 
-Local Rust 1.100.1 checks passed for the library, provider, native registry,
-phase5a and installer targets. PostgreSQL 17 checks covered registry upgrades,
-leases, fleet, receipts, import, published migrations and the generated Laravel
-0.7 application. SQLite covered both central layouts and standalone partial
-failure. Live MySQL and MariaDB and the full container matrix remain unverified.
-The application testing API and throughput target are tracked separately in #94.
+## PR #82 follow-up · 2027-01-01
+
+The guarded typed tenant cache replaces the native Laravel cache-driver
+registration. Laravel Rust 0.7.0 can return memoized hits or misses before
+calling a custom store, so native tenant-cache registration is withheld until
+the framework exposes a per-access authorization hook. The guarded adapter
+still uses the existing revision-bound storage, JSON values, atomic writes
+and owner-checked locks. See the [integration guide](LARAVEL_INTEGRATIONS.md#f02--cache)
+for the application API change.
+
+Native V5 and legacy SQLite now expose the same exact-claim recovery API.
+Recovery requires central authority, a current registry observation, stopped
+workers, settled leases and receipts, and evidence of independent destination
+review. It does not acknowledge or replay effects. The native admission
+fixture leaves actual claims across process exit, verifies the recovery
+fences for two destinations, and resumes an active mapping under fresh policy.
+
+The 109 focused SQLite tests and guarded-cache compile-fail doctest passed.
+Native admission/recovery passed on disposable loopback PostgreSQL 18.7,
+MySQL 9.7.4, and MariaDB 12.3.4, each with matching physical tenant databases.
+These combined fixtures still use SQLite for auxiliary resources; server-only
+resource coverage belongs to the independent PR #83. Container-based Full
+verification remains manual; publication remains disabled.
+
+## Server-only runtime acceptance · 2027-01-01
+
+After #82, the [R01–R08 runtime checks](../tests/README.md#server-only-runtime-acceptance)
+passed separately with PostgreSQL 18.7, MySQL 9.7.4 and MariaDB 12.3.4 on
+Rust 1.100.1. Each build excluded SQLite and the other server driver.
+The runs used disposable local binaries with the runner's SQL and Cargo
+checks. The Podman startup and cleanup path was unavailable here. The
+SQLite library, domains and durable admission suites passed 108 tests.
+
+Cache and sessions used process memory. Private files used temporary Unix
+directories. Laravel's database queue used the selected server. Guarded
+ID jobs used a test broker with durable server receipts. The installed
+queue still requires SQLite. The installer still enables it when that
+transport is selected.
 
 ## Resource synchronization events · 2027-01-01
 

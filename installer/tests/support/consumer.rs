@@ -89,7 +89,7 @@ fn configure_schools(root: &Path) {
     fs::write(&main, &entry).unwrap();
     let provider = root.join("src/providers/tenant_service_provider.rs");
     let config = root.join("src/config/tenancy.rs");
-    let custom = fs::read_to_string(&provider).unwrap().replace(
+    let mut custom = fs::read_to_string(&provider).unwrap().replace(
         "ConfiguredTenancyProvider::default()",
         "crate::schools::operations(ConfiguredTenancyProvider::default())",
     );
@@ -100,17 +100,12 @@ fn configure_schools(root: &Path) {
             "config.set(tenancy);",
             "crate::schools::configure(config, &mut tenancy); config.set(tenancy);",
         );
-    let setup = root.join("src/config/tenancy_setup.rs");
-    if setup.is_file() {
-        // The queue file is absent until the service test provisions it.
-        // Database-only commands must still run through the generated provider.
-        let source = fs::read_to_string(&setup).unwrap();
-        fs::write(
-            setup,
-            source.replace("Ok(Default::default())", "crate::schools::service_inputs()"),
-        )
-        .unwrap();
-    }
+    assert!(!root.join("src/config/tenancy_setup.rs").exists());
+    assert!(custom.contains("pub mod setup {"));
+    // The queue file is absent until the service test provisions it.
+    // Database-only commands must still run through the generated provider.
+    assert_eq!(custom.matches("Ok(Default::default())").count(), 1);
+    custom = custom.replace("Ok(Default::default())", "crate::schools::service_inputs()");
     fs::write(&provider, &custom).unwrap();
     fs::write(&config, &settings).unwrap();
     fs::write(
@@ -264,7 +259,8 @@ fn exercise(root: &Path, server: bool) {
                 .count(),
             2
         );
-        assert!(config.contains("setup::configure_services"));
+        assert!(config.contains("configure_services(config, &mut tenancy)"));
+        assert!(!root.join("src/config/tenancy_setup.rs").exists());
         let central = root.join("database/migrations");
         let tenant = central.join("tenant");
         assert_eq!(fs::read_dir(&tenant).unwrap().count(), 2);
@@ -341,17 +337,17 @@ fn exercise(root: &Path, server: bool) {
     assert!(!list.contains("tenancy:rollback"));
     success(run(&[
         "tenancy:make-migration",
-        "create_students_table",
+        "create_audit_log_table",
         "--model",
     ]));
-    assert!(root.join("src/models/student.rs").is_file());
+    assert!(root.join("src/models/audit_log.rs").is_file());
     let tenant = root.join("database/migrations/tenant");
     let migration = fs::read_dir(&tenant)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
             path.to_string_lossy()
-                .ends_with("_create_students_table.rs")
+                .ends_with("_create_audit_log_table.rs")
         })
         .unwrap();
     assert!(
@@ -360,8 +356,6 @@ fn exercise(root: &Path, server: bool) {
             .join(migration.file_name().unwrap())
             .exists()
     );
-    // Keep the existing school migration counts independent of this generator check.
-    fs::remove_file(migration).unwrap();
     let unavailable = run(&["tenancy:migrate", "--all"]);
     assert!(!unavailable.status.success());
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
@@ -508,9 +502,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         "--preview",
     ]));
     let changes = if root.join("src/lib.rs").exists() {
-        3
+        4
     } else {
-        1
+        2
     };
     for count in [changes, 0] {
         let output = success(run(&["tenancy:migrate", "--tenant", ids[0]]));

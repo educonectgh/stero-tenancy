@@ -5,6 +5,7 @@ use laravel::{
 
 pub fn writer(config: &ConnectionConfig) -> laravel::Result<Option<ConnectionConfig>> {
     match &config.source {
+        #[cfg(feature = "sqlite")]
         Source::Sqlite(_) => Ok(None),
         #[cfg(feature = "postgres")]
         Source::Postgres(o) => Ok(Some(ConnectionConfig::postgres(

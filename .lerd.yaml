@@ -1,0 +1,20 @@
+secured: true
+services:
+  - mailpit
+  - mariadb-12-3:
+      preset: mariadb
+      version: "12.3"
+  - mysql
+  - mysql-9-7:
+      preset: mysql
+      version: "9.7"
+  - postgres
+  - postgres-18:
+      preset: postgres
+      version: "18"
+  - redis
+  - rustfs
+  - typesense:
+      preset: typesense
+container:
+  port: 3000
