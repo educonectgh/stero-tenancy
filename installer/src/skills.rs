@@ -158,6 +158,14 @@ pub struct Record {
     inputs: Index,
     outputs: Index,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Install,
+    Generate,
+    Update,
+}
+
 impl Record {
     pub fn new(plan: Plan) -> Self {
         Self {
@@ -221,7 +229,7 @@ impl Record {
         root: &Path,
         changes: &mut Changes,
         extras: &[String],
-        replace: bool,
+        mode: Mode,
     ) -> io::Result<()> {
         for pair in extras {
             let (k, v) = pair
@@ -304,11 +312,9 @@ impl Record {
             }
         }
         self.inputs = inputs;
-        if p.agents == "none" {
-            return Ok(());
-        }
         for &(name, description, body) in TASKS {
-            if name == "queues" && !has(&p.services, "queue")
+            if p.agents == "none"
+                || name == "queues" && !has(&p.services, "queue")
                 || name == "resources"
                     && !["cache", "sessions", "filesystem", "redis"]
                         .iter()
@@ -353,6 +359,8 @@ impl Record {
         if !p.factory.is_empty() {
             reference.push_str(&format!("The ID factory is {}().\n\n", p.factory));
         }
+        reference.push_str(crate::guide::APPLICATION);
+        reference.push_str("\n\n## Local skills\n\n");
         let mut outputs = Index::new();
         for (name, (description, body)) in tasks {
             let id = format!("tenancy-{name}");
@@ -366,7 +374,10 @@ impl Record {
                 "---\nname: {id}\ndescription: {description}\n---\n\n# {description}\n\nRead {REFERENCE} and check {CONFIG_PATH} first.\n\n{summary}\n\n{body}\n\n{help}\n"
             );
             for (dir, active) in [
-                (".agents", p.agents.split(',').any(|s| s != "claude")),
+                (
+                    ".agents",
+                    p.agents != "none" && p.agents.split(',').any(|s| s != "claude"),
+                ),
                 (".claude", has(&p.agents, "claude")),
             ] {
                 if active {
@@ -377,13 +388,21 @@ impl Record {
         outputs.insert(REFERENCE.into(), reference);
         for (path, body) in outputs {
             let current = read(root, &path)?;
+            if mode == Mode::Install && current.is_some() {
+                println!("  Preserve   {path}");
+                // Never adopt a customized file as installer-owned.
+                if current.as_ref() == Some(&body) {
+                    self.outputs.insert(path, digest(&body));
+                }
+                continue;
+            }
             if let Some(old) = &current
                 && old != &body
             {
                 if self.outputs.get(&path) != Some(&digest(old)) {
                     return Err(fail(&format!("Edited or unowned file preserved: {path}")));
                 }
-                if !replace {
+                if mode == Mode::Generate && path != REFERENCE {
                     return Err(fail(
                         "Preview tenancy:skills --update --dry-run before updating",
                     ));
@@ -423,7 +442,11 @@ pub fn command(args: Skills) -> io::Result<()> {
         &root,
         &mut files,
         &args.extension,
-        args.update || args.dry_run || args.check,
+        if args.update || args.dry_run || args.check {
+            Mode::Update
+        } else {
+            Mode::Generate
+        },
     )?;
     r.save(&root, &mut files)?;
     files.show();

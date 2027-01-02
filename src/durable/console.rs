@@ -188,7 +188,7 @@ impl FleetConsole {
                     let steps = steps.for_target(admission.issuer(), id)?;
                     let plan = Plan::fleet(steps, &[], Operation::Migrate, request.mode)?;
                     if !operator.permit("migrate", &request.args, Some(id)) {
-                        return Err(ScopeError::Conflict.into());
+                        return Err(crate::provider::central::InstallError::MigrationAccess.into());
                     }
                     plans.push((rev, *op, local, plan));
                 }
@@ -891,9 +891,17 @@ impl FleetCommand {
 
 impl FleetCommand {
     async fn run_configured(self, console: &mut Console) -> u8 {
-        let Ok(service) = laravel::resolve::<FleetConsole>().await else {
-            console.error("Tenant operations unavailable. Register .fleet(name, factory) in TenantServiceProvider, select Facility::Fleet with the same name in src/config/tenancy.rs and check the authorized operator, registry and migration backend.");
-            return 1;
+        let service = match laravel::resolve::<FleetConsole>().await {
+            Ok(service) => service,
+            Err(error) => {
+                if let Some(reason) = error.downcast_ref::<crate::provider::central::InstallError>()
+                {
+                    console.error(reason.to_string());
+                } else {
+                    console.error("Tenant operations unavailable. Register .fleet(name, factory) or .installed_migrations in TenantServiceProvider, select Facility::Fleet with the same name in src/config/tenancy.rs and check the authorized operator, registry and migration backend. See docs/tenancy/application.md.");
+                }
+                return 1;
+            }
         };
         self.execute(console, &service).await
     }
@@ -910,9 +918,14 @@ impl FleetCommand {
         };
         run_central(grant, self.dispatch(console, service))
             .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| {
+            .map_err(laravel::Error::from)
+            .and_then(|result| result)
+            .unwrap_or_else(|error| {
+                if let Some(reason) = error.downcast_ref::<crate::provider::central::InstallError>()
+                {
+                    console.error(reason.to_string());
+                    return 1;
+                }
                 console.error(
                     "Tenant operation failed. Check selection, permissions and supported options.",
                 );

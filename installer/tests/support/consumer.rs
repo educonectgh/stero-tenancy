@@ -89,10 +89,7 @@ fn configure_schools(root: &Path) {
     fs::write(&main, &entry).unwrap();
     let provider = root.join("src/providers/tenant_service_provider.rs");
     let config = root.join("src/config/tenancy.rs");
-    let mut custom = fs::read_to_string(&provider).unwrap().replace(
-        "ConfiguredTenancyProvider::default()",
-        "crate::schools::operations(ConfiguredTenancyProvider::default())",
-    );
+    let mut custom = fs::read_to_string(&provider).unwrap();
     let settings = fs::read_to_string(&config)
         .unwrap()
         .replace("let tenancy =", "let mut tenancy =")
@@ -358,7 +355,17 @@ fn exercise(root: &Path, server: bool) {
     );
     let unavailable = run(&["tenancy:migrate", "--all"]);
     assert!(!unavailable.status.success());
-    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("Register .fleet"));
+    let error = String::from_utf8_lossy(&unavailable.stderr);
+    assert!(
+        error.contains(if schema_test(root) {
+            "Register .fleet"
+        } else if server {
+            "writer_connection"
+        } else {
+            "protection_directory"
+        }),
+        "{error}"
+    );
     for name in [
         "tenancy:list",
         "tenancy:migrate",
@@ -384,6 +391,7 @@ fn exercise(root: &Path, server: bool) {
 default = [{default}]
 servers = ["stero-tenancy/postgres", "stero-tenancy/mysql"]
 [dependencies]
+tower = {{ version = "0.5", features = ["util"] }}
 sha2 = "=0.11.3"
 rustix = {{ version = "=1.1.6", features = ["process"] }}"#
             ),
@@ -458,6 +466,12 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     assert!(!run(&["tenancy:list", "--all"]).status.success());
     #[cfg(unix)]
     if server {
+        if std::env::var("TENANCY_DRIVER").as_deref() == Ok("postgres") {
+            let denied = install();
+            assert!(!denied.status.success());
+            assert!(String::from_utf8_lossy(&denied.stderr).contains("writer_connection"));
+            assert!(!protection.exists());
+        }
         test("grant_writer");
     }
     // An interruption after directory creation must not authorize a retry.
@@ -475,6 +489,28 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         return;
     }
     test("create_schools");
+    if root.join("src/lib.rs").exists() {
+        // The minimal fixture adds a second, test-only provider registration.
+        // Exercise source reinstallation on the real application entry point.
+        let enrolled = fs::read(&state).unwrap();
+        success(super::install(root));
+        assert_eq!(fs::read(&state).unwrap(), enrolled);
+    }
+    success(standalone(&["tenancy:migrate", "--help"]));
+    if server {
+        let marker = root.join("private/overlap");
+        fs::write(&marker, []).unwrap();
+        let conflict = run(&["tenancy:migrate", "--preview"]);
+        assert!(!conflict.status.success());
+        assert!(String::from_utf8_lossy(&conflict.stderr).contains("migrations.targets"));
+        fs::remove_file(marker).unwrap();
+    }
+    let single = root.join("private/preview-single");
+    fs::write(&single, []).unwrap();
+    let preview = success(standalone(&["tenancy:migrate", "--preview"]));
+    assert!(preview.contains("changes"));
+    assert!(!run(&["tenancy:migrate"]).status.success());
+    fs::remove_file(single).unwrap();
     let listed = success(run(&["tenancy:list", "--all"]));
     let ids: Vec<_> = listed
         .lines()
@@ -482,6 +518,9 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         .filter(|id| id.starts_with("key:"))
         .collect();
     assert_eq!(ids.len(), 2);
+    let denied = standalone(&["tenancy:migrate", "--tenant", ids[1], "--preview"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("preview_uids"));
     let implicit = run(&["tenancy:migrate"]);
     let forwarded = standalone(&["tenancy:migrate"]);
     assert_eq!(implicit.status.code(), forwarded.status.code());
@@ -501,6 +540,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
         ids[0],
         "--preview",
     ]));
+    test("preview_left_tenants_untouched");
     let changes = if root.join("src/lib.rs").exists() {
         4
     } else {
@@ -542,6 +582,7 @@ rustix = {{ version = "=1.1.6", features = ["process"] }}"#
     }
     if root.join("src/lib.rs").exists() {
         test("installed_service_inputs");
+        test("generated_welcome");
         test("school_http_and_jobs");
         assert!(
             !report("00000000-0000-4000-8000-000000000001")

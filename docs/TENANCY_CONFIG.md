@@ -18,10 +18,10 @@ Start with `TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)`.
 For custom keys or generators use `TenancyConfig::new(profile)`. Make the
 binding mutable to change settings before `config.set(tenancy)`. Set
 `installation.install_uids` to authorize the application installation command.
-Reports, identification and extensions start empty. The `database` section selects named
+Reports and identification start empty. The `database` section selects named
 central/template connections, independent central adapter, dedicated/PG-schema/shared-row strategy and
-name prefix/suffix. Only the existing dedicated reports are automatically
-wired. A shared strategy requires an explicit PostgreSQL implementation.
+name prefix/suffix. The installer selects the dedicated migration fleet and
+any requested services. A shared strategy requires an explicit PostgreSQL implementation.
 
 Specify `database.central_connection` to name a central Laravel connection.
 `database.central_adapter` is optional, independently validates the actual
@@ -41,8 +41,8 @@ aliases, remapped endpoints and overlapping tenant allocations.
 ### Authority and report bindings
 
 The generated provider uses native V5 by default for fresh installations on
-one trusted Linux application host. Run `migrate --database central` then
-[tenancy:install](../installer/README.md#secure-initialization). Configure the
+one trusted Linux application host. Run Laravel's `migrate` on the selected
+central connection then [stero-tenancy tenancy:install --app](../installer/README.md#secure-initialization). Configure the
 private `protection_directory` and server `writer_connection` first. Boot
 never initializes or repairs a store. Tenant access still requires policy
 approval. Use `TenancyConfig::open_registry` for explicit application access.
@@ -70,9 +70,21 @@ A created identity grants no access or resources. For model-assigned keys use
 explicit creation with a validated ID. Replace former `create_generated_in`
 calls with `create_generated`.
 
+Keep passwords out of `tenants.metadata`. This column holds unencrypted
+application JSON. The application provisions the runtime role and supplies
+credentials from protected storage. To persist a secret reference, seal it
+with [Vault](../src/secrets.rs) and `Field::CredentialReference` in a separate
+application-owned column. Native enrollment does not create `tenancy_fields`.
+See the [generated guide](../installer/src/guide.rs) for PostgreSQL setup.
+
 ### HTTP and queues
 
-Set `tenancy.identification` to an `identification::Config` with exact hosts
+For a generated host use `TenantServiceProvider::tenant_router` on a
+separate tenant listener. Pass the application config, trusted hosts and
+a live membership policy. It registers `src/routes/tenant.rs` through the
+admitted plan and keeps the central welcome page on the original router.
+
+For a custom provider set `tenancy.identification` to an `identification::Config` with exact hosts
 and routes. For example, `Route::new("/orders", Mode::Tenant, Host::Domain)`
 requires domain identification. Configure suffixes for subdomains and
 entry hosts for path, header or query resolution. In the generated provider

@@ -11,6 +11,10 @@ mod profile;
 pub use profile::{ConfiguredModelRegistry, DatabaseAdapter, IdGeneration, TenancyProfile};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod configured;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+mod migrations;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+pub use migrations::{MigrationSettings, MigrationTarget};
 #[cfg(all(unix, any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
 mod installed;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]

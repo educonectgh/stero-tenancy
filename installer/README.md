@@ -19,13 +19,14 @@ module. The installer also publishes `src/models/tenant.rs`,
 templates in `database/migrations/`, and scaffold auth migrations in the
 configured tenant directory, `database/migrations/tenant/` by default.
 Model and route modules are wired in
-the supported entry point; the route is not implicitly mounted. With the
+the supported entry point. The tenant welcome page is available through the
+provider's guarded tenant router on a separate listener. With the
 standard Laravel Rust `migrations!` registration, ordinary `migrate` discovers
 the central files, not the tenant subdirectory. Neither publishing nor provider
 boot executes database changes or initializes the registry.
 
 Existing customized config/provider/model/route files are retained;
-existing migration files are preserved, but conflicting executable migration
+existing auth copies are preserved. Conflicting central registry migration
 content is reported before any source publication.
 An older generated provider can continue operating in legacy mode. Upgrade
 its config and provider together using the new templates; never silently replace
@@ -97,7 +98,7 @@ run writes nothing. The wizard never requests a database password.
    the queue. Choose retirement, retirement with a retention review, or an
    application handler. Retirement preserves the data. Pre-provisioned
    allocations stay in advanced configuration.
-6. Select coding assistants or defer skills. Confirm the proposed changes.
+6. Select shared skills or defer generation. Choose whether to copy Laravel auth migrations and confirm the proposed changes.
 
 The following are alternative examples for fresh applications.
 
@@ -112,8 +113,8 @@ stero-tenancy tenancy:install --help
 
 For scripts, use `--non-interactive` and either `--yes` or `--dry-run`.
 If discovery is inconclusive use `--driver sqlite|postgres|mysql|mariadb`.
-A bare invocation without a terminal retains the minimal template for the
-enabled database feature when no driver is detected. New confirmed installs can add
+A bare invocation without a terminal uses the enabled database feature
+when no driver is detected. New confirmed installs can add
 missing driver features to the direct dependency. Cargo may update the
 lockfile. Configure workspace dependencies at the workspace level.
 If publication is interrupted, rerun the same command. The pending record
@@ -159,9 +160,12 @@ with synthetic inputs. Never reuse its membership header or fixture keys.
 ## Generate offline AI skills
 
 The wizard records non-secret choices and file digests in
-`.tenancy/installation.json`. Shared skills go in `.agents/skills`,
-Claude skills in `.claude/skills`, and the application reference in
-`docs/tenancy/application.md`. Existing instruction files stay untouched.
+`.tenancy/installation.json`. By default the installer writes one copy to
+`.agents/skills/<skill>/SKILL.md`, even when assistant-specific directories exist.
+Explicit `--agents claude` selects `.claude/skills`. Installation keeps existing
+skills, reports their paths and creates missing files even without a manifest.
+The application guide is `docs/tenancy/application.md`, including with `--agents none`.
+Existing instruction files stay untouched.
 Literal provider extensions and custom generators get dedicated skills.
 For `crate::ids::generator` the installer checks `src/ids.rs` and
 `src/ids/mod.rs` for the factory and tracks the implementation digest.
@@ -201,7 +205,7 @@ config, registration, and boot hooks to the local provider. The installer
 declares a module pointing to `src/config/tenancy.rs`, and loads its
 `configure` function through `with_config`. Other builder calls stay in place.
 
-Use `tenancy:install` for enrollment. Use `tenancy:list`, `tenancy:migrate`,
+Use `stero-tenancy tenancy:install --app` for enrollment. Use `tenancy:list`, `tenancy:migrate`,
 `tenancy:seed`, `tenancy:fresh` and `tenancy:run` for authorized tenant work.
 See [command compatibility and recovery](../docs/TENANT_COMMANDS.md#compatibility-and-recovery)
 for older scripts and the restrictions on fresh operations.
@@ -213,13 +217,16 @@ target application or performs database operations. The host's own
 `cargo run --locked -- tenancy:install` is the separate, explicit central
 schema command.
 
-The installer copies the pinned Laravel Rust scaffold's users migration and
-its sessions migration when present.
-The central originals stay in place. Set `TENANCY_COPY_AUTH=false` in .env for
-central-only authentication. Set `TENANCY_MIGRATIONS_PATH=database/schools` for
-a different destination and use that same literal in your tenant migrations!
-registration. Publication stops on edited copies. Review each database history
-before changing paths or introducing auth migrations to existing tenants.
+Source publication defaults to copying the pinned Laravel Rust users and
+sessions migrations when present. Guided mode asks before publication.
+For scripts, use `stero-tenancy tenancy:install --yes --copy-auth true` or
+`--copy-auth false` for central-only auth. An explicit option wins over a
+saved choice, then `TENANCY_COPY_AUTH` (true by default). Existing tenant
+copies and central originals stay unchanged. Set `TENANCY_MIGRATIONS_PATH`
+before installing for a custom directory such as `database/schools`.
+The installer emits the matching provider macro and config. Make sure
+build.rs watches the directory. Review both histories before changing paths.
+Dry runs and source publication never run migrations or enroll the registry.
 
 ## Scaffold a tenant migration
 
@@ -235,23 +242,26 @@ Existing applications can set `tenancy.tenant_migrations_path` in their config.
 
 ## Enable tenant migrations
 
-In the generated TenantServiceProvider, chain
-`.tenant_migrations("app", operator, targets, tenant_files().into(), backend)`
-on the configured provider. In src/config/tenancy.rs, before storing the config,
-add `tenancy.extensions.push(stero_tenancy::provider::Selection::new(stero_tenancy::provider::Facility::Fleet, "app"));`.
-Make the local tenancy variable mutable. The provider registers a lazy Laravel
-singleton. The async targets function receives the opened TenancyManager and returns
-trusted revision and operation ID pairs. Keep operation IDs stable across retries.
-Use `.fleet("app", factory)` for a custom FleetConsole.
-See [the working provider](tests/support/schools.rs). Keep fixture
-credentials and test permissions out of applications. Verify with
-`tenancy:migrate --tenant <id> --preview` first. Missing setup grants no access.
+For dedicated storage, the generated provider calls
+`.installed_migrations("app", tenant_files().into())` and the config selects
+the matching fleet. Set `tenancy.migrations.targets` in src/config/tenancy.rs
+using `MigrationTarget::server` or `MigrationTarget::sqlite`. Keep the
+tenant control connection independent of Laravel's central connection and
+its restricted writer. Explicitly grant preview access per target. Follow
+the [generated application guide](src/guide.rs) for writer SQL, allocation
+examples, tenant HTTP startup, and recovery. Check
+`stero-tenancy tenancy:migrate --preview` before any approved apply.
+
+Existing custom bindings can continue to use `.tenant_migrations` or
+`.fleet`. Keep a single selection and registration. Older application-owned
+sources are preserved. Review and adopt the new provider and config together.
+For PostgreSQL schema mode, supply an application-specific maintenance backend.
 
 ## Run the central registry migrations
 
-On a fresh, explicitly selected central database, inspect the published files
-and run Laravel's ordinary `migrate --database central` (substitute your
-configured central connection name). Do not run this migration set on tenant
+Inspect the published files and run Laravel's ordinary `migrate` on the default
+central database. For an override, pass `--database NAME` with the selected
+connection name. Do not run this migration set on tenant
 databases. The standard application already registers
 `laravel::db::migrations!(fn migrations = "database/migrations")` and passes
 `migrations()` to `with_migrations`; a custom/minimal host must do so itself.
@@ -312,12 +322,12 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 ## Secure initialization
 
 The installer publishes tenants, domains and tenancy internals in that order.
-Use a fresh central database for this alpha layout. Preserve existing files
-and databases for separate review before changing an applied layout.
+Use Laravel's existing central database with a fresh registry layout. Preserve
+existing files and databases for separate review before changing an applied layout.
 
 After the central migrations, use the existing [protected administrative
 procedure](../docs/NATIVE_CENTRAL_REGISTRY.md#protected-startup-and-writes)
-on a fresh, isolated central database. The operator verifies the complete
+on the selected central database. The operator verifies the complete
 target inventory, provisions protected storage outside the database and
 runs the application command below. Native V5 is the default for fresh
 installs on one trusted Linux host. Application startup never initializes it.
@@ -383,8 +393,8 @@ configuration, file paths and environment from untrusted callers.
 Run from the application directory with independent schema writers stopped.
 
 ```sh
-cargo run --locked -- migrate --database central
-cargo run --locked -- tenancy:install
+cargo run --locked -- migrate
+stero-tenancy tenancy:install --app
 ```
 
 The second command checks both Unix UIDs, scope, database identity and tenant

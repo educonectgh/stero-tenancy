@@ -67,8 +67,8 @@ mkdir -m 700 private && (umask 077 && touch private/central.sqlite)
 id -u
 ```
 
-In `src/config/tenancy.rs`, keep the generated imports and replace the body of
-`configure` with the following. This example reserves the connection name
+In `src/config/tenancy.rs`, add the following inside `configure` just before
+`config.set(tenancy)`. Keep the generated fleet and service selections. This example reserves the connection name
 `central`. Replace `1000` with the approved operator's numeric UID before running
 the application. Keep this setting under administrative control.
 
@@ -83,11 +83,9 @@ let central = ConnectionConfig::sqlite(
 );
 config.database.add_connection("central", central);
 
-let mut tenancy = TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite);
 tenancy.database.central_connection = Some("central".into());
 tenancy.protection_directory = private.join("protection");
 tenancy.installation.install_uids = vec![1000];
-config.set(tenancy);
 ```
 
 Keep `private/` out of version control. Leave `private/protection` absent
@@ -117,6 +115,9 @@ Never delete protection files to force a retry.
 You now have an empty registry. Before serving tenant traffic, define your
 application's authorization policy, provision separate tenant databases and
 explicitly enable the routes or commands that should use them.
+The generated `docs/tenancy/application.md` covers dedicated database
+allocation, PostgreSQL writer permissions, the guarded tenant welcome route
+and `stero-tenancy tenancy:migrate --preview`.
 
 ## Installing from crates.io after release
 

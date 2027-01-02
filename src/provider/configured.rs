@@ -104,6 +104,8 @@ impl Selection {
 pub struct TenancyConfig {
     /// Project-relative directory used by tenancy:make-migration.
     pub tenant_migrations_path: String,
+    /// Explicit operator grants and trusted, already provisioned allocations.
+    pub migrations: super::MigrationSettings,
     /// Private, persistent directory shared by all cooperating local processes.
     pub protection_directory: std::path::PathBuf,
     /// Named restricted Laravel connection for a server-backed registry.
@@ -154,6 +156,7 @@ impl TenancyConfig {
     pub fn new(identity: TenancyProfile) -> Self {
         Self {
             tenant_migrations_path: "database/migrations/tenant".into(),
+            migrations: Default::default(),
             protection_directory: "storage/tenancy".into(),
             writer_connection: None,
             identity,
@@ -207,6 +210,7 @@ impl TenancyConfig {
         initialize: bool,
         issuer: &Authority,
     ) -> laravel::Result<crate::durable::NativeAdmission> {
+        use super::central::InstallError;
         self.validate_database_connections_at(database, Some(&self.installation), base)?;
         let central = self
             .installation
@@ -215,16 +219,21 @@ impl TenancyConfig {
             .writer_connection
             .as_ref()
             .map(|name| {
-                let writer = database
-                    .connections
-                    .get(name)
-                    .ok_or_else(|| invalid("missing restricted tenancy writer connection"))?;
-                super::central_source::normalize(writer, Some(base))
+                let writer = database.connections.get(name).ok_or(InstallError::Writer)?;
+                let writer = super::central_source::normalize(writer, Some(base))
+                    .map_err(|_| InstallError::Writer)?;
+                if !super::central_source::same_target(&central.source, &writer.source) {
+                    return Err(InstallError::Writer);
+                }
+                Ok::<_, InstallError>(writer)
             })
             .transpose()?;
         if DatabaseAdapter::from_source(&central.source) != Some(DatabaseAdapter::Sqlite)
             && writer.is_none()
         {
+            if initialize || self.enabled(Facility::Fleet) {
+                return Err(InstallError::Writer.into());
+            }
             return Err(invalid(
                 "configure tenancy.writer_connection for the restricted central writer",
             ));
@@ -239,12 +248,24 @@ impl TenancyConfig {
         if let Some(template) = &self.database.tenant_template {
             inventory.push(database.connections[template].clone());
         }
-        let initialize = initialize && !path.try_exists()?;
+        let exists = path.try_exists().map_err(|_| InstallError::Recovery)?;
+        if !initialize && !exists {
+            return Err(InstallError::Enrollment.into());
+        }
+        let initialize = initialize && !exists;
         let protection = if initialize {
             NativeRegistry::check_fresh(&central, &inventory).await?;
+            #[cfg(feature = "postgres")]
+            if let Some(writer) = &writer
+                && matches!(central.source, Source::Postgres(_))
+            {
+                super::central::check_writer(writer, &inventory)
+                    .await
+                    .map_err(|_| InstallError::Writer)?;
+            }
             NativeProtection::provision(&path, writer)?
         } else {
-            NativeProtection::load(&path, writer).map_err(|_| invalid("missing or insecure tenancy protection directory; verify installation and recovery state"))?
+            NativeProtection::load(&path, writer).map_err(|_| InstallError::Recovery)?
         };
         crate::run_central(issuer.grant_central()?, async {
             let store = if initialize {
