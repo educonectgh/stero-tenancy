@@ -4,8 +4,8 @@ use crate::{
     InvalidTenantId, ModelRegistry, ModelRegistryError, TenantDomain, TenantId, TenantKeyKind,
     TenantModel, TenantModelSource, TenantNamespace, TenantRegistry,
     persistent_registry::{
-        BuiltinIdGenerator, CentralRegistry, RegistryError, RegistryRecord, TenantIdGenerator,
-        TenantMetadata,
+        BuiltinIdGenerator, CentralRegistry, RegistryError, RegistryRecord, TENANT_ID_LENGTH,
+        TenantIdGenerator, TenantMetadata,
     },
     tenant_domain_id, tenant_model_id,
 };
@@ -138,13 +138,25 @@ impl TenancyProfile {
         }
         if let IdGeneration::Builtin(generator) = &selection.generation {
             let kind = match generator {
-                BuiltinIdGenerator::Uuid | BuiltinIdGenerator::UuidV7 => TenantKeyKind::Uuid,
-                BuiltinIdGenerator::Ulid => TenantKeyKind::Ulid,
-                BuiltinIdGenerator::RandomInteger => TenantKeyKind::SignedInteger,
-                BuiltinIdGenerator::RandomString { length } if (1..=256).contains(length) => {
+                BuiltinIdGenerator::Uuid | BuiltinIdGenerator::UuidV7
+                    if selection.kind == TenantKeyKind::Uuid =>
+                {
+                    TenantKeyKind::Uuid
+                }
+                BuiltinIdGenerator::Ulid if selection.kind == TenantKeyKind::Ulid => {
+                    TenantKeyKind::Ulid
+                }
+                BuiltinIdGenerator::Uuid
+                | BuiltinIdGenerator::UuidV7
+                | BuiltinIdGenerator::Ulid => TenantKeyKind::Text,
+                BuiltinIdGenerator::RandomString { length }
+                    if (1..=TENANT_ID_LENGTH).contains(length) =>
+                {
                     TenantKeyKind::Text
                 }
-                BuiltinIdGenerator::RandomHex { bytes } if (1..=128).contains(bytes) => {
+                BuiltinIdGenerator::RandomHex { bytes }
+                    if (1..=TENANT_ID_LENGTH / 2).contains(bytes) =>
+                {
                     TenantKeyKind::Text
                 }
                 _ => return Err(InvalidTenantId),
@@ -271,10 +283,24 @@ impl TenantIdGenerator for CheckedGenerator<'_> {
     fn generate(&self) -> Result<TenantId, RegistryError> {
         let id = match &self.0.generation {
             IdGeneration::ModelAssigned => return Err(RegistryError::InvalidGenerator),
-            IdGeneration::Builtin(generator) => generator.generate()?,
+            IdGeneration::Builtin(generator) => {
+                let id = generator.generate()?;
+                // Existing typed profiles keep their original canonical registry identities.
+                match self.0.kind {
+                    TenantKeyKind::Uuid => TenantId::parse_key::<Uuid>(id.as_str())
+                        .map_err(|_| RegistryError::InvalidIdentity)?,
+                    TenantKeyKind::Ulid => TenantId::parse_key::<Ulid>(id.as_str())
+                        .map_err(|_| RegistryError::InvalidIdentity)?,
+                    _ => id,
+                }
+            }
             IdGeneration::Custom(generator) => generator.generate()?,
         };
-        if id.key_kind() != &self.0.kind || id.namespace().is_some() {
+        if id.key_kind() != &self.0.kind
+            || id.namespace().is_some()
+            || (self.0.kind == TenantKeyKind::Text
+                && id.as_str().chars().count() > TENANT_ID_LENGTH)
+        {
             return Err(RegistryError::InvalidIdentity);
         }
         Ok(id)
@@ -366,7 +392,9 @@ mod tests {
             (Uuid, TenantKeyKind::Uuid),
             (UuidV7, TenantKeyKind::Uuid),
             (Ulid, TenantKeyKind::Ulid),
-            (RandomInteger, TenantKeyKind::SignedInteger),
+            (Uuid, TenantKeyKind::Text),
+            (UuidV7, TenantKeyKind::Text),
+            (Ulid, TenantKeyKind::Text),
             (RandomString { length: 16 }, TenantKeyKind::Text),
             (RandomHex { bytes: 16 }, TenantKeyKind::Text),
         ] {
@@ -378,7 +406,7 @@ mod tests {
             assert_eq!(profile.parse_id(id.as_str()), Ok(id));
         }
         assert!(
-            profile(TenantKeyKind::Text, IdGeneration::Builtin(Uuid))
+            profile(TenantKeyKind::SignedInteger, IdGeneration::Builtin(Uuid))
                 .selection()
                 .is_err()
         );

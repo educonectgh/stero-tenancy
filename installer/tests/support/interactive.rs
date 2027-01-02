@@ -49,7 +49,7 @@ fn refuses_unsafe_choices_without_modifying_the_host() {
             "--yes",
         ],
         &[
-            "--driver", "sqlite", "--id", "hex", "--length", "129", "--yes",
+            "--driver", "sqlite", "--id", "hex", "--length", "19", "--yes",
         ],
         &[
             "--driver",
@@ -143,16 +143,28 @@ fn refuses_unsafe_choices_without_modifying_the_host() {
     }
 }
 #[test]
+fn rejects_integer_generation_and_non_text_keys() {
+    for args in [
+        &["--id", "integer"][..],
+        &["--id", "string", "--length", "37"],
+        &["--id", "hex", "--length", "19"],
+        &["--id", "custom", "--prefix", "ORG-", "--length", "33"],
+        &["--id", "assigned", "--key", "signed"],
+        &["--id", "assigned", "--key", "unsigned"],
+        &["--id", "assigned", "--key", "uuid"],
+    ] {
+        let dir = fixture();
+        let mut command = vec!["--driver", "sqlite", "--yes"];
+        command.extend_from_slice(args);
+        assert!(!apply(dir.path(), &command).status.success());
+        assert!(!dir.path().join("src/config/tenancy.rs").exists());
+    }
+}
+
+#[test]
 fn renders_all_generators_and_preserves_the_same_install_on_retry() {
-    for (id, ty) in [
-        ("uuid-v7", "Uuid"),
-        ("uuid-v4", "Uuid"),
-        ("ulid", "Ulid"),
-        ("integer", "i64"),
-        ("custom", "String"),
-        ("assigned", "String"),
-        ("string", "String"),
-        ("hex", "String"),
+    for id in [
+        "uuid-v7", "uuid-v4", "ulid", "custom", "assigned", "string", "hex",
     ] {
         let dir = fixture();
         let root = dir.path();
@@ -164,11 +176,31 @@ fn renders_all_generators_and_preserves_the_same_install_on_retry() {
         let body = fs::read_to_string(&config).unwrap();
         assert!(!root.join("src/config/tenancy_setup.rs").exists());
         assert!(!body.contains("pub mod setup;"));
-        assert_eq!(body.contains("generator::"), id == "custom");
+        assert!(body.contains("Tenant::id_generation()"));
+        let tenant = fs::read_to_string(root.join("src/models/tenant.rs")).unwrap();
+        assert_eq!(tenant.contains("generator::"), id == "custom");
+        let expected = match id {
+            "uuid-v7" => "BuiltinIdGenerator::UuidV7)",
+            "uuid-v4" => "BuiltinIdGenerator::Uuid)",
+            "ulid" => "BuiltinIdGenerator::Ulid)",
+            "string" => "BuiltinIdGenerator::RandomString",
+            "hex" => "BuiltinIdGenerator::RandomHex",
+            "assigned" => "IdGeneration::ModelAssigned",
+            _ => "IdGeneration::Custom",
+        };
+        assert!(tenant.contains(expected), "{tenant}");
+        let dir = root.join("database/migrations");
+        let tenants =
+            fs::read_to_string(dir.join("0001_01_01_000004_create_tenants_table.rs")).unwrap();
+        let domains =
+            fs::read_to_string(dir.join("0001_01_01_000006_create_domains_table.rs")).unwrap();
+        assert!(tenants.contains("table.string(\"id\").length(36).primary()"));
+        assert!(domains.contains("table.string(\"tenant_id\").length(36)"));
+        assert!(domains.contains("table.id()"));
         assert!(!body.contains("install_uids"));
         for model in ["tenant", "domain"] {
             let src = fs::read_to_string(root.join(format!("src/models/{model}.rs"))).unwrap();
-            assert!(src.contains(&format!("type Key = {ty};")))
+            assert!(src.contains("type Key = String;"))
         }
         assert_eq!(
             fs::read_dir(root.join("database/migrations"))
@@ -485,7 +517,7 @@ fn reuses_factories_and_allows_service_opt_out() {
             "--factory",
             "crate::school::generator",
             "--key",
-            "unsigned",
+            "text",
             "--services",
             "none",
             "--agents",
@@ -494,7 +526,7 @@ fn reuses_factories_and_allows_service_opt_out() {
     ));
     assert!(!root.join("src/generators").exists());
     assert!(
-        fs::read_to_string(root.join("src/config/tenancy.rs"))
+        fs::read_to_string(root.join("src/models/tenant.rs"))
             .unwrap()
             .contains("IdGeneration::Custom(crate::school::generator())")
     );
@@ -617,4 +649,58 @@ fn refuses_symlinked_skills_before_any_publication() {
     );
     assert!(!root.join("database").exists());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn optional_migrations_follow_services_and_can_be_added_later() {
+    for services in ["none", "queue", "sync", "queue,sync"] {
+        let dir = fixture();
+        let root = dir.path();
+        success(apply(
+            root,
+            &[
+                "--driver",
+                "sqlite",
+                "--yes",
+                "--agents",
+                "none",
+                "--services",
+                services,
+            ],
+        ));
+        let migrations = root.join("database/migrations");
+        let queue = migrations.join("0001_01_01_000008_create_tenancy_queue_tables.rs");
+        let sync = migrations.join("0001_01_01_000009_create_tenancy_sync_tables.rs");
+        assert_eq!(queue.exists(), services.contains("queue"));
+        assert_eq!(sync.exists(), services.contains("sync"));
+        let config = root.join("src/config/tenancy.rs");
+        let original = fs::read(&config).unwrap();
+        let core =
+            fs::read_to_string(migrations.join("0001_01_01_000007_create_tenancy_tables.rs"))
+                .unwrap();
+        assert!(!core.contains("tenancy_queue_") && !core.contains("tenancy_sync_"));
+        if services == "none" {
+            success(apply(root, &["--dry-run", "--publish-migrations", "queue"]));
+            assert!(!queue.exists());
+            success(apply(root, &["--yes", "--publish-migrations", "queue"]));
+            assert!(queue.exists() && !sync.exists());
+            success(apply(root, &["--yes", "--publish-migrations", "sync"]));
+            success(apply(
+                root,
+                &["--yes", "--publish-migrations", "queue,sync"],
+            ));
+            success(apply(root, &["--yes"]));
+            assert_eq!(fs::read(&config).unwrap(), original);
+            assert!(
+                !fs::read_to_string(&queue)
+                    .unwrap()
+                    .contains("tenancy_sync_")
+            );
+            assert!(
+                !fs::read_to_string(&sync)
+                    .unwrap()
+                    .contains("tenancy_queue_")
+            );
+        }
+    }
 }

@@ -80,23 +80,32 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
             length = self.length
         )
     }
-    pub fn types(&self) -> (&'static str, &'static str) {
-        match self.key.as_str() {
-            "uuid" => ("Uuid", "Uuid"),
-            "ulid" => ("Ulid", "Ulid"),
-            "signed" => ("i64", "SignedInteger"),
-            "unsigned" => ("u64", "UnsignedInteger"),
-            _ => ("String", "Text"),
-        }
-    }
-    pub fn model(&self, s: &str) -> String {
-        let ty = self.types().0;
-        let src = if matches!(ty, "Uuid" | "Ulid") {
-            s
-        } else {
-            s.trim_start_matches("use laravel::str::Uuid;\n")
+    pub fn render_generation(&self, source: &str, placeholder: &str) -> String {
+        let generation = match self.id.as_str() {
+            "assigned" => "IdGeneration::ModelAssigned".into(),
+            "custom" if self.example() => format!(
+                "IdGeneration::Custom(std::sync::Arc::new(generator::{}))",
+                self.generator_name
+            ),
+            "custom" => format!("IdGeneration::Custom({}())", self.factory),
+            mode => {
+                let builtin = match mode {
+                    "uuid-v7" => "UuidV7".into(),
+                    "uuid-v4" => "Uuid".into(),
+                    "ulid" => "Ulid".into(),
+                    "string" => format!("RandomString {{ length: {} }}", self.length),
+                    _ => format!("RandomHex {{ bytes: {} }}", self.length),
+                };
+                format!(
+                    "IdGeneration::Builtin(stero_tenancy::persistent_registry::BuiltinIdGenerator::{builtin})"
+                )
+            }
         };
-        src.replace("Uuid", ty)
+        let mut src = source.replace(placeholder, &generation);
+        if self.example() {
+            src.push_str("\n#[path = \"../generators/tenant_id_generator.rs\"]\nmod generator;\n")
+        }
+        src
     }
     pub fn config(&self) -> String {
         let engine = match self.driver.as_str() {
@@ -116,43 +125,9 @@ impl stero_tenancy::persistent_registry::TenantIdGenerator for {name} {{
                     "use {} as Domain;\nuse {} as Tenant;",
                     self.domain_model, self.tenant_model
                 ),
-            )
-        }
-        if self.id != "uuid-v7" {
-            let generation = match self.id.as_str() {
-                "assigned" => "IdGeneration::ModelAssigned".into(),
-                "custom" if self.example() => format!(
-                    "IdGeneration::Custom(std::sync::Arc::new(generator::{}))",
-                    self.generator_name
-                ),
-                "custom" => format!("IdGeneration::Custom({}())", self.factory),
-                mode => {
-                    let builtin = match mode {
-                        "uuid-v4" => "Uuid".into(),
-                        "ulid" => "Ulid".into(),
-                        "integer" => "RandomInteger".into(),
-                        "string" => format!("RandomString {{ length: {} }}", self.length),
-                        _ => format!("RandomHex {{ bytes: {} }}", self.length),
-                    };
-                    format!(
-                        "IdGeneration::Builtin(stero_tenancy::persistent_registry::BuiltinIdGenerator::{builtin})"
-                    )
-                }
-            };
-            let profile = format!(
-                "TenancyConfig::new(TenancyProfile::new::<Tenant, Domain>(\n        DatabaseAdapter::{engine},\n        TenantKeyKind::{},\n        {generation},\n    ))",
-                self.types().1
             );
-            src = src.replace(
-                &format!("TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::{engine})"),
-                &profile,
-            );
-            src.push_str(
-                "\nuse stero_tenancy::{TenantKeyKind, provider::{IdGeneration,TenancyProfile}};\n",
-            );
-        }
-        if self.example() {
-            src.push_str("\n#[path = \"../generators/tenant_id_generator.rs\"]\nmod generator;\n")
+            src.push_str("\nuse stero_tenancy::provider::IdGeneration;\n");
+            src = self.render_generation(&src, "Tenant::id_generation()");
         }
         let mut policy =
             format!("tenancy.database.central_adapter = Some(DatabaseAdapter::{engine});\n    ");

@@ -54,7 +54,7 @@ fn root() -> PathBuf {
 }
 
 fn id(value: &str) -> TenantId {
-    TenantId::parse_key::<Uuid>(value).unwrap()
+    value.parse().unwrap()
 }
 
 fn file(value: &str) -> PathBuf {

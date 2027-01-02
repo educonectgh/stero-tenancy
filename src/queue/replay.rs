@@ -23,7 +23,7 @@ impl RegistryHandle {
 #[path = "../../templates/create_native_runtime.rs"]
 pub(crate) mod runtime;
 #[cfg(feature = "sqlite")]
-use runtime::replay_schema;
+use runtime::queue::replay_schema;
 
 enum ClaimState {
     Claimed,

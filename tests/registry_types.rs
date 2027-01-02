@@ -6,25 +6,19 @@ use stero_tenancy::{TenantId, TenantKeyKind};
 
 #[test]
 fn builtin_generators_produce_tenant_ids_without_a_database() {
-    for (generator, kind) in [
-        (BuiltinIdGenerator::Uuid, TenantKeyKind::Uuid),
-        (BuiltinIdGenerator::UuidV7, TenantKeyKind::Uuid),
-        (BuiltinIdGenerator::Ulid, TenantKeyKind::Ulid),
-        (
-            BuiltinIdGenerator::RandomInteger,
-            TenantKeyKind::SignedInteger,
-        ),
-        (
-            BuiltinIdGenerator::RandomString { length: 32 },
-            TenantKeyKind::Text,
-        ),
-        (
-            BuiltinIdGenerator::RandomHex { bytes: 16 },
-            TenantKeyKind::Text,
-        ),
+    for generator in [
+        BuiltinIdGenerator::Uuid,
+        BuiltinIdGenerator::UuidV7,
+        BuiltinIdGenerator::Ulid,
+        BuiltinIdGenerator::RandomString { length: 36 },
+        BuiltinIdGenerator::RandomHex { bytes: 18 },
     ] {
         let id: TenantId = generator.generate().unwrap();
-        assert_eq!(id.key_kind(), &kind, "generator {generator:?}");
+        assert_eq!(
+            id.key_kind(),
+            &TenantKeyKind::Text,
+            "generator {generator:?}"
+        );
         assert_eq!(id.namespace(), None, "generator {generator:?}");
     }
 }
@@ -33,9 +27,9 @@ fn builtin_generators_produce_tenant_ids_without_a_database() {
 fn builtin_generators_reject_invalid_lengths_without_a_database() {
     for generator in [
         BuiltinIdGenerator::RandomString { length: 0 },
-        BuiltinIdGenerator::RandomString { length: 257 },
+        BuiltinIdGenerator::RandomString { length: 37 },
         BuiltinIdGenerator::RandomHex { bytes: 0 },
-        BuiltinIdGenerator::RandomHex { bytes: 129 },
+        BuiltinIdGenerator::RandomHex { bytes: 19 },
     ] {
         assert_eq!(
             generator.generate(),

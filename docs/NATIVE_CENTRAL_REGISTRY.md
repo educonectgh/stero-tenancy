@@ -308,10 +308,14 @@ migration or destructive changes.
 
 ## Public table names and registry identity
 
-- `tenants`: canonical typed identity encoding, indexed identity digest,
+- `tenants`: application records keyed by a string `id`.
+- `domains`: application records with a stable `id`, unique `domain` and
+  `tenant_id` referencing `tenants.id`.
+- `tenancy_revisions`: canonical typed identity encoding, indexed identity digest,
   metadata, revision, and active/retired flag.
-- `domains`: unique normalized hostnames, owner foreign key to `tenants`,
-  and per-owner order.
+- `tenancy_domain_order`: protected approval and ordering for each bound host.
+  Generated installations reference `domains.domain` and `tenancy_revisions.identity_hash`.
+  Standalone registry experiments have no application tables.
 - `tenancy_meta`: singleton row (primary key 1), stable store UUID,
   schema version, and monotonically increasing write serial. Each compliant
   write locks/increments this row inside the same transaction, fencing
@@ -415,14 +419,70 @@ initializes an empty V5 registry or verifies the enrolled store. A failed
 open cannot authorize initialization. Only the standalone field adapter
 needs `tenancy_fields`. Existing SQLite durable tables retain their names.
 
+## Application records and upgrades from alpha.2
+
+Only `tenants` and `domains` are application-owned. Keep the generated keys
+and add fields and indexes in the create closures before the first migration,
+or use subsequent Laravel migrations. All other tenancy tables and migration
+bodies are package-owned. Keep registry credentials out of application models.
+
+Parse `tenants.id` as an unnamespaced text `TenantId` even when the value is a UUID or ULID.
+Authorized creation reuses the matching tenant or inserts its ID. Verified
+binding reuses a matching domain or inserts the hostname and tenant key.
+For required business fields without defaults, populate those rows first.
+Application writes alone grant no access. Domain resolution checks the
+normalized host against both application tables and the approved identity.
+A mismatch fails closed. Enforce membership and admission before accessing data.
+
+Use `transfer_domain` to move an approved hostname. The same transaction
+updates `domains.tenant_id` and its approval, preserving `domains.id` and
+business fields. Revocation removes the approval and retains application
+data. Before rebinding a revoked name to another tenant, reconcile the
+unapproved application row. Do not modify the protected tables manually.
+Grant the registry writer SELECT and INSERT on both application tables,
+UPDATE on `domains.tenant_id` and PostgreSQL USAGE on the domain ID sequence.
+Restrict application writes to business columns where possible.
+Both tenant key columns are `VARCHAR(36)`. A change of generator format requires no column change.
+
+For an initialized alpha.2 store with protected `tenants` and `domains`:
+
+1. Stop all writers and workers. Back up and restore-test the database,
+   migration ledger and protection journal together. Inventory custom columns,
+   grants, referencing keys, revisions, retired records and ordered host ownership.
+   Continue only for unnamespaced text keys up to 36 characters. Typed UUID,
+   ULID, integer, namespaced or longer keys require a separate reviewed migration.
+   Do not truncate or stringify them in place. The registry digest includes the
+   identity kind and namespace.
+2. In a reviewed forward migration, rename the original tables in place to
+   `tenancy_revisions` and `tenancy_domain_order` respectively.
+   Verify all inbound keys, including leases, pending allocations and receipts.
+   Reapply restricted writer grants on the new names. Keep the marker and
+   journal unchanged. Never rerun enrollment or replay applied migration files.
+3. Create the application tables in that forward migration. Backfill
+   text IDs from the authorized registry inventory, matching each domain by
+   its original owner digest. Stop on key-type conflicts or duplicate hosts.
+   Copy any business columns to the application tables and verify values before
+   removing extras from the protected schema. Preserve retired records without
+   reactivating them. After backfill add a restrictive foreign key from
+   `tenancy_domain_order.domain` to `domains.domain`. On SQLite rebuild the
+   ordering table with both foreign keys and verify `PRAGMA foreign_key_check`.
+   Keep an archival copy of the original tables.
+4. Compare every identity, revision, status and ordered host list against the
+   snapshot. Reopen the existing registry and verify authorized resolution and
+   denial before restoring traffic. On failure restore the matched backup.
+   Keep the existing migration ledger. The installer rejects old migration
+   bodies, so maintain this upgrade explicitly.
+
 ## Compatibility with previously published migration files
 
 Earlier native migrations used `tenancy_native_meta`,
 `tenancy_native_tenants`, and `tenancy_native_domains`. The installer
 preserves rather than overwrites prior files, and refuses the old paths or
-changed migration bodies. The five original migration basenames remain unchanged,
-including `0001_create_tenants` and `0002_create_domains`, so Laravel's filename-based
-ledger does not treat relocated files as new migrations. New templates reject
+changed package migration bodies. Laravel identifies migrations by filename. New installs use stable timestamped names.
+Keep applied numbered files and ledger entries unchanged. If any numbered files
+remain, the installer stops before publishing a second set. For a confirmed
+unapplied installation, archive the numbered files outside the migration
+directory before reinstalling and reapply any reviewed business fields. New templates reject
 existing legacy or overlapping registry tables before their DDL; opening or
 initializing a native registry rejects old or mixed layouts. There is no
 fallback to the old names and no automatic data migration.
@@ -477,7 +537,7 @@ with the same isolated test account, then run the matching legacy test:
 
 Run in a disposable local checkout. The installer tests create a fresh
 Laravel app, publish twice, run ordinary central migration twice, check
-the five original ledger names and the runtime tables, initialize V4, reopen the named central target,
+the three core ledger entries and absence of optional tables, initialize V4, reopen the named central target,
 and launch independent processes for concurrent writes and quarantine.
 Keep the V1 registry fixture separate.
 

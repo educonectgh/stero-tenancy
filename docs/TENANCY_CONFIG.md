@@ -2,7 +2,7 @@
 
 New installations publish the configuration, application provider, logical
 tenant/domain models, tenant route module and staged central migration files.
-The [installer](../installer/README.md) defaults to UUID v7 and dedicated
+The [installer](../installer/README.md) defaults to UUID v7 strings and dedicated
 storage on the detected central engine. Only PostgreSQL offers separate
 schemas. Review the `setup` module within `src/providers/tenant_service_provider.rs`
 before binding application services. Guided and Quick settings live in
@@ -14,8 +14,8 @@ and validates the entire named extension selection before invoking factories.
 
 ## One application-owned settings file
 
-Start with `TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)`.
-For custom keys or generators use `TenancyConfig::new(profile)`. Make the
+Start with `TenancyConfig::text::<Tenant, Domain>(DatabaseAdapter::Sqlite, Tenant::id_generation())`.
+Choose the generator in `src/models/tenant.rs`. Make the
 binding mutable to change settings before `config.set(tenancy)`. Set
 `installation.install_uids` to authorize the application installation command.
 Reports, identification and extensions start empty. The `database` section selects named
@@ -156,10 +156,12 @@ See the pinned [v3 config](https://github.com/archtechx/tenancy/blob/v3.10.1/ass
 
 ## Published schema/model boundary
 
-The installer publishes three central migrations for tenants, domains, and
-tenancy internals. The third, `0003_create_tenancy`, includes queue replay and
-resource synchronization tables. Keep all three in the central ledger. The restricted application
-writer requires DML on these tables and must never run migrations.
+The installer publishes three core central migrations for tenants, domains
+and tenancy internals. Queue replay and resource synchronization each have
+an independent central migration. Choose `queue` or `sync` in `--services`
+during setup or [publish the extra migrations later](../installer/README.md#secure-initialization).
+Each optional group must be complete or absent. The restricted writer needs
+access to installed tables and must never run migrations.
 The migration rejects existing objects to avoid adopting partial state.
 If a server stops during DDL, stop workers and inspect the ledger and
 objects with the schema owner. Restore the pre-installation snapshot
@@ -256,17 +258,23 @@ model to your existing central query source, then wrap it in the existing
 issuer-bound registry. No automatic ORM querying, domain ownership inference,
 or new authority is introduced.
 
-Choose the key kind and generation policy to match your application's native
-model and storage (including integer width and capacity for generated keys):
+Generated applications keep `tenants.id` and `domains.tenant_id` as
+`VARCHAR(36)`. Both Rust keys are `String`. Changing the generator in
+`Tenant::id_generation()` changes the format of future IDs only.
 
-| ID-generation policy | Key kind |
+| ID-generation policy | Generated value |
 | --- | --- |
-| `IdGeneration::ModelAssigned` | Any supported kind; existing, manually supplied or DB-generated keys |
-| `BuiltinIdGenerator::Uuid`, `UuidV7` | `Uuid` |
-| `BuiltinIdGenerator::Ulid` | `Ulid` |
-| `BuiltinIdGenerator::RandomInteger` | `SignedInteger` (nonnegative i64) |
-| `BuiltinIdGenerator::RandomString { length }`, `RandomHex { bytes }` | `Text` |
-| `IdGeneration::Custom(Arc::new(generator))` | Declared kind, including a custom tag |
+| `BuiltinIdGenerator::UuidV7` (default), `Uuid` | Hyphenated UUID v7 or v4, 36 characters |
+| `BuiltinIdGenerator::Ulid` | ULID, 26 characters |
+| `BuiltinIdGenerator::RandomString { length }` | 1–36 alphanumeric characters |
+| `BuiltinIdGenerator::RandomHex { bytes }` | 1–18 random bytes encoded as hexadecimal |
+| `IdGeneration::ModelAssigned` | Application-supplied string |
+| `IdGeneration::Custom(Arc::new(generator))` | Text ID including any prefix, at most 36 characters |
+
+Existing typed registries retain their own identity encoding. Converting a
+typed key to its printed value changes the registry identity. Review the
+[upgrade constraints](NATIVE_CENTRAL_REGISTRY.md#application-records-and-upgrades-from-alpha2)
+before changing an existing deployment.
 
 Built-in generators are wrapped in `IdGeneration::Builtin`. For an existing
 model key, map it using `tenant_id` and use explicit registry creation; for
@@ -274,7 +282,7 @@ generated IDs call `profile.create_generated(&registry, &metadata, attempts)`
 inside existing central authorization. This uses the existing bounded collision
 retry and registry uniqueness checks. The generator supplies unnamespaced
 candidates of the configured kind; the registry applies a trusted optional
-namespace (`with_namespace`). It does not persist or create an ORM model for you.
+namespace (`with_namespace`). Generated registries insert missing application keys during enrollment.
 Selecting an ID policy never rewrites existing records or generates IDs during
 lookup. A domain's independent primary key remains application-owned.
 

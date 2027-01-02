@@ -48,22 +48,26 @@ const PUBLISH: &[(&str, &str, &str, bool)] = &[
 type Publication = (&'static str, &'static str, &'static str, bool);
 const CENTRAL: &[Publication] = &[
     (
-        "database/migrations/0001_create_tenants.rs",
+        "database/migrations/0001_01_01_000004_create_tenants_table.rs",
         include_str!("../../templates/central_tenants.rs"),
         "migrate",
         false,
     ),
     (
-        "database/migrations/0002_create_domains.rs",
+        "database/migrations/0001_01_01_000006_create_domains_table.rs",
         include_str!("../../templates/central_domains.rs"),
         "migrate",
         false,
     ),
     (
-        "database/migrations/0003_create_tenancy.rs",
+        "database/migrations/0001_01_01_000007_create_tenancy_tables.rs",
         concat!(
             include_str!("../../templates/central_internals.rs"),
-            "\nmod leases {\n",
+            "\nmod revisions {\n",
+            include_str!("../../templates/create_tenants.rs"),
+            "\n}\nmod domain_order {\n",
+            include_str!("../../templates/create_domains.rs"),
+            "\n}\nmod leases {\n",
             include_str!("../../templates/create_native_leases.rs"),
             "\n}\n",
             "mod fleet {\n",
@@ -72,17 +76,66 @@ const CENTRAL: &[Publication] = &[
             "mod receipts {\n",
             include_str!("../../templates/create_native_receipts.rs"),
             "\n}\n",
-            "mod runtime {\n",
-            include_str!("../../templates/create_native_runtime.rs"),
-            "\n}\n",
         ),
         "migrate",
         false,
     ),
 ];
 
+const OPTIONAL: &[(&str, &str, &str)] = &[
+    (
+        "queue",
+        "database/migrations/0001_01_01_000008_create_tenancy_queue_tables.rs",
+        include_str!("../../templates/create_queue.rs"),
+    ),
+    (
+        "sync",
+        "database/migrations/0001_01_01_000009_create_tenancy_sync_tables.rs",
+        include_str!("../../templates/create_sync.rs"),
+    ),
+];
+
 fn same_source(a: &str, b: &str) -> bool {
     matches!((a.parse::<proc_macro2::TokenStream>(),b.parse::<proc_macro2::TokenStream>()),(Ok(x),Ok(y)) if x.to_string()==y.to_string())
+}
+
+// Allow extra application columns and indexes while retaining the generated key declarations.
+fn application_migration(source: &str, template: &str) -> bool {
+    let (Ok(actual), Ok(expected)) = (
+        source.parse::<proc_macro2::TokenStream>(),
+        template.parse::<proc_macro2::TokenStream>(),
+    ) else {
+        return false;
+    };
+    let expected = expected.to_string();
+    let Some((prefix, suffix)) = expected.split_once(" | table | {") else {
+        return false;
+    };
+    let Some((keys, tail)) = suffix.split_once('}') else {
+        return false;
+    };
+    let actual = actual.to_string();
+    let Some(body) = actual
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_prefix(" | table | {"))
+        .and_then(|s| s.strip_suffix(tail))
+        .and_then(|s| s.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let mut statements = body.split(';').map(str::trim);
+    keys.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|key| {
+            statements.any(|s| {
+                s == key
+                    || (key == "table . id ()"
+                        && s.starts_with("table . ")
+                        && s.contains("(\"id\")")
+                        && (s.ends_with(". primary ()") || s.ends_with("increments (\"id\")")))
+            })
+        })
 }
 
 fn main() -> ExitCode {
@@ -290,6 +343,23 @@ fn copy_auth(root: &Path, destination: &str, files: &mut Changes) -> io::Result<
 }
 
 fn check_migration_layout(root: &Path) -> io::Result<()> {
+    // Laravel records the file stem. Publishing a new name would replay the DDL.
+    for name in [
+        "database/migrations/2027_01_02_145542_create_tenants_table.rs",
+        "database/migrations/2027_01_02_145543_create_domains_table.rs",
+        "database/migrations/2027_01_02_145544_create_tenancy_tables.rs",
+        "database/migrations/0001_create_tenants.rs",
+        "database/migrations/0002_create_domains.rs",
+        "database/migrations/0003_create_tenancy.rs",
+    ] {
+        let (path, present) = checked_path(root, name, false)?;
+        if present {
+            return Err(at(
+                &path,
+                "numbered tenancy migration found; preserve applied filenames and review migration history before installing timestamped migrations",
+            ));
+        }
+    }
     for &relative in RESERVED_MIGRATION_DIRS {
         let (path, present) = checked_path(root, relative, true)?;
         if present {
@@ -393,7 +463,8 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
         && !args.quick
         && !args.dry_run
         && args.choices == Default::default()
-        && args.extension.is_empty();
+        && args.extension.is_empty()
+        && args.publish_migrations.is_empty();
     let adapter = check_manifest(
         &application_package(&root)?,
         existing || plain && pending.is_none(),
@@ -582,9 +653,12 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
             if model && !models {
                 continue;
             }
+            let application = path == CENTRAL[0].0 || path == CENTRAL[1].0;
             if let Some(s) = read(&root, path)? {
                 if symbol == "migrate" {
-                    if !same_source(&s, template) {
+                    if !(same_source(&s, template)
+                        || application && application_migration(&s, template))
+                    {
                         return Err(fail(&format!(
                             "{path}: existing migration differs from the current template. Review migration history and schema before continuing."
                         )));
@@ -592,25 +666,36 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 } else {
                     source::check_published(&s, symbol, model)
                         .map_err(|e| at(Path::new(path), e))?;
-                    if model
-                        && !existing
-                        && choice
-                            .as_ref()
-                            .is_some_and(|p| !source::matches_key(&s, symbol, p.types().0))
-                    {
+                    if model && !source::matches_key(&s, symbol, "String") {
                         return Err(fail(
-                            "Existing model key needs review. Use --tenant-model and --domain-model for explicit bindings.",
+                            "Tenant and domain models must use String for their tenant key. Review existing models before continuing.",
                         ));
                     }
                 }
                 println!("  Preserve   {path}");
             } else {
-                let body = choice
-                    .as_ref()
-                    .filter(|_| model)
-                    .map(|p| p.model(template))
-                    .unwrap_or_else(|| template.into());
+                let body = match &choice {
+                    Some(plan) if symbol == "Tenant" => plan.render_generation(template,
+                        "IdGeneration::Builtin(stero_tenancy::persistent_registry::BuiltinIdGenerator::UuidV7)"),
+                    _ => template.into(),
+                };
                 files.put(path, None, body);
+            }
+        }
+        for &(feature, path, template) in OPTIONAL {
+            let selected = choice
+                .as_ref()
+                .is_some_and(|plan| options::has(&plan.services, feature))
+                || args.publish_migrations.iter().any(|name| name == feature);
+            match read(&root, path)? {
+                Some(source) if !same_source(&source, template) => {
+                    return Err(fail(&format!(
+                        "{path}: existing migration differs from the current template. Review migration history before continuing."
+                    )));
+                }
+                Some(_) => println!("  Preserve   {path}"),
+                None if selected => files.put(path, None, template.into()),
+                None => (),
             }
         }
         if provider.is_none() {
@@ -760,9 +845,15 @@ async fn install(args: Install, wizard: &mut Wizard<'_>) -> io::Result<()> {
                 "Set private protection_directory and authorized install_uids. Bind {setup}::http with verified domains, membership and strict routing. Connect {setup}::provision and {setup}::retire to authorized handlers."
             );
         }
-        println!(
-            "Review the central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
-        );
+        if existing && !args.publish_migrations.is_empty() {
+            println!(
+                "Run migrate --database <central-name>, grant the writer access to the new tables and configure the selected services. Existing enrollment is preserved."
+            );
+        } else {
+            println!(
+                "Review the central migrations. Run migrate --database <central-name>, then authorized host tenancy:install. No database changed or access granted."
+            );
+        }
         return Ok(());
     }
 }

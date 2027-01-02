@@ -42,6 +42,9 @@ pub struct Install {
     pub yes: bool,
     #[command(flatten)]
     pub choices: Choices,
+    /// Publish extra central migrations without changing service configuration.
+    #[arg(long, value_delimiter = ',', value_parser = ["queue", "sync"])]
+    pub publish_migrations: Vec<String>,
     /// Add a custom skill from name=src/file.rs (repeatable)
     #[arg(long)]
     pub extension: Vec<String>,
@@ -72,11 +75,11 @@ pub struct Choices {
     /// dedicated or schema (PostgreSQL only)
     #[arg(long)]
     pub isolation: Option<String>,
-    /// uuid-v7, uuid-v4, ulid, string, hex, integer, assigned, custom
+    /// uuid-v7, uuid-v4, ulid, string, hex, assigned, custom
     #[arg(long)]
     pub id: Option<String>,
-    /// text, uuid, ulid, signed or unsigned for assigned or factory keys
-    #[arg(long)]
+    /// Tenant keys are always text.
+    #[arg(long, value_parser = ["text"])]
     pub key: Option<String>,
     /// Application-owned prefix for the custom example
     #[arg(long)]
@@ -197,9 +200,8 @@ const SERVICES: &[&str] = &[
     "tokens",
 ];
 const IDS: &[&str] = &[
-    "uuid-v7", "uuid-v4", "ulid", "integer", "string", "hex", "assigned", "custom",
+    "uuid-v7", "uuid-v4", "ulid", "string", "hex", "assigned", "custom",
 ];
-const KEYS: &[&str] = &["text", "uuid", "ulid", "signed", "unsigned"];
 const ROUTES: &[&str] = &[
     "either",
     "subdomain",
@@ -459,7 +461,6 @@ impl Choices {
                 "UUID v7 (recommended)",
                 "UUID v4",
                 "ULID",
-                "Random integer",
                 "Random string",
                 "Random hex",
                 "Application assigned",
@@ -520,17 +521,8 @@ impl Choices {
             .map_err(|_| fail("Invalid length"))?,
             None => 0,
         };
-        let key = match id.as_str() {
-            "uuid-v7" | "uuid-v4" => "uuid".into(),
-            "ulid" => "ulid".into(),
-            "integer" => "signed".into(),
-            "assigned" | "custom" if !example => {
-                pick(wizard, "Model key", &self.key, KEYS, KEYS, 0).await?
-            }
-            _ => "text".into(),
-        };
-        if self.key.as_ref().is_some_and(|k| k != &key)
-            || !example && (self.prefix.is_some() || self.generator_name.is_some())
+        let key = "text".to_owned();
+        if !example && (self.prefix.is_some() || self.generator_name.is_some())
             || id == "custom" && !example && factory.is_empty()
         {
             return Err(fail("ID options do not match the selected policy"));
@@ -751,6 +743,7 @@ impl Choices {
 }
 impl Plan {
     pub fn validate(&self) -> io::Result<()> {
+        use stero_tenancy::persistent_registry::TENANT_ID_LENGTH;
         if !DRIVERS.contains(&self.driver.as_str())
             || !(self.isolation == "dedicated"
                 || self.driver == "postgres" && self.isolation == "schema")
@@ -758,22 +751,24 @@ impl Plan {
             return Err(fail("Use dedicated storage, or schema with PostgreSQL"));
         }
         let valid_length = match self.id.as_str() {
-            "hex" => (1..=128).contains(&self.length),
-            "string" => (1..=256).contains(&self.length),
+            "hex" => (1..=TENANT_ID_LENGTH / 2).contains(&self.length),
+            "string" => (1..=TENANT_ID_LENGTH).contains(&self.length),
             "custom" if self.factory.is_empty() => {
-                self.length > 0 && self.length <= 256 - self.prefix.len().min(256)
+                self.length > 0 && self.length <= TENANT_ID_LENGTH.saturating_sub(self.prefix.len())
             }
             _ => self.length == 0,
         };
         if !IDS.contains(&self.id.as_str())
-            || !KEYS.contains(&self.key.as_str())
+            || self.key != "text"
             || !valid_length
             || !token(&self.prefix)
             || !token(&self.generator_name)
             || syn::parse_str::<syn::Ident>(&self.generator_name).is_err()
             || !self.factory.is_empty() && (self.id != "custom" || !rust_path(&self.factory))
         {
-            return Err(fail("Invalid ID policy, length, prefix or generator"));
+            return Err(fail(
+                "Invalid ID policy, length, prefix or generator. Tenant IDs must fit in 36 characters (18 bytes for hex).",
+            ));
         }
         if (!self.tenant_model.is_empty() || !self.domain_model.is_empty())
             && !(rust_path(&self.tenant_model) && rust_path(&self.domain_model))

@@ -68,6 +68,9 @@ use crate::TenantId;
 
 pub use generation::{BuiltinIdGenerator, TenantIdGenerator};
 
+/// Maximum characters in generated application tenant keys (a hyphenated UUID).
+pub const TENANT_ID_LENGTH: usize = 36;
+
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 const MAX_GENERATION_ATTEMPTS: u8 = 16;
 

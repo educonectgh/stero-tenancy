@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::TENANT_ID_LENGTH;
 use laravel::str::Ulid;
 use uuid::Builder;
 
@@ -11,45 +12,38 @@ pub trait TenantIdGenerator: Sync {
     fn generate(&self) -> Result<TenantId, RegistryError>;
 }
 
-/// Configurable built-in identity generators. Random text lengths are bounded
-/// by the canonical identity contract. These IDs are not authentication secrets.
+/// All built-in generators return text. UUIDs and ULIDs retain their standard
+/// formats. Generated identifiers are not authentication secrets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinIdGenerator {
     Uuid,
     UuidV7,
     Ulid,
-    /// Nonnegative signed 63-bit integer (including zero).
-    RandomInteger,
-    RandomString {
-        length: usize,
-    },
-    RandomHex {
-        bytes: usize,
-    },
+    RandomString { length: usize },
+    RandomHex { bytes: usize },
 }
 
 impl TenantIdGenerator for BuiltinIdGenerator {
     fn generate(&self) -> Result<TenantId, RegistryError> {
         let id = match *self {
-            Self::Uuid => {
-                TenantId::from_key(&Builder::from_random_bytes(random_bytes()?).into_uuid())
-            }
+            Self::Uuid => TenantId::from_key(
+                &Builder::from_random_bytes(random_bytes()?)
+                    .into_uuid()
+                    .to_string(),
+            ),
             Self::UuidV7 => TenantId::from_key(
-                &Builder::from_unix_timestamp_millis(timestamp_ms()?, &random_bytes()?).into_uuid(),
+                &Builder::from_unix_timestamp_millis(timestamp_ms()?, &random_bytes()?)
+                    .into_uuid()
+                    .to_string(),
             ),
             Self::Ulid => {
                 let entropy = u128::from_be_bytes(random_bytes()?);
-                TenantId::from_key(&Ulid::from(ulid::Ulid::from_parts(
-                    timestamp_ms()?,
-                    entropy,
-                )))
-            }
-            Self::RandomInteger => {
-                let value = i64::from_be_bytes(random_bytes()?) & i64::MAX;
-                TenantId::from_key(&value)
+                TenantId::from_key(
+                    &Ulid::from(ulid::Ulid::from_parts(timestamp_ms()?, entropy)).to_string(),
+                )
             }
             Self::RandomString { length } => {
-                if !(1..=256).contains(&length) {
+                if !(1..=TENANT_ID_LENGTH).contains(&length) {
                     return Err(RegistryError::InvalidGenerator);
                 }
                 const ALPHABET: &[u8; 62] =
@@ -72,11 +66,11 @@ impl TenantIdGenerator for BuiltinIdGenerator {
                 return Err(RegistryError::GenerationUnavailable);
             }
             Self::RandomHex { bytes } => {
-                if !(1..=128).contains(&bytes) {
+                if !(1..=TENANT_ID_LENGTH / 2).contains(&bytes) {
                     return Err(RegistryError::InvalidGenerator);
                 }
                 const HEX: &[u8; 16] = b"0123456789abcdef";
-                let random: [u8; 128] = random_bytes()?;
+                let random: [u8; TENANT_ID_LENGTH / 2] = random_bytes()?;
                 let mut text = String::with_capacity(2 * bytes);
                 for byte in &random[..bytes] {
                     text.push(char::from(HEX[usize::from(byte >> 4)]));

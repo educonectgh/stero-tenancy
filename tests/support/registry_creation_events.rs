@@ -160,8 +160,8 @@ async fn exercise(
         )
     } else {
         (
-            "SELECT COUNT(*) FROM tenants",
-            "CREATE TRIGGER reject_commit AFTER INSERT ON tenants BEGIN INSERT INTO commit_test VALUES (1); END",
+            "SELECT COUNT(*) FROM tenancy_revisions",
+            "CREATE TRIGGER reject_commit AFTER INSERT ON tenancy_revisions BEGIN INSERT INTO commit_test VALUES (1); END",
         )
     };
     let metadata = TenantMetadata::default();

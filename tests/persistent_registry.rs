@@ -517,7 +517,6 @@ async fn native_generator_forms_are_valid_and_persist_with_namespace() {
         BuiltinIdGenerator::Uuid,
         BuiltinIdGenerator::UuidV7,
         BuiltinIdGenerator::Ulid,
-        BuiltinIdGenerator::RandomInteger,
         BuiltinIdGenerator::RandomString { length: 32 },
         BuiltinIdGenerator::RandomHex { bytes: 16 },
     ];
@@ -533,7 +532,7 @@ async fn native_generator_forms_are_valid_and_persist_with_namespace() {
             let value = id.as_str();
             match strategy {
                 BuiltinIdGenerator::Uuid | BuiltinIdGenerator::UuidV7 => {
-                    assert_eq!(id.key_kind(), &TenantKeyKind::Uuid);
+                    assert_eq!(id.key_kind(), &TenantKeyKind::Text);
                     let version = if strategy == BuiltinIdGenerator::Uuid {
                         4
                     } else {
@@ -542,12 +541,8 @@ async fn native_generator_forms_are_valid_and_persist_with_namespace() {
                     assert_eq!(value.parse::<Uuid>().unwrap().get_version_num(), version);
                 }
                 BuiltinIdGenerator::Ulid => {
-                    assert_eq!(id.key_kind(), &TenantKeyKind::Ulid);
+                    assert_eq!(id.key_kind(), &TenantKeyKind::Text);
                     assert_eq!(value.parse::<Ulid>().unwrap().to_string(), value);
-                }
-                BuiltinIdGenerator::RandomInteger => {
-                    assert_eq!(id.key_kind(), &TenantKeyKind::SignedInteger);
-                    assert!(value.parse::<i64>().unwrap() >= 0);
                 }
                 BuiltinIdGenerator::RandomString { .. } => {
                     assert_eq!(id.key_kind(), &TenantKeyKind::Text);

@@ -1,35 +1,11 @@
 use laravel::db::Connection;
 
-// Central-only migration. Run Laravel migrate on the reviewed central
-// connection; this creates schema, not registry identity or authority.
-// MySQL/MariaDB DDL is not atomic: inspect any interrupted migration.
+// Application-owned. Add business fields here before first migration or in later migrations.
+// Registry authorization and hostname ownership are managed separately.
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
-    // Preflight before the first DDL statement. Never create a second set of
-    // registry tables or adopt application tables with conventional names.
-    for name in [
-        "tenancy_native_meta",
-        "tenancy_native_tenants",
-        "tenancy_native_domains",
-        "tenancy_registry_meta",
-        "tenancy_registry",
-        "tenancy_meta",
-        "tenants",
-        "domains",
-    ] {
-        if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
-            return Err(std::io::Error::other(
-                "central registry schema conflict: preserve existing tables and review migration history before retrying",
-            )
-            .into());
-        }
-    }
     db.schema()
         .create("tenants", |table| {
-            table.string("identity_hash").length(64).primary();
-            table.long_text("identity_hex");
-            table.big_integer("revision");
-            table.big_integer("active");
-            table.long_text("metadata");
+            table.string("id").length(36).primary();
         })
         .await?;
     Ok(())

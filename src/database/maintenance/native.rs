@@ -77,7 +77,15 @@ impl TenantMigrations {
             if set.by_name().keys().any(|name| {
                 matches!(
                     *name,
-                    "0001_create_tenants"
+                    "0001_01_01_000004_create_tenants_table"
+                        | "0001_01_01_000006_create_domains_table"
+                        | "0001_01_01_000007_create_tenancy_tables"
+                        | "0001_01_01_000008_create_tenancy_queue_tables"
+                        | "0001_01_01_000009_create_tenancy_sync_tables"
+                        | "2027_01_02_145542_create_tenants_table"
+                        | "2027_01_02_145543_create_domains_table"
+                        | "2027_01_02_145544_create_tenancy_tables"
+                        | "0001_create_tenants"
                         | "0002_create_domains"
                         | "0003_create_tenancy"
                         | "0003_create_native_leases"

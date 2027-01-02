@@ -94,9 +94,38 @@ fn assert_install_generates_files(features: &str) {
             .is_file()
     );
     assert!(
-        root.join("database/migrations/0001_create_tenants.rs")
+        root.join("database/migrations/0001_01_01_000004_create_tenants_table.rs")
             .is_file()
     );
+}
+
+#[test]
+fn reinstall_preserves_application_columns_and_indexes() {
+    let dir = fixture();
+    let root = dir.path();
+    success(install(root));
+    for name in [
+        "0001_01_01_000004_create_tenants_table",
+        "0001_01_01_000006_create_domains_table",
+    ] {
+        let path = root.join(format!("database/migrations/{name}.rs"));
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(!original.contains("identity_hash"));
+        let custom = original
+            .replace("table.id();", "table.uuid(\"id\").primary();")
+            .replace("|table| {", "|table| { table.string(\"label\").index();");
+        assert_ne!(original, custom);
+        fs::write(&path, &custom).unwrap();
+        success(install(root));
+        assert_eq!(fs::read_to_string(path).unwrap(), custom);
+    }
+    let path = root.join("database/migrations/0001_01_01_000007_create_tenancy_tables.rs");
+    let original = fs::read_to_string(&path).unwrap();
+    let modified = original.replace("tenancy_revisions", "custom_identities");
+    assert_ne!(original, modified);
+    fs::write(&path, &modified).unwrap();
+    assert!(!install(root).status.success());
+    assert_eq!(fs::read_to_string(path).unwrap(), modified);
 }
 
 #[test]
@@ -472,7 +501,7 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     let registry_tables = |database: &str| {
         sql(
             database,
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenants','domains','tenancy_meta')",
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('tenancy_revisions','tenancy_domain_order','tenancy_meta')",
         )
     };
     assert_eq!(registry_tables("scaffold56_central").trim(), "0");
@@ -480,14 +509,14 @@ fn freshly_scaffolded_postgres_app_installs_central_schema_from_config() {
     success(run("valid", "migrate --database central --force"));
     assert_eq!(registry_tables("scaffold56_central").trim(), "3");
     assert_eq!(registry_tables("scaffold56_tenant").trim(), "0");
-    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_create_tenants','0002_create_domains','0003_create_tenancy')").trim(), "3");
+    assert_eq!(sql("scaffold56_central", "SELECT count(*) FROM migrations WHERE migration IN ('0001_01_01_000004_create_tenants_table','0001_01_01_000006_create_domains_table','0001_01_01_000007_create_tenancy_tables')").trim(), "3");
     assert_eq!(
         sql("scaffold56_central", "SELECT count(*) FROM tenancy_meta").trim(),
         "0"
     );
     sql(
         "scaffold56_central",
-        "GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenants,domains,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts,tenancy_queue_dispatches,tenancy_queue_unique,tenancy_queue_steps,tenancy_sync_master,tenancy_sync_links,tenancy_sync_events,tenancy_sync_claims,tenancy_sync_failures TO scaffold56_writer",
+        "GRANT SELECT,INSERT ON tenants TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE(tenant_id) ON domains TO scaffold56_writer; GRANT USAGE ON SEQUENCE domains_id_seq TO scaffold56_writer; GRANT SELECT, UPDATE(serial) ON tenancy_meta TO scaffold56_writer; GRANT SELECT,INSERT,UPDATE,DELETE ON tenancy_revisions,tenancy_domain_order,tenancy_native_leases,tenancy_native_pending,tenancy_native_maintenance,tenancy_native_receipts TO scaffold56_writer",
     );
     let installed = run("valid", "tenancy:install");
     assert!(
@@ -521,7 +550,7 @@ async fn opens_published_registry() -> laravel::Result<()> {{
     let verifier = issuer.verifier();
     run_central(issuer.grant_central()?, async {{
         let registry = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
-        let id = TenantId::parse_key::<laravel::str::Uuid>("971ad30f-2614-4ba6-adb3-84c50469babc")?;
+        let id: TenantId = "971ad30f-2614-4ba6-adb3-84c50469babc".parse()?;
         let record = registry.create(&id, &TenantMetadata::default()).await?;
         let record = registry.replace_domains(record.revision(), &["fixture.example.test"]).await?;
         let reopened = StoreFormat::Admission.open(&protection,&verifier, &central, std::slice::from_ref(&tenant)).await?;
@@ -603,7 +632,7 @@ mod tests {
         for _ in 0..2 {
             app.command("migrate").await.assert_successful();
         }
-        for table in ["tenants", "domains", "tenancy_meta"] {
+        for table in ["tenants","domains","tenancy_revisions", "tenancy_domain_order", "tenancy_meta"] {
             assert!(db.schema().has_table(table).await?);
         }
         assert_eq!(db.query("SELECT COUNT(*) FROM migrations").scalar::<i64>().await?, Some(3));
@@ -651,7 +680,7 @@ pub fn configure() -> ApplicationBuilder {
     assert!(!registered.contains("TenancyConsoleProvider"));
     assert!(registered.contains("routing.health"));
     let generated = fs::read_to_string(&config).unwrap();
-    assert!(generated.contains("TenancyConfig::uuid::<Tenant, Domain>(DatabaseAdapter::Sqlite)"));
+    assert!(generated.contains("TenancyConfig::text::<Tenant, Domain>("));
     assert_eq!(generated.matches("config.set(").count(), 1);
     for internal in [
         "CentralTenancy",
@@ -668,9 +697,9 @@ pub fn configure() -> ApplicationBuilder {
         "src/models/tenant.rs",
         "src/models/domain.rs",
         "src/routes/tenant.rs",
-        "database/migrations/0001_create_tenants.rs",
-        "database/migrations/0002_create_domains.rs",
-        "database/migrations/0003_create_tenancy.rs",
+        "database/migrations/0001_01_01_000004_create_tenants_table.rs",
+        "database/migrations/0001_01_01_000006_create_domains_table.rs",
+        "database/migrations/0001_01_01_000007_create_tenancy_tables.rs",
     ];
     for path in published {
         assert!(root.join(path).is_file());
@@ -923,12 +952,35 @@ fn rejects_reserved_tenant_paths_before_publication() {
 }
 
 #[test]
+fn refuses_to_republish_numbered_migrations() {
+    for file in [
+        "0001_create_tenants.rs",
+        "0002_create_domains.rs",
+        "0003_create_tenancy.rs",
+    ] {
+        let dir = fixture();
+        let root = dir.path();
+        let central = root.join("database/migrations");
+        fs::create_dir_all(&central).unwrap();
+        fs::write(central.join(file), "// applied").unwrap();
+        let result = install(root);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("numbered tenancy migration"));
+        assert_eq!(
+            fs::read_to_string(central.join(file)).unwrap(),
+            "// applied"
+        );
+        assert_eq!(fs::read_dir(&central).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn refuses_relocated_or_conflicting_migration_without_other_writes() {
     let dir = fixture();
     let root = dir.path();
     let central = root.join("database/migrations");
     fs::create_dir_all(&central).unwrap();
-    let legacy = central.join("0001_create_tenants.rs");
+    let legacy = central.join("0001_01_01_000004_create_tenants_table.rs");
     let original = r#"use laravel::db::Connection;
 pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     db.schema().create("tenancy_native_tenants", |table| {
@@ -942,7 +994,11 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
     assert_eq!(fs::read_to_string(root.join("src/main.rs")).unwrap(), MAIN);
     assert!(!root.join("src/config").exists());
-    assert!(!central.join("0002_create_domains.rs").exists());
+    assert!(
+        !central
+            .join("0001_01_01_000006_create_domains_table.rs")
+            .exists()
+    );
     assert!(!central.join("tenant").exists());
 }
 

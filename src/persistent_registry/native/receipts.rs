@@ -29,7 +29,7 @@ pub(super) async fn verify_schema(tx: &mut Transaction<'_>) -> laravel::Result<(
         || !matches!(keys[0].on_delete, NoAction | Restrict)
         || !matches!(keys[0].on_update, NoAction | Restrict)
         || keys[0].columns != ["identity_hash"]
-        || keys[0].foreign_table != "tenants"
+        || keys[0].foreign_table != "tenancy_revisions"
         || keys[0].foreign_columns != ["identity_hash"]
     {
         return Err(RegistryError::InvalidStore.into());

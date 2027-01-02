@@ -77,13 +77,15 @@ run writes nothing. The wizard never requests a database password.
    connection name, PostgreSQL options and schema tuples. Use a separate
    restricted role per tenant. Existing providers must explicitly call
    `setup::schema_provider` for that mode.
-3. Choose UUID v7 (default), UUID v4, ULID, random integer, random string,
-   random hex, application-assigned or custom IDs. Generated model keys match
-   the policy. Use `--tenant-model` and `--domain-model` with paths under
+3. Choose UUID v7 (default), UUID v4, ULID, random string, random hex,
+   application-assigned or custom IDs. The installer sets the format in
+   `Tenant::id_generation()` in `src/models/tenant.rs`. UUIDs have 36 characters
+   with hyphens and ULIDs have 26. Both model keys use `String`. Use `--tenant-model` and `--domain-model` with paths under
    `crate::` to bind existing types. A custom generator can use the working
    example in `src/generators/tenant_id_generator.rs` with a configurable
    prefix and random suffix. Alternatively, supply a zero-argument factory
-   returning your `Arc<dyn TenantIdGenerator + Send + Sync>` and its key kind.
+   returning your `Arc<dyn TenantIdGenerator + Send + Sync>`. Return text IDs
+   of at most 36 characters including any prefix (18 random bytes for hex).
 4. Domain or subdomain is the default. Verify ownership before calling
    `setup::bind_verified_domains` with one primary hostname followed by
    aliases. Use `setup::primary_host` for outbound links. Register full DNS
@@ -258,7 +260,7 @@ databases. The standard application already registers
 Ensure its `build.rs` watches `database/migrations` so new files are discovered
 on rebuild. Tenant files need their own explicit migration registration and
 authorized tenant lifecycle execution. The central files create `tenancy_meta`,
-`tenants`, `domains` and the lease, fleet, receipt, queue and sync tables.
+`tenants`, `domains`, `tenancy_revisions`, `tenancy_domain_order` and the lease, fleet and receipt tables. Queue and resource synchronization migrations are optional.
 Only the authorized application command enrolls the fresh store.
 
 **Do not modify `tenancy_meta`.** This visible table is mandatory, and it is
@@ -311,7 +313,49 @@ explicit conflict to reconcile, not an automatic retry or adoption.
 
 ## Secure initialization
 
-The installer publishes tenants, domains and tenancy internals in that order.
+Fresh installations publish these files in dependency order.
+
+- `0001_01_01_000004_create_tenants_table.rs`
+- `0001_01_01_000006_create_domains_table.rs`
+- `0001_01_01_000007_create_tenancy_tables.rs`
+
+Keep applied filenames unchanged. Laravel uses their stems as migration IDs.
+The installer stops if it finds the previous numbered files. Archive them
+outside the migration directory only after confirming they were never applied.
+
+The three core migrations create nine tables, including two application tables.
+The installer publishes extra central migrations for services selected during
+setup. Use `--services none` to opt out of detected services or list the
+ones you want, such as `--services cache,queue`.
+
+| Service | Migration | Additional tables |
+| --- | --- | ---: |
+| `queue` | `0001_01_01_000008_create_tenancy_queue_tables.rs` | 3 |
+| `sync` | `0001_01_01_000009_create_tenancy_sync_tables.rs` | 5 |
+
+To add storage to an existing installation, run the installer in the application
+root. Choose `queue`, `sync` or `queue,sync`.
+
+```sh
+stero-tenancy tenancy:install --publish-migrations queue --dry-run
+stero-tenancy tenancy:install --publish-migrations queue --yes
+cargo run --locked -- migrate --database central
+```
+
+Use your central connection name. Rebuild the application to discover new
+files. Grant the restricted writer access to the new tables, then configure
+the corresponding service bindings before using them. Publication preserves
+the saved service configuration and existing migrations. It never removes
+tables or requires re-enrollment. If a previous combined migration already
+created these tables, retain its ledger entry and avoid duplicate DDL.
+
+Only `tenants` and `domains` are customizable. Both `tenants.id` and
+`domains.tenant_id` are `VARCHAR(36)`. Keep the foreign key and unique hostname.
+The independent `domains.id` defaults to an auto-incrementing integer. If you
+choose a different primary key without a database default, supply the domain
+row before binding its hostname. Add columns and indexes in the create closures before first
+use or in later migrations. Leave package migrations and every internal
+tenancy table unchanged. See the [mapping and upgrade guide](../docs/NATIVE_CENTRAL_REGISTRY.md#application-records-and-upgrades-from-alpha2).
 Use a fresh central database for this alpha layout. Preserve existing files
 and databases for separate review before changing an applied layout.
 

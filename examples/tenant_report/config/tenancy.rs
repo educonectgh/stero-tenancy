@@ -14,8 +14,10 @@ const A: &str = "00000000-0000-4000-8000-000000000001";
 const B: &str = "00000000-0000-4000-8000-000000000002";
 
 pub fn configure(config: &mut Config, env: &Env) {
-    let mut settings =
-        TenancyConfig::uuid::<tenant::Tenant, domain::Domain>(DatabaseAdapter::Sqlite);
+    let mut settings = TenancyConfig::text::<tenant::Tenant, domain::Domain>(
+        DatabaseAdapter::Sqlite,
+        tenant::Tenant::id_generation(),
+    );
     if let (Some(central), Some(protection), Some(a), Some(b)) = (
         env.get::<String>("SCHOOL_CENTRAL_DB"),
         env.get::<String>("SCHOOL_PROTECTION"),

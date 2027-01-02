@@ -13,8 +13,8 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         "tenancy_registry_meta",
         "tenancy_registry",
         "tenancy_meta",
-        "tenants",
-        "domains",
+        "tenancy_revisions",
+        "tenancy_domain_order",
     ] {
         if db.schema().has_table(name).await? || db.schema().has_view(name).await? {
             return Err(std::io::Error::other(
@@ -37,7 +37,7 @@ pub async fn migrate(db: &Connection) -> laravel::Result<()> {
         })
         .await?;
     db.schema()
-        .create("tenants", |table| {
+        .create("tenancy_revisions", |table| {
             table.string("identity_hash").length(64).primary();
             table.long_text("identity_hex");
             table.big_integer("revision");
